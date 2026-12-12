@@ -1363,9 +1363,9 @@ impl Parser {
         Ok(Change { span: start.to(value.span), path, value })
     }
 
-    /// A field, then fields, components and indexes: `procs[p].pc`, `last.1`.
+    /// A field, then fields, components and indexes: `procs[p].pc`, `last.1`, `#history`.
     fn path_steps(&mut self) -> Result<Vec<PathStep>> {
-        let mut path = vec![PathStep::Field(self.ident("a field of the state")?)];
+        let mut path = vec![PathStep::Field(self.field_name("a field of the state")?)];
         loop {
             if self.eat(Punct::Dot) {
                 match self.peek().clone() {
@@ -1379,7 +1379,7 @@ impl Parser {
                         path.push(PathStep::Component(a, sa));
                         path.push(PathStep::Component(b, sb));
                     }
-                    _ => path.push(PathStep::Field(self.ident("a field")?)),
+                    _ => path.push(PathStep::Field(self.field_name("a field")?)),
                 }
             } else if self.eat(Punct::LBracket) {
                 path.push(PathStep::Index(self.expr()?));

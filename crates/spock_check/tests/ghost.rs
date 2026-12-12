@@ -399,3 +399,45 @@ model M { init = S::init; next = S::step; invariants = [S::ok]; deadlock = false
     let report = check_ok(src, "M");
     assert_eq!(report.distinct, 3);
 }
+
+#[test]
+fn ghost_fields_roundtrip_in_json_and_text_traces() {
+    let src = r#"
+struct Inner { v: Int, #ig: Int }
+struct S { m: Map<Rational, Int>, inner: Inner, #g: Int }
+impl S {
+    action init() -> S {
+        S { m: { Rational::new(1, 3) -> 1 }, inner: Inner { v: 0, #ig: 10 }, #g: 0 }
+    }
+    action step(self) -> S {
+        S {
+            m: self.m.update(Rational::new(1, 3), 2),
+            inner: Inner { v: 1, #ig: 20 },
+            #g: self.#g + 1,
+        }
+    }
+    fn ok(self) -> Bool { self.#g < 1 }
+}
+model M { init = S::init; next = S::step; invariants = [S::ok]; }
+"#;
+    let p = load(src, "M");
+    let jsonl = concat!(
+        "{\"state\": {\"m\": [[\"1/3\", 1]], \"inner\": {\"v\": 0, \"#ig\": 10}, \"#g\": 0}}\n",
+        "{\"action\": \"step\", \"state\": {\"m[1/3]\": 2, \"inner.#ig\": 20, \"#g\": 1}}\n",
+    );
+    let jtrace = spock_types::trace(&p, "g.jsonl", jsonl).expect("json trace parses");
+    let jrep = spock_engine::validate(&p, &jtrace, &spock_engine::trace::Options::default());
+    assert!(
+        matches!(jrep.outcome, spock_engine::trace::Outcome::InvariantViolated { .. }),
+        "expected invariant violation for json ghost trace, got: {:?}",
+        jrep.outcome
+    );
+    let text = "S::init\n  m = {1/3 -> 1}\n  inner = Inner { v: 0, #ig: 10 }\n  #g = 0\nS::step\n  m[1/3] = 2\n  inner.v = 1\n  inner.#ig = 20\n  #g = 1\n";
+    let ttrace = spock_types::trace(&p, "g.trace", text).expect("text trace parses");
+    let trep = spock_engine::validate(&p, &ttrace, &spock_engine::trace::Options::default());
+    assert!(
+        matches!(trep.outcome, spock_engine::trace::Outcome::InvariantViolated { .. }),
+        "expected invariant violation for text ghost trace, got: {:?}",
+        trep.outcome
+    );
+}

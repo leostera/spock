@@ -4331,6 +4331,51 @@ impl<'a, 'p> ExprCtx<'a, 'p> {
                             Some(e.span),
                         ));
                     }
+                    // Soundness: `enabled()` evaluates branches in order and short-circuits
+                    // once an earlier branch yields, so branch `b` is reached only when no
+                    // earlier branch succeeded. Emit `b.eval_checks` and `b.choose_defined`
+                    // under that reachability guard so partial ops / empty `choose` inside
+                    // `enabled()` are never silently dropped.
+                    let reached_guard = (!disj.is_empty())
+                        .then(|| format!("(not {})", smt_or(&disj)));
+                    let close_over_branch = |formula: String, include_guard: bool| -> String {
+                        let mut prem = Vec::new();
+                        if include_guard && b.guard != "true" {
+                            prem.push(b.guard.clone());
+                        }
+                        prem.extend(b.axioms.iter().cloned());
+                        let inner = if prem.is_empty() {
+                            formula
+                        } else {
+                            format!("(=> {} {formula})", smt_and(&prem))
+                        };
+                        let used_decls: Vec<String> = b
+                            .skolems
+                            .iter()
+                            .filter(|sk| inner.contains(&sk.name))
+                            .map(|sk| format!("({} {})", sk.name, sk.ret))
+                            .collect();
+                        let closed = if used_decls.is_empty() {
+                            inner
+                        } else {
+                            format!("(forall ({}) {inner})", used_decls.join(" "))
+                        };
+                        match &reached_guard {
+                            Some(rg) => format!("(=> {rg} {closed})"),
+                            None => closed,
+                        }
+                    };
+                    for ev in &b.eval_checks {
+                        let check_smt = close_over_branch(ev.smt.clone(), false);
+                        self.emit_eval_check(&ev.reason, check_smt);
+                    }
+                    for cd in &b.choose_defined {
+                        let check_smt = close_over_branch(cd.clone(), true);
+                        self.emit_eval_check(
+                            "choose found no element for which its condition holds",
+                            check_smt,
+                        );
+                    }
                     let mut parts = Vec::new();
                     if b.guard != "true" {
                         parts.push(b.guard);
@@ -6840,6 +6885,7 @@ fn expr_may_eval_error(p: &Program, e: &Expr, mode: EvalCheckMode) -> bool {
                     || go(p, idx, check_map_idx, check_int_ov, seen)
             }
             ExprKind::Choose { .. }
+            | ExprKind::Enabled(..)
             | ExprKind::Binary(BinOp::Div | BinOp::Rem, ..)
             | ExprKind::Builtin(
                 Builtin::Head
@@ -6847,12 +6893,14 @@ fn expr_may_eval_error(p: &Program, e: &Expr, mode: EvalCheckMode) -> bool {
                 | Builtin::Slice
                 | Builtin::Min
                 | Builtin::Max
+                | Builtin::ToNat
                 | Builtin::Text(
                     spock_ir::TextOp::StrIndex
                     | spock_ir::TextOp::StrSlice
                     | spock_ir::TextOp::CharToString,
                 )
-                | Builtin::Float(spock_ir::float::FloatOp::ToInt),
+                | Builtin::Float(spock_ir::float::FloatOp::ToInt)
+                | Builtin::Rational(spock_ir::RationalOp::New | spock_ir::RationalOp::Div),
                 _,
             ) => true,
             ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, ..)
@@ -6889,8 +6937,7 @@ fn expr_may_eval_error(p: &Program, e: &Expr, mode: EvalCheckMode) -> bool {
             | ExprKind::Ctor(_, _, xs)
             | ExprKind::Tuple(xs)
             | ExprKind::Set(xs)
-            | ExprKind::Seq(xs)
-            | ExprKind::Enabled(_, xs) => {
+            | ExprKind::Seq(xs) => {
                 xs.iter().any(|x| go(p, x, check_map_idx, check_int_ov, seen))
             }
             ExprKind::Map(ps) => ps.iter().any(|(k, v)| {
@@ -6913,14 +6960,43 @@ fn expr_may_eval_error(p: &Program, e: &Expr, mode: EvalCheckMode) -> bool {
             ExprKind::Update { base, updates } => {
                 go(p, base, check_map_idx, check_int_ov, seen)
                     || updates.iter().any(|(path, v)| {
-                        go(p, v, check_map_idx, check_int_ov, seen)
-                            || path.iter().any(|s| match s {
-                                PathStep::Index(i) => {
-                                    matches!(p.tys[base.ty.index()], Type::Seq(_))
-                                        || go(p, i, check_map_idx, check_int_ov, seen)
+                        if go(p, v, check_map_idx, check_int_ov, seen) {
+                            return true;
+                        }
+                        let mut cur_ty = base.ty;
+                        for (pos, step) in path.iter().enumerate() {
+                            match step {
+                                PathStep::Field(fi) => {
+                                    if let Type::Def(tid) = p.tys[cur_ty.index()]
+                                        && let TypeDefKind::Struct(fields) =
+                                            &p.types[tid.index()].kind
+                                    {
+                                        cur_ty = fields[*fi as usize].ty;
+                                    }
                                 }
-                                _ => false,
-                            })
+                                PathStep::Component(ci) => {
+                                    if let Type::Tuple(ts) = &p.tys[cur_ty.index()] {
+                                        cur_ty = ts[*ci as usize];
+                                    }
+                                }
+                                PathStep::Index(i) => {
+                                    if go(p, i, check_map_idx, check_int_ov, seen) {
+                                        return true;
+                                    }
+                                    match &p.tys[cur_ty.index()] {
+                                        Type::Seq(_) => return true,
+                                        Type::Map(_, vt) => {
+                                            if pos + 1 < path.len() {
+                                                return true;
+                                            }
+                                            cur_ty = *vt;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                        false
                     })
             }
             ExprKind::Quant { binders, body, .. } => binders.iter().any(

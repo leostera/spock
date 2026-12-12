@@ -303,3 +303,130 @@ model m { init = State::init; next = State::next; invariants = [State::ok]; }
         assert_eq!(symbolic_with(&p, s), SymbolicOutcome::Ok, "solver={s:?}");
     }
 }
+
+#[test]
+fn smt_enabled_never_drops_eval_errors_or_choose_checks() {
+    let bad_cases = [
+        (
+            "div_by_zero",
+            r#"
+struct S { x: Int }
+impl S {
+    action init() -> S { S { x: 0 } }
+    action fail_act(self) -> S { let q = 1 / self.x; S { x: q } }
+    action step(self) -> S { self }
+    fn bad(self) -> Bool { enabled(self.fail_act()) }
+}
+model m { init = S::init; next = S::step; invariants = [S::bad]; }
+"#,
+        ),
+        (
+            "negative_nat",
+            r#"
+struct S { x: Int }
+impl S {
+    action init() -> S { S { x: -1 } }
+    action fail_act(self) -> S { let n: Nat = self.x; S { x: 0 } }
+    action step(self) -> S { self }
+    fn bad(self) -> Bool { enabled(self.fail_act()) }
+}
+model m { init = S::init; next = S::step; invariants = [S::bad]; }
+"#,
+        ),
+        (
+            "rational_div_zero",
+            r#"
+struct S { q: Rational }
+impl S {
+    action init() -> S { S { q: 0.0 } }
+    action fail_act(self) -> S { let r = Rational::new(1, 1) / self.q; self }
+    action step(self) -> S { self }
+    fn bad(self) -> Bool { enabled(self.fail_act()) }
+}
+model m { init = S::init; next = S::step; invariants = [S::bad]; }
+"#,
+        ),
+        (
+            "nested_seq_update_oob",
+            r#"
+struct S { xs: Seq<Int> }
+impl S {
+    action init() -> S { S { xs: [1, 2] } }
+    action fail_act(self) -> S { S { ..self, xs: self.xs.update(99, 0) } }
+    action step(self) -> S { self }
+    fn bad(self) -> Bool { enabled(self.fail_act()) }
+}
+model m { init = S::init; next = S::step; invariants = [S::bad]; }
+"#,
+        ),
+        (
+            "nested_map_update_missing_key",
+            r#"
+struct Inner { a: Int, b: Int }
+struct S { m: Map<Int, Inner> }
+impl S {
+    action init() -> S { S { m: { 0 -> Inner { a: 0, b: 0 } } } }
+    action fail_act(self) -> S { S { ..self, m: self.m.update(99, Inner { ..self.m[99], a: 1 }) } }
+    action step(self) -> S { self }
+    fn bad(self) -> Bool { enabled(self.fail_act()) }
+}
+model m { init = S::init; next = S::step; invariants = [S::bad]; }
+"#,
+        ),
+        (
+            "empty_choose",
+            r#"
+struct S { x: Int }
+impl S {
+    action init() -> S { S { x: 0 } }
+    action fail_act(self) -> S { let v = choose y in {1, 2} { y > 5 }; S { x: v } }
+    action step(self) -> S { self }
+    fn bad(self) -> Bool { enabled(self.fail_act()) }
+}
+model m { init = S::init; next = S::step; invariants = [S::bad]; }
+"#,
+        ),
+    ];
+    for (name, src) in bad_cases {
+        let p = load(src);
+        assert!(
+            matches!(check(&p, &Options::default()).outcome, Outcome::Error { .. }),
+            "{name}: explicit checker should error"
+        );
+        for s in solvers() {
+            let po = prove_with(&p, s);
+            assert_ne!(
+                po,
+                ProveOutcome::Proved,
+                "{name} ({s:?}): SMT must not falsely prove enabled() with eval error"
+            );
+            let so = symbolic_with(&p, s);
+            assert_ne!(
+                so,
+                SymbolicOutcome::Ok,
+                "{name} ({s:?}): symbolic check must not return Ok on eval error"
+            );
+        }
+    }
+
+    // Positive: when an earlier branch in `enabled()` unconditionally succeeds,
+    // later branches are short-circuited and their partial ops must not cause false failures.
+    let good = r#"
+struct S { x: Int }
+impl S {
+    action init() -> S { S { x: 0 } }
+    action br1(self) -> S { S { x: 1 } }
+    action br2(self) -> S { let q = 1 / self.x; S { x: q } }
+    action safe_act(self) -> S { any { self.br1(), self.br2() } }
+    action step(self) -> S { self }
+    fn ok(self) -> Bool { enabled(self.safe_act()) }
+}
+model m { init = S::init; next = S::step; invariants = [S::ok]; }
+"#;
+    let p = load(good);
+    assert!(matches!(check(&p, &Options::default()).outcome, Outcome::Ok));
+    for s in solvers() {
+        assert_eq!(prove_with(&p, s), ProveOutcome::Proved, "solver={s:?}");
+        assert_eq!(symbolic_with(&p, s), SymbolicOutcome::Ok, "solver={s:?}");
+    }
+}
