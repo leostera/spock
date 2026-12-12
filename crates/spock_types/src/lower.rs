@@ -5314,6 +5314,9 @@ impl<'a> Lowerer<'a> {
         match &p.kind {
             PatternKind::Wild => Ok(ir::Pattern::Wild),
             PatternKind::Int(n) => {
+                if matches!(self.program.ty(ty), Type::Rational) {
+                    return Ok(ir::Pattern::Rational(ir::Rational::from_i64(*n)));
+                }
                 if !self.is_int(ty) {
                     return err(
                         span,

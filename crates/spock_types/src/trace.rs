@@ -459,12 +459,8 @@ impl Reader<'_> {
             }
             (ExprKind::Char(c), Type::Char) => whole(Value::Char(*c)),
             (ExprKind::Str(s), Type::String) => whole(Value::String(s.clone())),
-            (ExprKind::Int(n), Type::Rational) => {
-                whole(Value::Rational(spock_ir::Rational::from_i64(*n)))
-            }
-            (ExprKind::Float(raw), Type::Rational) => {
-                let r = spock_ir::Rational::parse_decimal(raw)
-                    .ok_or_else(|| at.error(e.span, format!("invalid Rational literal `{raw}`")))?;
+            (_, Type::Rational) => {
+                let r = parse_text_rational(e).ok_or_else(|| expected("a Rational"))?;
                 whole(Value::Rational(r))
             }
             (ExprKind::Float(raw), Type::Float(ft)) => {
@@ -1215,4 +1211,31 @@ fn check_no_duplicate_json_keys(text: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Parses a Spock text-trace expression as a `Rational` (`1/3`, `-1/3`, `-0.5`, `-2`, `0.25`, `42`).
+fn parse_text_rational(e: &Expr) -> Option<spock_ir::Rational> {
+    use spock_syntax::ast::BinaryOp;
+    fn parse_signed_int(e: &Expr) -> Option<i128> {
+        match &e.kind {
+            ExprKind::Int(n) => Some(*n as i128),
+            ExprKind::Unary { op: UnaryOp::Neg, operand } => {
+                parse_signed_int(operand)?.checked_neg()
+            }
+            _ => None,
+        }
+    }
+    match &e.kind {
+        ExprKind::Int(n) => Some(spock_ir::Rational::from_i64(*n)),
+        ExprKind::Float(raw) => spock_ir::Rational::parse_decimal(raw),
+        ExprKind::Unary { op: UnaryOp::Neg, operand } => {
+            parse_text_rational(operand)?.checked_neg()
+        }
+        ExprKind::Binary { op: BinaryOp::Div, lhs, rhs } => {
+            let num = parse_signed_int(lhs)?;
+            let den = parse_signed_int(rhs)?;
+            spock_ir::Rational::new(num, den)
+        }
+        _ => None,
+    }
 }

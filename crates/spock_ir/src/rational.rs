@@ -94,12 +94,17 @@ impl Rational {
         {
             return None;
         }
-        let digits = format!("{int_part}{frac_part}");
+        let frac_trimmed = frac_part.trim_end_matches('0');
+        let int_trimmed = int_part.trim_start_matches('0');
+        if int_trimmed.is_empty() && frac_trimmed.is_empty() {
+            return Some(Self::ZERO);
+        }
+        let digits = format!("{int_trimmed}{frac_trimmed}");
         let mut num: i128 = digits.parse().ok()?;
         if neg {
             num = num.checked_neg()?;
         }
-        let scale = exp10.checked_sub(i32::try_from(frac_part.len()).ok()?)?;
+        let scale = exp10.checked_sub(i32::try_from(frac_trimmed.len()).ok()?)?;
         if scale >= 0 {
             let pow = pow10_i128(scale as u32)?;
             Self::new(num.checked_mul(pow)?, 1)

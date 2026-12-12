@@ -140,3 +140,32 @@ model m { init = State::init; next = State::next; invariants = [State::ok]; }
     let p = load(src);
     assert_eq!(check_on(&p, &Options::default(), Backend::Vm).outcome, Outcome::Ok);
 }
+
+#[test]
+fn rational_text_trace_roundtrip_int_patterns_and_decimal_edges() {
+    let src = r#"
+struct S { q: Rational, z: Rational }
+impl S {
+    action init() -> S {
+        S { q: Rational::new(1, 3), z: 0.0e1000 }
+    }
+    action step(self) -> S {
+        match self.q {
+            -2 => S { q: 1.0000000000000000000000000000000000000000, z: self.z },
+            _ => S { q: self.q - Rational::new(2, 3), z: -0.5 },
+        }
+    }
+    fn ok(self) -> Bool { self.q > 0.0 }
+}
+model m { init = S::init; next = S::step; invariants = [S::ok]; }
+"#;
+    let p = load(src);
+    let text_trace = "S::init\n  q = 1/3\n  z = 0\nS::step\n  q = -1/3\n  z = -1/2\n";
+    let trace = spock_types::trace(&p, "rat.trace", text_trace).expect("text trace parses");
+    let report = spock_engine::validate(&p, &trace, &spock_engine::trace::Options::default());
+    assert!(
+        matches!(report.outcome, spock_engine::trace::Outcome::InvariantViolated { .. }),
+        "expected invariant violation on q = -1/3, got: {:?}",
+        report.outcome
+    );
+}

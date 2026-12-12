@@ -5003,27 +5003,58 @@ impl<'a, 'p> ExprCtx<'a, 'p> {
         span: Span,
     ) -> Result<String, EncodeError> {
         use spock_ir::RationalOp as RO;
-        let is_const_rat = |e: &Expr| -> Option<spock_ir::Rational> {
+        fn eval_const_int(p: &Program, e: &Expr) -> Option<i64> {
+            match &e.kind {
+                ExprKind::Int(n) => Some(*n),
+                ExprKind::Unary(spock_ir::UnOp::Neg, x) => eval_const_int(p, x)?.checked_neg(),
+                ExprKind::Const(cid) => p.consts[cid.index()]
+                    .value
+                    .as_ref()
+                    .and_then(|v| eval_const_int(p, v)),
+                _ => None,
+            }
+        }
+        fn eval_const_rat(p: &Program, e: &Expr) -> Option<spock_ir::Rational> {
             match &e.kind {
                 ExprKind::Rational(r) => Some(*r),
-                ExprKind::Const(cid) => match self.enc.p.consts[cid.index()].value.as_ref() {
-                    Some(Expr { kind: ExprKind::Rational(r), .. }) => Some(*r),
-                    _ => None,
-                },
-                ExprKind::Builtin(Builtin::Rational(RO::FromInt), inner) if inner.len() == 1 => {
-                    if let ExprKind::Int(n) = inner[0].kind {
-                        Some(spock_ir::Rational::from_i64(n))
-                    } else {
-                        None
-                    }
+                ExprKind::Const(cid) => p.consts[cid.index()]
+                    .value
+                    .as_ref()
+                    .and_then(|v| eval_const_rat(p, v)),
+                ExprKind::Builtin(Builtin::Rational(RO::FromInt), xs) if xs.len() == 1 => {
+                    Some(spock_ir::Rational::from_i64(eval_const_int(p, &xs[0])?))
+                }
+                ExprKind::Builtin(Builtin::Rational(RO::New), xs) if xs.len() == 2 => {
+                    let n = eval_const_int(p, &xs[0])?;
+                    let d = eval_const_int(p, &xs[1])?;
+                    spock_ir::Rational::new(n as i128, d as i128)
+                }
+                ExprKind::Builtin(Builtin::Rational(RO::Neg), xs) if xs.len() == 1 => {
+                    eval_const_rat(p, &xs[0])?.checked_neg()
+                }
+                ExprKind::Builtin(Builtin::Rational(RO::Abs), xs) if xs.len() == 1 => {
+                    eval_const_rat(p, &xs[0])?.abs()
+                }
+                ExprKind::Builtin(Builtin::Rational(RO::Add), xs) if xs.len() == 2 => {
+                    eval_const_rat(p, &xs[0])?.checked_add(eval_const_rat(p, &xs[1])?)
+                }
+                ExprKind::Builtin(Builtin::Rational(RO::Sub), xs) if xs.len() == 2 => {
+                    eval_const_rat(p, &xs[0])?.checked_sub(eval_const_rat(p, &xs[1])?)
+                }
+                ExprKind::Builtin(Builtin::Rational(RO::Mul), xs) if xs.len() == 2 => {
+                    eval_const_rat(p, &xs[0])?.checked_mul(eval_const_rat(p, &xs[1])?)
+                }
+                ExprKind::Builtin(Builtin::Rational(RO::Div), xs) if xs.len() == 2 => {
+                    eval_const_rat(p, &xs[0])?.checked_div(eval_const_rat(p, &xs[1])?)
                 }
                 _ => None,
             }
-        };
+        }
+        let is_const_rat = |e: &Expr| eval_const_rat(self.enc.p, e);
         match op {
             RO::New => {
                 // Keep SMT inside linear LIRA and total (no variable divisor / div-by-zero).
-                let ExprKind::Int(d) = args[1].kind else {
+                let Some(d) = eval_const_int(self.enc.p, &args[1]) else {
                     return Err(EncodeError::new(
                         "SMT requires a constant nonzero denominator in Rational::new",
                         Some(span),

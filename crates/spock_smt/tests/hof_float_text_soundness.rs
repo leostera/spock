@@ -271,3 +271,35 @@ model m { init = State::init; next = State::next; invariants = [State::ok]; }
         assert_eq!(symbolic_with(&p, s), SymbolicOutcome::Ok, "solver={s:?}");
     }
 }
+
+#[test]
+fn rational_constant_folding_neg_denom_and_int_patterns_prove_in_smt() {
+    let src = r#"
+const DEN: Int = -3;
+struct State { x: Int, q: Rational }
+impl State {
+    action init() -> State { State { x: 1, q: -2.0 } }
+    action next(self) -> State {
+        match self.q {
+            -2 => State { x: 2, q: 0.0 },
+            0 => State { x: 3, q: 1.5 },
+            _ => self,
+        }
+    }
+    fn ok(self) -> Bool {
+        let r = Rational::new(self.x, DEN);
+        let m = r * Rational::new(2, 3);
+        let d = r / Rational::new(-1, 3);
+        self.x >= 1 && r < 0.0 && m < 0.0 && d == Rational::from_int(self.x)
+            && self.q >= -2.0 && self.q <= 1.5
+    }
+}
+model m { init = State::init; next = State::next; invariants = [State::ok]; }
+"#;
+    let p = load(src);
+    assert!(matches!(check(&p, &Options::default()).outcome, Outcome::Ok));
+    for s in solvers() {
+        assert_eq!(prove_with(&p, s), ProveOutcome::Proved, "solver={s:?}");
+        assert_eq!(symbolic_with(&p, s), SymbolicOutcome::Ok, "solver={s:?}");
+    }
+}
