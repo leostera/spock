@@ -243,6 +243,26 @@ fn prove_here(program: &Program, options: &ProveOptions, progress: &ProveProgres
         };
     }
 
+    // 0.25. When COI projected dead fields (such as unused `#field` ghost fields), try proving
+    //       the projected program directly so Z3/cvc5 never encodes dead ghost state. If the
+    //       proof succeeds, COI bisimulation guarantees validity on the full program; on CTI or
+    //       Unknown, fall through to the unprojected program so decoded traces show all fields.
+    if let Some(coi) = &coi_for_epr {
+        let projected_report = prove_smt_body(&coi.program, options, progress, started);
+        if projected_report.outcome == ProveOutcome::Proved {
+            return projected_report;
+        }
+    }
+
+    prove_smt_body(program, options, progress, started)
+}
+
+fn prove_smt_body(
+    program: &Program,
+    options: &ProveOptions,
+    progress: &ProveProgress,
+    started: Instant,
+) -> ProveReport {
     progress.phase(ProvePhase::Encoding);
     let enc = match encode_for(program, options.solver) {
         Ok(enc) => enc,

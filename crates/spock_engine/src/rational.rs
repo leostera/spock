@@ -11,8 +11,12 @@ pub(crate) fn entry(r: Rational) -> [Word; 2] {
     [Word::from_bits(r.num() as u64), Word::from_bits(r.den() as u64)]
 }
 
-/// Reads a [`Rational`] back from `store` under `Tag::Rational`.
+/// Reads a [`Rational`] back from an unboxed `Tag::SmallRat` word or `store` (`Tag::Rational`).
+#[inline]
 pub(crate) fn read(store: &Store, w: Word) -> Rational {
+    if let Some((num, den)) = w.as_small_rational() {
+        return Rational::from_parts_unchecked(num, den);
+    }
     debug_assert_eq!(w.tag(), Tag::Rational);
     let words = store.words(w);
     Rational::from_parts_unchecked(words[0].raw() as i64, words[1].raw() as i64)

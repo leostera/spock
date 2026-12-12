@@ -51,7 +51,7 @@ pub(crate) fn cmp(store: &Store, a: Word, b: Word) -> Ordering {
         (Tag::Float, Tag::Float) => {
             crate::float::read(store, a).total_cmp(crate::float::read(store, b))
         }
-        (Tag::Rational, Tag::Rational) => {
+        (Tag::Rational | Tag::SmallRat, Tag::Rational | Tag::SmallRat) => {
             crate::rational::read(store, a).cmp(&crate::rational::read(store, b))
         }
         (Tag::Char, Tag::Char) => a.as_char().cmp(&b.as_char()),

@@ -132,10 +132,17 @@ fn search_immediate<T>(
         let item = key_of(item);
         match (item.as_small(), key.as_small()) {
             (Some(a), Some(b)) => a.cmp(&b),
-            _ if item.tag() == key.tag() && !item.is_compound() && item.tag() != Tag::Int => {
-                item.raw().cmp(&key.raw())
-            }
-            _ => cmp(store, item, key),
+            _ => match (item.as_small_rational(), key.as_small_rational()) {
+                (Some((na, da)), Some((nb, db))) => (na * db).cmp(&(nb * da)),
+                _ if item.tag() == key.tag()
+                    && !item.is_compound()
+                    && item.tag() != Tag::Int
+                    && item.tag() != Tag::SmallRat =>
+                {
+                    item.raw().cmp(&key.raw())
+                }
+                _ => cmp(store, item, key),
+            },
         }
     })
 }
@@ -217,6 +224,9 @@ impl<'s> Heap<'s> {
     }
 
     pub(crate) fn rational(&mut self, value: spock_ir::Rational) -> Word {
+        if let Some(w) = Word::small_rational(value.num(), value.den()) {
+            return w;
+        }
         self.writer.intern(Kind::Rational, &crate::rational::entry(value))
     }
 
@@ -897,6 +907,193 @@ impl<'s> Heap<'s> {
     /// Field `i` of a constructor's payload.
     pub fn payload(&self, w: Word, i: u32) -> Word {
         data_of(self.store, w).1[i as usize]
+    }
+
+    /// Fast transitive closure `r+` of a binary relation `Set<(A, A)>`:
+    /// uses a 64-bit bitset adjacency matrix + Warshall when `|V| <= 64`, falling back to
+    /// exact graph BFS for larger relations.
+    pub(crate) fn rel_closure(&mut self, rel: Word) -> Word {
+        let pairs = self.store.words(rel);
+        if pairs.len() <= 1 {
+            return rel;
+        }
+        // Collect distinct vertices in first-seen order (up to 64 for the bitset fast path).
+        let mut verts: Vec<Word> = Vec::with_capacity(pairs.len().min(64));
+        let mut edges: Vec<(usize, usize)> = Vec::with_capacity(pairs.len());
+        let mut overflow = false;
+        for &pair in pairs {
+            let tup = self.store.words(pair);
+            let (u, v) = (tup[0], tup[1]);
+            let ui = match verts.iter().position(|&w| w == u) {
+                Some(i) => i,
+                None => {
+                    if verts.len() == 64 {
+                        overflow = true;
+                        break;
+                    }
+                    verts.push(u);
+                    verts.len() - 1
+                }
+            };
+            let vi = match verts.iter().position(|&w| w == v) {
+                Some(i) => i,
+                None => {
+                    if verts.len() == 64 {
+                        overflow = true;
+                        break;
+                    }
+                    verts.push(v);
+                    verts.len() - 1
+                }
+            };
+            edges.push((ui, vi));
+        }
+        if !overflow {
+            let n = verts.len();
+            let mut adj = [0u64; 64];
+            for (u, v) in edges {
+                adj[u] |= 1u64 << v;
+            }
+            for k in 0..n {
+                let bit = 1u64 << k;
+                let row_k = adj[k];
+                for row in &mut adj[..n] {
+                    if (*row & bit) != 0 {
+                        *row |= row_k;
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            for (i, &row) in adj[..n].iter().enumerate() {
+                let mut m = row;
+                let u = verts[i];
+                while m != 0 {
+                    let j = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    out.push(self.tuple(&[u, verts[j]]));
+                }
+            }
+            return self.set(&mut out);
+        }
+        // Generic fallback for >64 vertices: exact BFS from each source vertex.
+        let mut graph: std::collections::HashMap<Word, Vec<Word>> =
+            std::collections::HashMap::new();
+        for &pair in pairs {
+            let tup = self.store.words(pair);
+            graph.entry(tup[0]).or_default().push(tup[1]);
+        }
+        let mut out = Vec::new();
+        let sources: Vec<Word> = graph.keys().copied().collect();
+        for src in sources {
+            let mut visited: std::collections::HashSet<Word> = std::collections::HashSet::new();
+            let mut stack: Vec<Word> = graph.get(&src).cloned().unwrap_or_default();
+            while let Some(v) = stack.pop() {
+                if visited.insert(v) {
+                    out.push(self.tuple(&[src, v]));
+                    if let Some(nexts) = graph.get(&v) {
+                        stack.extend(nexts.iter().copied());
+                    }
+                }
+            }
+        }
+        self.set(&mut out)
+    }
+
+    /// Fast reflexive-transitive reachability `r*(roots)` over relation `Set<(A, A)>`:
+    /// uses bit-parallel `u64` BFS when `|V| <= 64`, falling back to exact BFS otherwise.
+    pub(crate) fn rel_reachable(&mut self, rel: Word, roots: Word) -> Word {
+        let root_words = self.store.words(roots);
+        if root_words.is_empty() {
+            return roots;
+        }
+        let pairs = self.store.words(rel);
+        if pairs.is_empty() {
+            return roots;
+        }
+        let mut verts: Vec<Word> = Vec::with_capacity((pairs.len() + root_words.len()).min(64));
+        let mut edges: Vec<(usize, usize)> = Vec::with_capacity(pairs.len());
+        let mut overflow = false;
+        for &pair in pairs {
+            let tup = self.store.words(pair);
+            let (u, v) = (tup[0], tup[1]);
+            let ui = match verts.iter().position(|&w| w == u) {
+                Some(i) => i,
+                None => {
+                    if verts.len() == 64 {
+                        overflow = true;
+                        break;
+                    }
+                    verts.push(u);
+                    verts.len() - 1
+                }
+            };
+            let vi = match verts.iter().position(|&w| w == v) {
+                Some(i) => i,
+                None => {
+                    if verts.len() == 64 {
+                        overflow = true;
+                        break;
+                    }
+                    verts.push(v);
+                    verts.len() - 1
+                }
+            };
+            edges.push((ui, vi));
+        }
+        if !overflow {
+            let mut adj = [0u64; 64];
+            for (u, v) in edges {
+                adj[u] |= 1u64 << v;
+            }
+            let mut visited = 0u64;
+            let mut extra_roots = Vec::new();
+            for &rw in root_words {
+                if let Some(i) = verts.iter().position(|&w| w == rw) {
+                    visited |= 1u64 << i;
+                } else {
+                    extra_roots.push(rw);
+                }
+            }
+            let mut frontier = visited;
+            while frontier != 0 {
+                let mut next = 0u64;
+                let mut f = frontier;
+                while f != 0 {
+                    let u = f.trailing_zeros() as usize;
+                    f &= f - 1;
+                    next |= adj[u];
+                }
+                frontier = next & !visited;
+                visited |= frontier;
+            }
+            let mut out = extra_roots;
+            let mut m = visited;
+            while m != 0 {
+                let i = m.trailing_zeros() as usize;
+                m &= m - 1;
+                out.push(verts[i]);
+            }
+            return self.set(&mut out);
+        }
+        let mut graph: std::collections::HashMap<Word, Vec<Word>> =
+            std::collections::HashMap::new();
+        for &pair in pairs {
+            let tup = self.store.words(pair);
+            graph.entry(tup[0]).or_default().push(tup[1]);
+        }
+        let mut visited: std::collections::HashSet<Word> = root_words.iter().copied().collect();
+        let mut stack: Vec<Word> = root_words.to_vec();
+        while let Some(u) = stack.pop() {
+            if let Some(nexts) = graph.get(&u) {
+                for &v in nexts {
+                    if visited.insert(v) {
+                        stack.push(v);
+                    }
+                }
+            }
+        }
+        let mut out: Vec<Word> = visited.into_iter().collect();
+        self.set(&mut out)
     }
 }
 

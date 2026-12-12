@@ -6,6 +6,11 @@
 //! - 4 wait-free, SIMT-deadlock-free 100%-exact-state BFS kernels (`expand_frontier`,
 //!   `claim_candidates`, `commit_winners`, `rehash_table`) using only 32-bit `atomic_uint` CAS.
 
+use spock_ir::{
+    RationalOp,
+    float::{FloatOp, FloatType},
+};
+
 use crate::source::Source;
 
 use crate::{
@@ -409,6 +414,10 @@ QFN uint hash_state(QTHR const uint* s) {
 }
 "#;
     s.push_str(&common_helpers.replace("QFN", q_fn).replace("QTHR ", q_thread));
+
+    if program_uses_float_or_rational(prog) {
+        emit_numeric_helpers(&mut s, target, q_fn, q_thread);
+    }
 
     match target {
         CodegenTarget::Msl => {
@@ -2483,6 +2492,7 @@ fn program_fits_i32(prog: &PackedProgram) -> bool {
                 expr_bound(len, vars)?;
                 i64::from(*cap)
             }
+            PExpr::FloatOp { .. } | PExpr::RationalOp { .. } => return None,
         };
         (b <= MAX_I32).then_some(b)
     }
@@ -2708,7 +2718,10 @@ fn checked_write_range(kind: ScalarKind) -> Option<(i64, i64)> {
         ScalarKind::UnsignedInt { bits } if bits <= 62 => Some((0, (1i64 << bits) - 1)),
         ScalarKind::Enum { count, .. } => (count > 0).then(|| (0, i64::from(count) - 1)),
         ScalarKind::SignedInt { .. } | ScalarKind::UnsignedInt { .. } => None,
-        ScalarKind::Bool | ScalarKind::RawBits { .. } | ScalarKind::BitSet64 { .. } => None,
+        ScalarKind::Bool
+        | ScalarKind::RawBits { .. }
+        | ScalarKind::RawBits64
+        | ScalarKind::BitSet64 { .. } => None,
     }
 }
 
@@ -2746,7 +2759,10 @@ fn emit_write_scalar_in_range(
             return;
         }
         ScalarKind::UnsignedInt { bits } | ScalarKind::Enum { bits, .. } => bits,
-        ScalarKind::Bool | ScalarKind::RawBits { .. } | ScalarKind::BitSet64 { .. } => {
+        ScalarKind::Bool
+        | ScalarKind::RawBits { .. }
+        | ScalarKind::RawBits64
+        | ScalarKind::BitSet64 { .. } => {
             unreachable!("write_in_range accepts only checked kinds")
         }
     };
@@ -2774,7 +2790,9 @@ fn expr_is_pure(e: &PExpr, use_i32: bool) -> bool {
         PExpr::ReadIndexed { .. }
         | PExpr::BitExtremum { .. }
         | PExpr::BitSingleton { .. }
-        | PExpr::CheckSeqCap { .. } => false,
+        | PExpr::CheckSeqCap { .. }
+        | PExpr::FloatOp { .. }
+        | PExpr::RationalOp { .. } => false,
         PExpr::Neg(index) => use_i32 && expr_is_pure(index, use_i32),
         PExpr::HasKey { index, .. }
         | PExpr::Not(index)
@@ -3204,6 +3222,7 @@ impl ExprGen {
                         }
                         ScalarKind::Enum { .. }
                         | ScalarKind::RawBits { .. }
+                        | ScalarKind::RawBits64
                         | ScalarKind::BitSet64 { .. } => {
                             writeln!(out, "{ind}    {dst}_u |= ((uint({v}) & {mask}u) << {off}u);");
                         }
@@ -3224,6 +3243,7 @@ impl ExprGen {
                     | ScalarKind::UnsignedInt { .. }
                     | ScalarKind::Enum { .. }
                     | ScalarKind::RawBits { .. }
+                    | ScalarKind::RawBits64
                     | ScalarKind::BitSet64 { .. } => format!("Val({raw})"),
                     ScalarKind::Range { lo, .. } => format!("(Val({lo}) + Val({raw}))"),
                     ScalarKind::SignedInt { bits } => {
@@ -3331,6 +3351,22 @@ impl ExprGen {
                 writeln!(out, "{ind}}}");
                 dst
             }
+            PExpr::FloatOp { op, ty, a, b } => {
+                let av = self.emit(out, a, has_next, ind);
+                let bv = b.as_deref().map(|rhs| self.emit(out, rhs, has_next, ind));
+                let dst = self.fresh("fp");
+                let call = emit_float_op_call(*op, *ty, &av, bv.as_deref());
+                writeln!(out, "{ind}Val {dst} = (flags == 0u) ? {call} : Val(0);");
+                dst
+            }
+            PExpr::RationalOp { op, a, b } => {
+                let av = self.emit(out, a, has_next, ind);
+                let bv = b.as_deref().map(|rhs| self.emit(out, rhs, has_next, ind));
+                let dst = self.fresh("rq");
+                let call = emit_rational_op_call(*op, &av, bv.as_deref());
+                writeln!(out, "{ind}Val {dst} = (flags == 0u) ? {call} : Val(1);");
+                dst
+            }
         }
     }
 }
@@ -3374,6 +3410,9 @@ fn emit_read_scalar_assign(
         }
         ScalarKind::BitSet64 { bits } => {
             writeln!(out, "{ind}{dst} = Val(read_bitset64({buf}, {off_expr}, {bits}u));");
+        }
+        ScalarKind::RawBits64 => {
+            writeln!(out, "{ind}{dst} = Val(read_bitset64({buf}, {off_expr}, 64u));");
         }
     }
 }
@@ -3426,5 +3465,330 @@ fn emit_write_scalar(
         ScalarKind::BitSet64 { bits } => {
             writeln!(out, "{ind}write_bitset64({buf}, {off_expr}, {bits}u, int64_t({val_expr}));");
         }
+        ScalarKind::RawBits64 => {
+            writeln!(out, "{ind}write_bitset64({buf}, {off_expr}, 64u, int64_t({val_expr}));");
+        }
+    }
+}
+
+fn pexpr_uses_numeric(e: &PExpr) -> bool {
+    match e {
+        PExpr::FloatOp { .. } | PExpr::RationalOp { .. } => true,
+        PExpr::Bool(_) | PExpr::Int(_) | PExpr::Bits(_) | PExpr::Var(_) | PExpr::Read { .. }
+        | PExpr::MapLen { .. } => false,
+        PExpr::ReadIndexed { index, .. }
+        | PExpr::HasKey { index, .. }
+        | PExpr::BitSingleton { idx: index, .. }
+        | PExpr::Not(index)
+        | PExpr::Neg(index)
+        | PExpr::BitLen(index)
+        | PExpr::BitExtremum { set: index, .. }
+        | PExpr::CheckSeqCap { len: index, .. }
+        | PExpr::ExtractBits { val: index, .. } => pexpr_uses_numeric(index),
+        PExpr::Bin { lhs, rhs, .. }
+        | PExpr::BitIn { idx: lhs, set: rhs, .. }
+        | PExpr::BitRange { lo: lhs, hi: rhs, .. }
+        | PExpr::Let { val: lhs, body: rhs, .. } => {
+            pexpr_uses_numeric(lhs) || pexpr_uses_numeric(rhs)
+        }
+        PExpr::If { cond, then, otherwise } => {
+            pexpr_uses_numeric(cond) || pexpr_uses_numeric(then) || pexpr_uses_numeric(otherwise)
+        }
+        PExpr::QuantRange { lo, hi, body, .. } => {
+            pexpr_uses_numeric(lo) || pexpr_uses_numeric(hi) || pexpr_uses_numeric(body)
+        }
+        PExpr::QuantBits { words, body, .. } => {
+            words.iter().any(pexpr_uses_numeric) || pexpr_uses_numeric(body)
+        }
+        PExpr::PackBits { parts } => parts.iter().any(|(_, _, p)| pexpr_uses_numeric(p)),
+    }
+}
+
+fn writes_use_numeric(writes: &[FieldWrite]) -> bool {
+    writes.iter().any(|w| match w {
+        FieldWrite::Scalar { value, .. } => pexpr_uses_numeric(value),
+        FieldWrite::Indexed { index, value, .. } => {
+            pexpr_uses_numeric(index) || pexpr_uses_numeric(value)
+        }
+        FieldWrite::RemoveKey { index, .. } => pexpr_uses_numeric(index),
+        FieldWrite::ZeroBits { .. } => false,
+        FieldWrite::Cond { cond, then, otherwise } => {
+            pexpr_uses_numeric(cond) || writes_use_numeric(then) || writes_use_numeric(otherwise)
+        }
+        FieldWrite::Let { val, .. } => pexpr_uses_numeric(val),
+    })
+}
+
+fn program_uses_float_or_rational(prog: &PackedProgram) -> bool {
+    prog.invariants.iter().any(|(_, e)| pexpr_uses_numeric(e))
+        || prog.step_properties.iter().any(|(_, e)| pexpr_uses_numeric(e))
+        || prog.constraints.iter().any(pexpr_uses_numeric)
+        || prog.step_constraints.iter().any(pexpr_uses_numeric)
+        || prog.terminal.as_ref().is_some_and(pexpr_uses_numeric)
+        || prog.actions.iter().any(|a| {
+            a.pre.iter().any(|p| match p {
+                PreStep::Guard(e) | PreStep::Let { val: e, .. } => pexpr_uses_numeric(e),
+            }) || writes_use_numeric(&a.writes)
+        })
+}
+
+fn emit_numeric_helpers(s: &mut Source, target: CodegenTarget, q_fn: &str, q_thread: &str) {
+    let (u2f, f2u) = match target {
+        CodegenTarget::Msl => ("as_type<float>(u)", "as_type<uint>(f)"),
+        CodegenTarget::Cuda => ("__uint_as_float(u)", "__float_as_uint(f)"),
+    };
+    let helpers = format!(
+        r#"
+QFN float spock_u2f(uint u) {{ return {u2f}; }}
+QFN uint spock_f2u(float f) {{ return (f != f) ? 0x7FC00000u : {f2u}; }}
+QFN float spock_f16_to_f32(uint h) {{
+    uint sign = (h & 0x8000u) << 16u;
+    uint exp = (h >> 10u) & 0x1Fu;
+    uint frac = h & 0x03FFu;
+    if (exp == 0u) {{
+        if (frac == 0u) return spock_u2f(sign);
+        while ((frac & 0x0400u) == 0u) {{ frac <<= 1u; exp = exp - 1u; }}
+        exp = exp + 1u;
+        frac &= 0x03FFu;
+        return spock_u2f(sign | ((exp + 112u) << 23u) | (frac << 13u));
+    }}
+    if (exp == 31u) {{
+        if (frac == 0u) return spock_u2f(sign | 0x7F800000u);
+        return spock_u2f(0x7FC00000u);
+    }}
+    return spock_u2f(sign | ((exp + 112u) << 23u) | (frac << 13u));
+}}
+QFN uint spock_f32_to_f16(float f) {{
+    uint u = spock_f2u(f);
+    uint sign = (u >> 16u) & 0x8000u;
+    uint exp = (u >> 23u) & 0xFFu;
+    uint frac = u & 0x007FFFFFu;
+    if (exp == 255u) return (frac != 0u) ? 0x7E00u : (sign | 0x7C00u);
+    int e = int(exp) - 112;
+    if (e >= 31) return sign | 0x7C00u;
+    if (e <= 0) {{
+        if (e < -10) return sign;
+        uint m = (frac | 0x00800000u) >> uint(1 - e);
+        uint round_bit = 0x00001000u;
+        uint half_m = (m + 0x00000FFFu + ((m >> 13u) & 1u)) >> 13u;
+        (void)round_bit;
+        return sign | half_m;
+    }}
+    uint rounded = frac + 0x00000FFFu + ((frac >> 13u) & 1u);
+    if (rounded >= 0x00800000u) {{
+        rounded = 0u;
+        e += 1;
+        if (e >= 31) return sign | 0x7C00u;
+    }}
+    return sign | (uint(e) << 10u) | (rounded >> 13u);
+}}
+QFN float spock_f_load(Val v, bool is_f16) {{
+    return is_f16 ? spock_f16_to_f32(uint(v) & 0xFFFFu) : spock_u2f(uint(v));
+}}
+QFN Val spock_f_store(float f, bool is_f16) {{
+    return Val(is_f16 ? spock_f32_to_f16(f) : spock_f2u(f));
+}}
+QFN Val spock_f_neg(Val v, bool is_f16) {{
+    float f = spock_f_load(v, is_f16);
+    if (f != f) return Val(is_f16 ? 0x7E00u : 0x7FC00000u);
+    uint mask = is_f16 ? 0x8000u : 0x80000000u;
+    return Val(uint(v) ^ mask);
+}}
+QFN Val spock_f_abs(Val v, bool is_f16) {{
+    float f = spock_f_load(v, is_f16);
+    if (f != f) return Val(is_f16 ? 0x7E00u : 0x7FC00000u);
+    uint mask = is_f16 ? 0x7FFFu : 0x7FFFFFFFu;
+    return Val(uint(v) & mask);
+}}
+QFN Val spock_f_min(Val a, Val b, bool is_f16) {{
+    float fa = spock_f_load(a, is_f16);
+    float fb = spock_f_load(b, is_f16);
+    if (fa != fa) return spock_f_store(fb, is_f16);
+    if (fb != fb) return spock_f_store(fa, is_f16);
+    if (fa == 0.0f && fb == 0.0f) {{
+        uint sign_mask = is_f16 ? 0x8000u : 0x80000000u;
+        return ((uint(a) & sign_mask) != 0u) ? a : b;
+    }}
+    return (fa < fb) ? a : b;
+}}
+QFN Val spock_f_max(Val a, Val b, bool is_f16) {{
+    float fa = spock_f_load(a, is_f16);
+    float fb = spock_f_load(b, is_f16);
+    if (fa != fa) return spock_f_store(fb, is_f16);
+    if (fb != fb) return spock_f_store(fa, is_f16);
+    if (fa == 0.0f && fb == 0.0f) {{
+        uint sign_mask = is_f16 ? 0x8000u : 0x80000000u;
+        return ((uint(a) & sign_mask) == 0u) ? a : b;
+    }}
+    return (fa > fb) ? a : b;
+}}
+QFN Val spock_f_is_inf(Val v, bool is_f16) {{
+    uint u = uint(v);
+    return is_f16 ? Val((u & 0x7FFFu) == 0x7C00u ? 1 : 0) : Val((u & 0x7FFFFFFFu) == 0x7F800000u ? 1 : 0);
+}}
+QFN Val spock_f_is_nan(Val v, bool is_f16) {{
+    float f = spock_f_load(v, is_f16);
+    return Val((f != f) ? 1 : 0);
+}}
+QFN Val spock_f_is_finite(Val v, bool is_f16) {{
+    return Val((spock_f_is_nan(v, is_f16) == Val(0) && spock_f_is_inf(v, is_f16) == Val(0)) ? 1 : 0);
+}}
+
+QFN uint64_t spock_rat_gcd(uint64_t a, uint64_t b) {{
+    while (b != 0ULL) {{ uint64_t t = a % b; a = b; b = t; }}
+    return a;
+}}
+QFN int64_t spock_rat_num(Val v) {{ return int64_t(int(uint(uint64_t(v) >> 32u))); }}
+QFN uint64_t spock_rat_den(Val v) {{ return uint64_t(uint(uint64_t(v))); }}
+QFN Val spock_rat_pack(int64_t n, uint64_t d, QTHR uint& flags) {{
+    if (d == 0ULL) {{ flags |= FLAG_EVAL_ERR; return Val(1); }}
+    if (n == 0LL) return Val(1);
+    bool neg = n < 0LL;
+    uint64_t an = neg ? (uint64_t(-(n + 1LL)) + 1ULL) : uint64_t(n);
+    uint64_t g = spock_rat_gcd(an, d);
+    an /= g; d /= g;
+    if (d > 4294967295ULL) {{ flags |= FLAG_SET_OOB; return Val(1); }}
+    int rn;
+    if (neg) {{
+        if (an > 2147483648ULL) {{ flags |= FLAG_SET_OOB; return Val(1); }}
+        rn = (an == 2147483648ULL) ? (-2147483647 - 1) : -int(an);
+    }} else {{
+        if (an > 2147483647ULL) {{ flags |= FLAG_SET_OOB; return Val(1); }}
+        rn = int(an);
+    }}
+    return Val(int64_t((uint64_t(uint(rn)) << 32u) | d));
+}}
+QFN Val spock_rat_new(Val n, Val d, QTHR uint& flags) {{
+    int64_t ni = int64_t(n); int64_t di = int64_t(d);
+    if (di == 0LL) {{ flags |= FLAG_EVAL_ERR; return Val(1); }}
+    if (di < 0LL) {{
+        if (ni == (-9223372036854775807LL - 1LL) || di == (-9223372036854775807LL - 1LL)) {{
+            flags |= FLAG_SET_OOB; return Val(1);
+        }}
+        ni = -ni; di = -di;
+    }}
+    return spock_rat_pack(ni, uint64_t(di), flags);
+}}
+QFN Val spock_rat_add(Val a, Val b, QTHR uint& flags) {{
+    int64_t na = spock_rat_num(a); uint64_t da = spock_rat_den(a);
+    int64_t nb = spock_rat_num(b); uint64_t db = spock_rat_den(b);
+    int64_t t1 = na * int64_t(db);
+    int64_t t2 = nb * int64_t(da);
+    int64_t num = int64_t(uint64_t(t1) + uint64_t(t2));
+    if (((t1 ^ num) & (t2 ^ num)) < 0LL) {{ flags |= FLAG_SET_OOB; return Val(1); }}
+    return spock_rat_pack(num, da * db, flags);
+}}
+QFN Val spock_rat_sub(Val a, Val b, QTHR uint& flags) {{
+    int64_t na = spock_rat_num(a); uint64_t da = spock_rat_den(a);
+    int64_t nb = spock_rat_num(b); uint64_t db = spock_rat_den(b);
+    int64_t t1 = na * int64_t(db);
+    int64_t t2 = nb * int64_t(da);
+    int64_t num = int64_t(uint64_t(t1) - uint64_t(t2));
+    if (((t1 ^ t2) & (t1 ^ num)) < 0LL) {{ flags |= FLAG_SET_OOB; return Val(1); }}
+    return spock_rat_pack(num, da * db, flags);
+}}
+QFN Val spock_rat_mul(Val a, Val b, QTHR uint& flags) {{
+    int64_t na = spock_rat_num(a); uint64_t da = spock_rat_den(a);
+    int64_t nb = spock_rat_num(b); uint64_t db = spock_rat_den(b);
+    return spock_rat_pack(na * nb, da * db, flags);
+}}
+QFN Val spock_rat_div(Val a, Val b, QTHR uint& flags) {{
+    int64_t na = spock_rat_num(a); uint64_t da = spock_rat_den(a);
+    int64_t nb = spock_rat_num(b); uint64_t db = spock_rat_den(b);
+    if (nb == 0LL) {{ flags |= FLAG_EVAL_ERR; return Val(1); }}
+    int64_t num = (nb < 0LL) ? -(na * int64_t(db)) : (na * int64_t(db));
+    uint64_t anb = (nb < 0LL) ? (uint64_t(-(nb + 1LL)) + 1ULL) : uint64_t(nb);
+    return spock_rat_pack(num, da * anb, flags);
+}}
+QFN Val spock_rat_neg(Val a, QTHR uint& flags) {{
+    return spock_rat_pack(-spock_rat_num(a), spock_rat_den(a), flags);
+}}
+QFN Val spock_rat_abs(Val a, QTHR uint& flags) {{
+    int64_t n = spock_rat_num(a);
+    return spock_rat_pack((n < 0LL) ? -n : n, spock_rat_den(a), flags);
+}}
+QFN int spock_rat_cmp(Val a, Val b) {{
+    int64_t lhs = spock_rat_num(a) * int64_t(spock_rat_den(b));
+    int64_t rhs = spock_rat_num(b) * int64_t(spock_rat_den(a));
+    return (lhs < rhs) ? -1 : ((lhs > rhs) ? 1 : 0);
+}}
+QFN Val spock_rat_floor(Val a) {{
+    int64_t n = spock_rat_num(a); int64_t d = int64_t(spock_rat_den(a));
+    int64_t q = n / d; int64_t r = n % d;
+    return Val((r < 0LL) ? (q - 1LL) : q);
+}}
+QFN Val spock_rat_ceil(Val a) {{
+    int64_t n = spock_rat_num(a); int64_t d = int64_t(spock_rat_den(a));
+    int64_t q = n / d; int64_t r = n % d;
+    return Val((r > 0LL) ? (q + 1LL) : q);
+}}
+QFN Val spock_rat_trunc(Val a) {{
+    return Val(spock_rat_num(a) / int64_t(spock_rat_den(a)));
+}}
+QFN Val spock_rat_round(Val a) {{
+    int64_t n = spock_rat_num(a); int64_t d = int64_t(spock_rat_den(a));
+    int64_t q = n / d; int64_t r = n % d;
+    int64_t ar = (r < 0LL) ? -r : r;
+    if (2LL * ar >= d) q += (n >= 0LL) ? 1LL : -1LL;
+    return Val(q);
+}}
+"#
+    );
+    s.push_str(&helpers.replace("QFN", q_fn).replace("QTHR ", q_thread));
+}
+
+fn emit_float_op_call(op: FloatOp, ty: FloatType, a: &str, b: Option<&str>) -> String {
+    let f16 = if ty == FloatType::F16 { "true" } else { "false" };
+    let b = b.unwrap_or("Val(0)");
+    match op {
+        FloatOp::FromInt(_) => format!("spock_f_store(float(int64_t({a})), {f16})"),
+        FloatOp::Add => format!("spock_f_store(spock_f_load({a}, {f16}) + spock_f_load({b}, {f16}), {f16})"),
+        FloatOp::Sub => format!("spock_f_store(spock_f_load({a}, {f16}) - spock_f_load({b}, {f16}), {f16})"),
+        FloatOp::Mul => format!("spock_f_store(spock_f_load({a}, {f16}) * spock_f_load({b}, {f16}), {f16})"),
+        FloatOp::Div => format!("spock_f_store(spock_f_load({a}, {f16}) / spock_f_load({b}, {f16}), {f16})"),
+        FloatOp::Neg => format!("spock_f_neg({a}, {f16})"),
+        FloatOp::Abs => format!("spock_f_abs({a}, {f16})"),
+        FloatOp::Min => format!("spock_f_min({a}, {b}, {f16})"),
+        FloatOp::Max => format!("spock_f_max({a}, {b}, {f16})"),
+        FloatOp::Floor => format!("spock_f_store(floor(spock_f_load({a}, {f16})), {f16})"),
+        FloatOp::Ceil => format!("spock_f_store(ceil(spock_f_load({a}, {f16})), {f16})"),
+        FloatOp::Round => format!("spock_f_store(round(spock_f_load({a}, {f16})), {f16})"),
+        FloatOp::Trunc => format!("spock_f_store(trunc(spock_f_load({a}, {f16})), {f16})"),
+        FloatOp::Eq => format!("Val((spock_f_load({a}, {f16}) == spock_f_load({b}, {f16})) ? 1 : 0)"),
+        FloatOp::Ne => format!("Val((spock_f_load({a}, {f16}) != spock_f_load({b}, {f16})) ? 1 : 0)"),
+        FloatOp::Lt => format!("Val((spock_f_load({a}, {f16}) < spock_f_load({b}, {f16})) ? 1 : 0)"),
+        FloatOp::Le => format!("Val((spock_f_load({a}, {f16}) <= spock_f_load({b}, {f16})) ? 1 : 0)"),
+        FloatOp::Gt => format!("Val((spock_f_load({a}, {f16}) > spock_f_load({b}, {f16})) ? 1 : 0)"),
+        FloatOp::Ge => format!("Val((spock_f_load({a}, {f16}) >= spock_f_load({b}, {f16})) ? 1 : 0)"),
+        FloatOp::TotalEq => format!("Val(({a} == {b}) ? 1 : 0)"),
+        FloatOp::IsNan => format!("spock_f_is_nan({a}, {f16})"),
+        FloatOp::IsInfinite => format!("spock_f_is_inf({a}, {f16})"),
+        FloatOp::IsFinite => format!("spock_f_is_finite({a}, {f16})"),
+        _ => "Val(0)".into(),
+    }
+}
+
+fn emit_rational_op_call(op: RationalOp, a: &str, b: Option<&str>) -> String {
+    let b = b.unwrap_or("Val(1)");
+    match op {
+        RationalOp::New => format!("spock_rat_new({a}, {b}, flags)"),
+        RationalOp::FromInt => format!("spock_rat_pack(int64_t({a}), 1ULL, flags)"),
+        RationalOp::Num => format!("Val(spock_rat_num({a}))"),
+        RationalOp::Den => format!("Val(int64_t(spock_rat_den({a})))"),
+        RationalOp::Add => format!("spock_rat_add({a}, {b}, flags)"),
+        RationalOp::Sub => format!("spock_rat_sub({a}, {b}, flags)"),
+        RationalOp::Mul => format!("spock_rat_mul({a}, {b}, flags)"),
+        RationalOp::Div => format!("spock_rat_div({a}, {b}, flags)"),
+        RationalOp::Neg => format!("spock_rat_neg({a}, flags)"),
+        RationalOp::Abs => format!("spock_rat_abs({a}, flags)"),
+        RationalOp::Lt => format!("Val((spock_rat_cmp({a}, {b}) < 0) ? 1 : 0)"),
+        RationalOp::Le => format!("Val((spock_rat_cmp({a}, {b}) <= 0) ? 1 : 0)"),
+        RationalOp::Gt => format!("Val((spock_rat_cmp({a}, {b}) > 0) ? 1 : 0)"),
+        RationalOp::Ge => format!("Val((spock_rat_cmp({a}, {b}) >= 0) ? 1 : 0)"),
+        RationalOp::Floor => format!("spock_rat_floor({a})"),
+        RationalOp::Ceil => format!("spock_rat_ceil({a})"),
+        RationalOp::Trunc => format!("spock_rat_trunc({a})"),
+        RationalOp::Round => format!("spock_rat_round({a})"),
+        RationalOp::IsInt => format!("Val((spock_rat_den({a}) == 1ULL) ? 1 : 0)"),
     }
 }

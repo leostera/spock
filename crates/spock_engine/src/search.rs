@@ -707,6 +707,7 @@ impl RawSeed<'_> {
             | crate::word::Tag::BitVec
             | crate::word::Tag::Float
             | crate::word::Tag::Rational
+            | crate::word::Tag::SmallRat
             | crate::word::Tag::Char
             | crate::word::Tag::String => RawScalar::Compound,
         }
@@ -791,6 +792,7 @@ impl RawSeed<'_> {
                 crate::word::Tag::BitVec
                 | crate::word::Tag::Float
                 | crate::word::Tag::Rational
+                | crate::word::Tag::SmallRat
                 | crate::word::Tag::Char
                 | crate::word::Tag::String => false,
                 crate::word::Tag::Data => {

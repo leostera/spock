@@ -65,8 +65,16 @@ pub(crate) fn plan(program: &Program) -> Vec<PorStepPlan> {
         Type::Def(id) => *id,
         _ => return Vec::new(),
     };
-    let nfields = match &program.types[state_ty_id.index()].kind {
-        TypeDefKind::Struct(fs) if !fs.is_empty() && fs.len() <= 64 => fs.len(),
+    let (nfields, ghost_mask) = match &program.types[state_ty_id.index()].kind {
+        TypeDefKind::Struct(fs) if !fs.is_empty() && fs.len() <= 64 => {
+            let mut gmask = 0u64;
+            for (idx, f) in fs.iter().enumerate() {
+                if f.is_ghost() {
+                    gmask |= 1u64 << idx;
+                }
+            }
+            (fs.len(), gmask)
+        }
         _ => return Vec::new(),
     };
 
@@ -132,6 +140,9 @@ pub(crate) fn plan(program: &Program) -> Vec<PorStepPlan> {
                     b_reads |= reads[j];
                 }
             }
+            // Non-interference (`ghost.rs`): `#field` ghost fields can never affect any action's
+            // guard/enablement, so another arm writing a `#field` cannot enable or disable `B`.
+            b_reads &= !ghost_mask;
             let mut grew = false;
             for j in 0..k {
                 if j != i && !b[j] && (writes[j] & b_reads) != 0 {

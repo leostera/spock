@@ -1741,7 +1741,7 @@ extern "C" fn h_build_finish(ctx: *mut Ctx, b: i64, dst: i64, kind: i64, at: i64
     })
 }
 
-const OP1S: [Op1; 14] = [
+const OP1S: [Op1; 15] = [
     Op1::Not,
     Op1::Neg,
     Op1::Len,
@@ -1756,6 +1756,7 @@ const OP1S: [Op1; 14] = [
     Op1::CtorOf,
     Op1::ToNat,
     Op1::SubsetsLen,
+    Op1::RelClosure,
 ];
 
 extern "C" fn h_op1(ctx: *mut Ctx, op: i64, dst: i64, a: i64, at: i64) -> i64 {
@@ -1765,7 +1766,7 @@ extern "C" fn h_op1(ctx: *mut Ctx, op: i64, dst: i64, a: i64, at: i64) -> i64 {
     })
 }
 
-const OP2S: [Op2; 31] = [
+const OP2S: [Op2; 32] = [
     Op2::Eq,
     Op2::Ne,
     Op2::Lt,
@@ -1797,6 +1798,7 @@ const OP2S: [Op2; 31] = [
     Op2::RangeLenExcl,
     Op2::SubsetAt,
     Op2::MapsLen,
+    Op2::RelReachable,
 ];
 
 extern "C" fn h_op2(ctx: *mut Ctx, op: i64, dst: i64, a: i64, b: i64, at: i64) -> i64 {

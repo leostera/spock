@@ -45,6 +45,8 @@ pub(crate) enum Op1 {
     ToNat,
     /// How many subsets the set `a` has, without building them.
     SubsetsLen,
+    /// Transitive closure `r+` of a binary relation `Set<(A, A)>` (bitset Warshall for `|V| <= 64`).
+    RelClosure,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -93,6 +95,8 @@ pub(crate) enum Op2 {
     SubsetAt,
     /// How many elements `maps(a, b)` has, without building it.
     MapsLen,
+    /// Reflexive-transitive reachability `r*(b)` from root set `b` over relation `a` (bitset BFS).
+    RelReachable,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

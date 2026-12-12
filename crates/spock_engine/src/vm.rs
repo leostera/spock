@@ -940,6 +940,7 @@ fn op1(heap: &mut Heap, op: Op1, a: Word) -> Result<Word> {
         Op1::CtorOf => heap.ctor_of(a),
         Op1::ToNat => heap.to_nat(a)?,
         Op1::SubsetsLen => heap.subsets_len(a)?,
+        Op1::RelClosure => heap.rel_closure(a),
     })
 }
 
@@ -977,5 +978,6 @@ fn op2(heap: &mut Heap, op: Op2, a: Word, b: Word) -> Result<Word> {
         Op2::Without => heap.without_element(a, b),
         Op2::SubsetAt => heap.subset_at(a, b),
         Op2::MapsLen => heap.maps_len(a, b)?,
+        Op2::RelReachable => heap.rel_reachable(a, b),
     })
 }

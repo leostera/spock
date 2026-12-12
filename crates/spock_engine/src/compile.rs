@@ -1469,20 +1469,24 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             ExprKind::Call(f, args) => self.call(*f, args, scope)?,
             ExprKind::If { .. } | ExprKind::Let { .. } => self.chain(e, scope)?,
             ExprKind::Match { scrutinee, arms } => {
-                let v = self.expr(scrutinee, scope)?;
-                let dst = self.reg();
-                let end = self.label();
-                for (pattern, arm) in arms {
-                    let next = self.label();
-                    self.pattern(pattern, v, scrutinee.ty, scope, next)?;
-                    let r = self.expr(arm, scope)?;
-                    self.emit(Inst::Move { dst, src: r });
-                    self.emit(Inst::Jump { to: end });
-                    self.place(next);
+                if let Some(dst) = self.try_deforest_match(scrutinee, arms, scope)? {
+                    dst
+                } else {
+                    let v = self.expr(scrutinee, scope)?;
+                    let dst = self.reg();
+                    let end = self.label();
+                    for (pattern, arm) in arms {
+                        let next = self.label();
+                        self.pattern(pattern, v, scrutinee.ty, scope, next)?;
+                        let r = self.expr(arm, scope)?;
+                        self.emit(Inst::Move { dst, src: r });
+                        self.emit(Inst::Jump { to: end });
+                        self.place(next);
+                    }
+                    self.fail("no arm of the match matched");
+                    self.place(end);
+                    dst
                 }
-                self.fail("no arm of the match matched");
-                self.place(end);
-                dst
             }
             ExprKind::Struct(_, fields) | ExprKind::Tuple(fields) => {
                 self.build(Build::Tuple, None, fields, scope)?
@@ -1920,9 +1924,155 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         })
     }
 
+    /// Constructor-destructor fusion (deforestation) for `Option` / `Result` / `?` and
+    /// simple enum matches: when `scrutinee` directly yields `Ctor(...)` (possibly through
+    /// `let`, an inlined non-recursive helper call, or a 2-arm `if/else` like `if ok { Ok(v) }
+    /// else { Err(e) }`), dispatch directly to the matching arm without heap-allocating the
+    /// intermediate `Data` constructor.
+    fn try_deforest_match(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[(Pattern, Expr)],
+        scope: &mut Scope,
+    ) -> R<Option<Reg>> {
+        let simple_arms = arms.iter().all(|(p, _)| match p {
+            Pattern::Wild => true,
+            Pattern::Ctor(_, _, sub) => {
+                sub.iter().all(|s| matches!(s, Pattern::Bind(_) | Pattern::Wild))
+            }
+            _ => false,
+        });
+        if !simple_arms || !self.can_deforest_ctor(scrutinee, arms.len() <= 2, 0) {
+            return Ok(None);
+        }
+        let dst = self.reg();
+        self.emit_deforest_match(scrutinee, None, arms, scope, dst)?;
+        Ok(Some(dst))
+    }
+
+    fn can_deforest_ctor(&self, e: &Expr, allow_if: bool, depth: usize) -> bool {
+        if depth > 6 {
+            return false;
+        }
+        match &e.kind {
+            ExprKind::Ctor(..) => true,
+            ExprKind::Let { body, .. } => self.can_deforest_ctor(body, allow_if, depth + 1),
+            ExprKind::If { then, otherwise, .. } if allow_if => {
+                // Only branch-split once so nested `if`s cannot duplicate arm code exponentially.
+                self.can_deforest_ctor(then, false, depth + 1)
+                    && self.can_deforest_ctor(otherwise, false, depth + 1)
+            }
+            ExprKind::Call(f, _) => {
+                let func = &self.p.fns[f.index()];
+                !func.recursive
+                    && self.inlined + depth < MAX_INLINED
+                    && self.can_deforest_ctor(&func.body, allow_if, depth + 1)
+            }
+            _ => false,
+        }
+    }
+
+    fn emit_deforest_match(
+        &mut self,
+        scrutinee: &Expr,
+        mut scr_scope: Option<&mut Scope>,
+        arms: &[(Pattern, Expr)],
+        arm_scope: &mut Scope,
+        dst: Reg,
+    ) -> R<()> {
+        match &scrutinee.kind {
+            ExprKind::Ctor(tid, var, fields) => {
+                // Evaluate every payload field strictly left-to-right (preserving any eval error).
+                let mut binds = Vec::with_capacity(fields.len());
+                for f in fields {
+                    let s = match scr_scope.as_deref_mut() {
+                        Some(s) => s,
+                        None => arm_scope,
+                    };
+                    binds.push(self.bind_value(f, s)?);
+                }
+                for (pat, arm) in arms {
+                    match pat {
+                        Pattern::Wild => {
+                            let r = self.expr(arm, arm_scope)?;
+                            self.emit(Inst::Move { dst, src: r });
+                            return Ok(());
+                        }
+                        Pattern::Ctor(pt, pv, sub) if pt == tid && pv == var => {
+                            for (sp, bind) in sub.iter().zip(binds) {
+                                if let Pattern::Bind(l) = sp {
+                                    arm_scope.set(*l, bind);
+                                }
+                            }
+                            let r = self.expr(arm, arm_scope)?;
+                            self.emit(Inst::Move { dst, src: r });
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                }
+                self.fail("no arm of the match matched");
+                Ok(())
+            }
+            ExprKind::Let { local, value, body } => {
+                let s = match scr_scope.as_deref_mut() {
+                    Some(s) => s,
+                    None => arm_scope,
+                };
+                let bind = self.bind_value(value, s)?;
+                s.set(*local, bind);
+                self.emit_deforest_match(body, scr_scope, arms, arm_scope, dst)
+            }
+            ExprKind::If { cond, then, otherwise } => {
+                let c = {
+                    let s = match scr_scope.as_deref_mut() {
+                        Some(s) => s,
+                        None => arm_scope,
+                    };
+                    self.expr(cond, s)?
+                };
+                let (other, end) = (self.label(), self.label());
+                self.emit(Inst::Test { cond: c, when: false, to: other });
+                self.emit_deforest_match(then, scr_scope.as_deref_mut(), arms, arm_scope, dst)?;
+                self.emit(Inst::Jump { to: end });
+                self.place(other);
+                self.emit_deforest_match(otherwise, scr_scope, arms, arm_scope, dst)?;
+                self.place(end);
+                Ok(())
+            }
+            ExprKind::Call(f, args) => {
+                let func = &self.p.fns[f.index()];
+                let mut inner = Scope::new(func.locals.len());
+                for (idx, arg) in args.iter().enumerate() {
+                    let s = match scr_scope.as_deref_mut() {
+                        Some(s) => s,
+                        None => arm_scope,
+                    };
+                    let bind = self.bind_value(arg, s)?;
+                    inner.set(LocalId(idx as u32), bind);
+                }
+                self.inlined += 1;
+                let res =
+                    self.emit_deforest_match(&func.body, Some(&mut inner), arms, arm_scope, dst);
+                self.inlined -= 1;
+                res
+            }
+            _ => unreachable!("checked by can_deforest_ctor"),
+        }
+    }
+
     fn call(&mut self, f: FnId, args: &[Expr], scope: &mut Scope) -> R<Reg> {
         let p = self.p;
         let func = &p.fns[f.index()];
+        if func.name.starts_with("__rel_closure_") && args.len() == 1 {
+            let rel = self.expr(&args[0], scope)?;
+            return Ok(self.op1(Op1::RelClosure, rel));
+        }
+        if func.name.starts_with("__rel_reach_") && args.len() == 2 {
+            let rel = self.expr(&args[0], scope)?;
+            let roots = self.expr(&args[1], scope)?;
+            return Ok(self.op2(Op2::RelReachable, rel, roots));
+        }
         if func.recursive || self.inlined >= MAX_INLINED {
             let regs: Vec<Reg> = args.iter().map(|a| self.expr(a, scope)).collect::<R<_>>()?;
             let func = self.function_index(f);

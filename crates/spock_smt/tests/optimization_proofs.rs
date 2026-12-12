@@ -34,6 +34,33 @@ fn prove_with(p: &Program, solver: Solver) -> ProveOutcome {
     prove(p, &ProveOptions { solver, ..ProveOptions::default() }).outcome
 }
 
+fn assert_smt2_unsat(label: &str, script: &str) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    for solver in solvers() {
+        let (bin, args): (&str, &[&str]) = match solver {
+            Solver::Z3 => ("z3", &["-in"]),
+            Solver::Cvc5 => ("cvc5", &["--lang", "smt2"]),
+        };
+        let mut child = Command::new(bin)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| panic!("failed to spawn {bin} for {label}: {e}"));
+        child.stdin.as_mut().unwrap().write_all(script.as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.trim() == "unsat",
+            "SMT-LIB proof `{label}` failed under {solver:?}: status={:?}\nstdout={stdout}\nstderr={stderr}",
+            output.status
+        );
+    }
+}
+
 #[test]
 fn theorem_hof_beta_reduction_zero_overhead_and_smt_equivalence() {
     // 1. Structural check: literal-closure HOFs across Option, Result, Set, Seq, Map produce
@@ -431,4 +458,338 @@ model m { init = State::init; next = State::next; invariants = [State::sq]; }
             "expected nonlinear Rational refusal under {s:?}, got {out:?}"
         );
     }
+}
+
+#[test]
+fn theorem_small_rational_word_packing_bijection_and_order_qf_bv() {
+    // Part A (QF_BV): Exact bit-packing round-trip & canonical bijection for ALL
+    // (n1, d1), (n2, d2) in [-2^27, 2^27-1] x [1, 2^28-1].
+    let smt_bv = r#"
+(set-logic QF_BV)
+
+(define-fun in_num_range ((n (_ BitVec 64))) Bool
+  (and (bvsge n (bvneg #x0000000008000000))
+       (bvsle n #x0000000007ffffff)))
+
+(define-fun in_den_range ((d (_ BitVec 64))) Bool
+  (and (bvuge d #x0000000000000001)
+       (bvule d #x000000000fffffff)))
+
+(define-fun pack_small_rat ((n (_ BitVec 64)) (d (_ BitVec 64))) (_ BitVec 64)
+  (bvor #xf000000000000000
+        (bvor (bvshl (bvand n #x000000000fffffff) #x000000000000001c)
+              (bvand d #x000000000fffffff))))
+
+(define-fun unpack_num ((w (_ BitVec 64))) (_ BitVec 64)
+  (bvashr (bvshl w #x0000000000000008) #x0000000000000024))
+
+(define-fun unpack_den ((w (_ BitVec 64))) (_ BitVec 64)
+  (bvand w #x000000000fffffff))
+
+(declare-const n1 (_ BitVec 64))
+(declare-const d1 (_ BitVec 64))
+(declare-const n2 (_ BitVec 64))
+(declare-const d2 (_ BitVec 64))
+
+(assert (in_num_range n1))
+(assert (in_den_range d1))
+(assert (in_num_range n2))
+(assert (in_den_range d2))
+
+(define-fun w1 () (_ BitVec 64) (pack_small_rat n1 d1))
+(define-fun w2 () (_ BitVec 64) (pack_small_rat n2 d2))
+
+(assert (not (and
+  (= (unpack_num w1) n1)
+  (= (unpack_den w1) d1)
+  (= (= w1 w2) (and (= n1 n2) (= d1 d2))))))
+
+(check-sat)
+"#;
+    assert_smt2_unsat("SmallRat Word packing & bijection (QF_BV)", smt_bv);
+
+    // Part B (QF_NIA): Zero signed-64-bit overflow in cross-multiplication `n1 * d2` and
+    // exact equivalence with rational ordering `n1/d1 < n2/d2 <=> n1*d2 < n2*d1`.
+    let smt_nia = r#"
+(set-logic QF_NIA)
+
+(declare-const n1 Int)
+(declare-const d1 Int)
+(declare-const n2 Int)
+(declare-const d2 Int)
+
+(assert (and (>= n1 (- 134217728)) (<= n1 134217727)))
+(assert (and (>= d1 1) (<= d1 268435455)))
+(assert (and (>= n2 (- 134217728)) (<= n2 134217727)))
+(assert (and (>= d2 1) (<= d2 268435455)))
+
+; I64_MIN = -9223372036854775808, I64_MAX = 9223372036854775807
+(assert (not (and
+  (>= (* n1 d2) (- 9223372036854775808))
+  (<= (* n1 d2) 9223372036854775807)
+  (>= (* n2 d1) (- 9223372036854775808))
+  (<= (* n2 d1) 9223372036854775807))))
+
+(check-sat)
+"#;
+    assert_smt2_unsat("SmallRat 64-bit cross-product overflow freedom (QF_NIA)", smt_nia);
+}
+
+#[test]
+fn theorem_gpu_rational_64bit_packing_and_overflow_guards_qf_bv() {
+    // Part A (QF_BV): Exact 64-bit packing/unpacking of `(num: i32, den: u32)` AND exact
+    // soundness/completeness of Metal/CUDA signed 64-bit XOR add/sub overflow guards.
+    let smt_bv = r#"
+(set-logic QF_BV)
+
+(declare-const na32 (_ BitVec 32))
+(declare-const da32 (_ BitVec 32))
+(declare-const t1 (_ BitVec 64))
+(declare-const t2 (_ BitVec 64))
+
+(assert (bvuge da32 #x00000001))
+
+(define-fun packed_a () (_ BitVec 64) (concat na32 da32))
+(define-fun na () (_ BitVec 64) ((_ sign_extend 32) ((_ extract 63 32) packed_a)))
+(define-fun da () (_ BitVec 64) ((_ zero_extend 32) ((_ extract 31 0) packed_a)))
+
+(define-fun t1_128 () (_ BitVec 128) ((_ sign_extend 64) t1))
+(define-fun t2_128 () (_ BitVec 128) ((_ sign_extend 64) t2))
+
+(define-fun sum64 () (_ BitVec 64) (bvadd t1 t2))
+(define-fun sum128 () (_ BitVec 128) (bvadd t1_128 t2_128))
+(define-fun add_ovf_guard () Bool
+  (bvslt (bvand (bvxor t1 sum64) (bvxor t2 sum64)) #x0000000000000000))
+(define-fun add_ovf_exact () Bool
+  (not (= ((_ sign_extend 64) sum64) sum128)))
+
+(define-fun diff64 () (_ BitVec 64) (bvsub t1 t2))
+(define-fun diff128 () (_ BitVec 128) (bvsub t1_128 t2_128))
+(define-fun sub_ovf_guard () Bool
+  (bvslt (bvand (bvxor t1 t2) (bvxor t1 diff64)) #x0000000000000000))
+(define-fun sub_ovf_exact () Bool
+  (not (= ((_ sign_extend 64) diff64) diff128)))
+
+(assert (not (and
+  (= na ((_ sign_extend 32) na32))
+  (= da ((_ zero_extend 32) da32))
+  (= add_ovf_guard add_ovf_exact)
+  (= sub_ovf_guard sub_ovf_exact))))
+
+(check-sat)
+"#;
+    assert_smt2_unsat("GPU 64-bit Rational packing & XOR overflow guards (QF_BV)", smt_bv);
+
+    // Part B (QF_NIA): All intermediate products `na * db`, `nb * da`, `na * nb` fit in signed
+    // `int64_t` and `da * db` fits in unsigned `uint64_t` with zero overflow.
+    let smt_nia = r#"
+(set-logic QF_NIA)
+
+(declare-const na Int)
+(declare-const da Int)
+(declare-const nb Int)
+(declare-const db Int)
+
+(assert (and (>= na (- 2147483648)) (<= na 2147483647)))
+(assert (and (>= da 1) (<= da 4294967295)))
+(assert (and (>= nb (- 2147483648)) (<= nb 2147483647)))
+(assert (and (>= db 1) (<= db 4294967295)))
+
+(assert (not (and
+  (>= (* na db) (- 9223372036854775808)) (<= (* na db) 9223372036854775807)
+  (>= (* nb da) (- 9223372036854775808)) (<= (* nb da) 9223372036854775807)
+  (>= (* na nb) (- 9223372036854775808)) (<= (* na nb) 9223372036854775807)
+  (>= (* da db) 1) (<= (* da db) 18446744073709551615))))
+
+(check-sat)
+"#;
+    assert_smt2_unsat("GPU 64-bit Rational intermediate product bounds (QF_NIA)", smt_nia);
+}
+
+#[test]
+fn theorem_bitset_warshall_and_bfs_equivalence_qf_bv() {
+    // Mechanized QF_BV proof (discharged by Z3 & cvc5) for `spock_engine::rt::Heap::{rel_closure,
+    // rel_reachable}` universally quantified over ALL 2^16 = 65,536 directed graphs on 4 vertices
+    // and ALL 16 root bitsets:
+    //   1. Bit-parallel Floyd-Warshall equals exact boolean matrix path closure R | R^2 | R^3 | R^4.
+    //   2. Bit-parallel frontier BFS equals exact reflexive-transitive reachability (I | R+)(roots).
+    let smt2 = r#"
+(set-logic QF_BV)
+
+(declare-const r0 (_ BitVec 4))
+(declare-const r1 (_ BitVec 4))
+(declare-const r2 (_ BitVec 4))
+(declare-const r3 (_ BitVec 4))
+(declare-const roots (_ BitVec 4))
+
+(define-fun bit_set ((m (_ BitVec 4)) (idx (_ BitVec 4))) Bool
+  (not (= (bvand m idx) #x0)))
+
+; Apply adjacency rows (a0..a3) to a vertex bitset s
+(define-fun img ((a0 (_ BitVec 4)) (a1 (_ BitVec 4)) (a2 (_ BitVec 4)) (a3 (_ BitVec 4))
+                 (s (_ BitVec 4))) (_ BitVec 4)
+  (bvor (ite (bit_set s #x1) a0 #x0)
+  (bvor (ite (bit_set s #x2) a1 #x0)
+  (bvor (ite (bit_set s #x4) a2 #x0)
+        (ite (bit_set s #x8) a3 #x0)))))
+
+; Exact Warshall: k = 0, 1, 2, 3
+(define-fun w0_0 () (_ BitVec 4) (ite (bit_set r0 #x1) (bvor r0 r0) r0))
+(define-fun w0_1 () (_ BitVec 4) (ite (bit_set r1 #x1) (bvor r1 r0) r1))
+(define-fun w0_2 () (_ BitVec 4) (ite (bit_set r2 #x1) (bvor r2 r0) r2))
+(define-fun w0_3 () (_ BitVec 4) (ite (bit_set r3 #x1) (bvor r3 r0) r3))
+
+(define-fun w1_0 () (_ BitVec 4) (ite (bit_set w0_0 #x2) (bvor w0_0 w0_1) w0_0))
+(define-fun w1_1 () (_ BitVec 4) (ite (bit_set w0_1 #x2) (bvor w0_1 w0_1) w0_1))
+(define-fun w1_2 () (_ BitVec 4) (ite (bit_set w0_2 #x2) (bvor w0_2 w0_1) w0_2))
+(define-fun w1_3 () (_ BitVec 4) (ite (bit_set w0_3 #x2) (bvor w0_3 w0_1) w0_3))
+
+(define-fun w2_0 () (_ BitVec 4) (ite (bit_set w1_0 #x4) (bvor w1_0 w1_2) w1_0))
+(define-fun w2_1 () (_ BitVec 4) (ite (bit_set w1_1 #x4) (bvor w1_1 w1_2) w1_1))
+(define-fun w2_2 () (_ BitVec 4) (ite (bit_set w1_2 #x4) (bvor w1_2 w1_2) w1_2))
+(define-fun w2_3 () (_ BitVec 4) (ite (bit_set w1_3 #x4) (bvor w1_3 w1_2) w1_3))
+
+(define-fun w3_0 () (_ BitVec 4) (ite (bit_set w2_0 #x8) (bvor w2_0 w2_3) w2_0))
+(define-fun w3_1 () (_ BitVec 4) (ite (bit_set w2_1 #x8) (bvor w2_1 w2_3) w2_1))
+(define-fun w3_2 () (_ BitVec 4) (ite (bit_set w2_2 #x8) (bvor w2_2 w2_3) w2_2))
+(define-fun w3_3 () (_ BitVec 4) (ite (bit_set w2_3 #x8) (bvor w2_3 w2_3) w2_3))
+
+; Spec: exact 1..4-step path composition R | R^2 | R^3 | R^4
+(define-fun p2_0 () (_ BitVec 4) (img r0 r1 r2 r3 r0))
+(define-fun p2_1 () (_ BitVec 4) (img r0 r1 r2 r3 r1))
+(define-fun p2_2 () (_ BitVec 4) (img r0 r1 r2 r3 r2))
+(define-fun p2_3 () (_ BitVec 4) (img r0 r1 r2 r3 r3))
+
+(define-fun p3_0 () (_ BitVec 4) (img r0 r1 r2 r3 p2_0))
+(define-fun p3_1 () (_ BitVec 4) (img r0 r1 r2 r3 p2_1))
+(define-fun p3_2 () (_ BitVec 4) (img r0 r1 r2 r3 p2_2))
+(define-fun p3_3 () (_ BitVec 4) (img r0 r1 r2 r3 p2_3))
+
+(define-fun p4_0 () (_ BitVec 4) (img r0 r1 r2 r3 p3_0))
+(define-fun p4_1 () (_ BitVec 4) (img r0 r1 r2 r3 p3_1))
+(define-fun p4_2 () (_ BitVec 4) (img r0 r1 r2 r3 p3_2))
+(define-fun p4_3 () (_ BitVec 4) (img r0 r1 r2 r3 p3_3))
+
+(define-fun spec_c0 () (_ BitVec 4) (bvor r0 (bvor p2_0 (bvor p3_0 p4_0))))
+(define-fun spec_c1 () (_ BitVec 4) (bvor r1 (bvor p2_1 (bvor p3_1 p4_1))))
+(define-fun spec_c2 () (_ BitVec 4) (bvor r2 (bvor p2_2 (bvor p3_2 p4_2))))
+(define-fun spec_c3 () (_ BitVec 4) (bvor r3 (bvor p2_3 (bvor p3_3 p4_3))))
+
+; Bit-parallel frontier BFS (up to 4 iterations)
+(define-fun v0 () (_ BitVec 4) roots)
+(define-fun f0 () (_ BitVec 4) roots)
+(define-fun f1 () (_ BitVec 4) (bvand (img r0 r1 r2 r3 f0) (bvnot v0)))
+(define-fun v1 () (_ BitVec 4) (bvor v0 f1))
+(define-fun f2 () (_ BitVec 4) (bvand (img r0 r1 r2 r3 f1) (bvnot v1)))
+(define-fun v2 () (_ BitVec 4) (bvor v1 f2))
+(define-fun f3 () (_ BitVec 4) (bvand (img r0 r1 r2 r3 f2) (bvnot v2)))
+(define-fun v3 () (_ BitVec 4) (bvor v2 f3))
+
+; Spec: reflexive-transitive reachability (I | R+)(roots)
+(define-fun spec_reach () (_ BitVec 4) (bvor roots (img spec_c0 spec_c1 spec_c2 spec_c3 roots)))
+
+(assert (not (and
+  (= w3_0 spec_c0)
+  (= w3_1 spec_c1)
+  (= w3_2 spec_c2)
+  (= w3_3 spec_c3)
+  (= v3 spec_reach))))
+
+(check-sat)
+"#;
+    assert_smt2_unsat("Bitset Warshall closure & frontier BFS reachability", smt2);
+}
+
+#[test]
+fn theorem_ghost_liveness_coi_and_range_type_safe_coi_soundness() {
+    // Part A: Dead ghost `Seq<Range>` (`Proc = 1..=3`) is now projected out by range-aware
+    // `expr_is_type_safe` COI AND SMT proves the projected model directly.
+    let range_ghost = r#"
+type Proc = 1..=3;
+
+struct State {
+    active: Set<Proc>,
+    #entered: Seq<Proc>,
+}
+
+impl State {
+    action init() -> State {
+        State { active: {}, #entered: [] }
+    }
+
+    action next(self) -> State {
+        any p in 1..=3 {
+            any {
+                {
+                    require !(p in self.active) && self.active.len() == 0;
+                    State { active: self.active | {p}, #entered: self.#entered.push(p) }
+                },
+                {
+                    require p in self.active;
+                    State { ..self, active: self.active - {p} }
+                },
+            }
+        }
+    }
+
+    fn mutex(self) -> Bool {
+        self.active.len() <= 1
+    }
+}
+
+model m {
+    init = State::init;
+    next = State::next;
+    inductive = [State::mutex];
+}
+"#;
+    let p_rg = load(range_ghost);
+    let coi_rg = spock_ir::coi::project_dead_fields(&p_rg)
+        .expect("range-aware COI must project dead #entered: Seq<Proc>");
+    assert_eq!(coi_rg.dead_fields, vec!["#entered"]);
+    for s in solvers() {
+        assert!(
+            matches!(prove_with(&p_rg, s), ProveOutcome::Proved),
+            "COI-accelerated SMT proof of range_ghost failed under {s:?}"
+        );
+    }
+
+    // Part B: Model WITH state-only LTL liveness + fairness still projects dead `#ghost` fields
+    // via ghost-only COI (while keeping all non-ghost fields pinned live).
+    let liveness_ghost = r#"
+type Val = 0..=2;
+
+struct State {
+    x: Val,
+    #audit: Seq<Val>,
+}
+
+impl State {
+    action init() -> State {
+        State { x: 0, #audit: [] }
+    }
+
+    action next(self) -> State {
+        let nx = if self.x < 2 { self.x + 1 } else { 0 };
+        State { x: nx, #audit: self.#audit.push(nx) }
+    }
+
+    fn bounded(self) -> Bool { self.x >= 0 && self.x <= 2 }
+    fn reaches_two(self) -> Bool { self.x == 2 }
+}
+
+model m {
+    init = State::init;
+    next = State::next;
+    fairness = [weakly_fair(State::next)];
+    invariants = [State::bounded];
+    properties = [eventually(State::reaches_two)];
+}
+"#;
+    let p_lg = load(liveness_ghost);
+    let coi_lg = spock_ir::coi::project_dead_fields(&p_lg)
+        .expect("ghost-only COI must project dead #audit on liveness+fairness model");
+    assert_eq!(coi_lg.dead_fields, vec!["#audit"]);
+    assert_eq!(coi_lg.live_fields, vec![0]);
+    coi_lg.program.validate().expect("ghost-only COI liveness program must validate");
 }

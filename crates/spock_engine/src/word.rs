@@ -40,8 +40,10 @@ pub enum Tag {
     String = 12,
     /// A sized floating-point scalar (`f8`, `f16`, `f32`, `f64`), in the store.
     Float = 13,
-    /// An exact canonical rational number (`num / den`), in the store.
+    /// An exact canonical rational number (`num / den`), in the store (overflowing small range).
     Rational = 14,
+    /// An exact canonical small rational (`|num| < 2^27`, `1 <= den < 2^28`), unboxed in payload.
+    SmallRat = 15,
 }
 
 const TAG_SHIFT: u32 = 56;
@@ -50,6 +52,11 @@ const PAYLOAD: u64 = (1 << TAG_SHIFT) - 1;
 pub const SMALL_MIN: i64 = -(1 << 55);
 /// The greatest integer a payload holds.
 pub const SMALL_MAX: i64 = (1 << 55) - 1;
+/// Bounds for unboxed inline [`Tag::SmallRat`] (`num` signed 28-bit, `den` unsigned 28-bit).
+pub const SMALL_RAT_NUM_MIN: i64 = -(1 << 27);
+pub const SMALL_RAT_NUM_MAX: i64 = (1 << 27) - 1;
+pub const SMALL_RAT_DEN_MAX: i64 = (1 << 28) - 1;
+const SMALL_RAT_MASK: u64 = (1 << 28) - 1;
 
 impl Word {
     pub const FALSE: Word = Word(0);
@@ -91,6 +98,30 @@ impl Word {
         Word(((Tag::Char as u64) << TAG_SHIFT) | (c as u32 as u64))
     }
 
+    /// An exact canonical rational, unboxed in the payload when `num` fits in signed 28 bits
+    /// and `den` fits in unsigned 28 bits (`1..=2^28-1`). Every canonical rational in range
+    /// must use this representation so each rational has one unique `Word`.
+    pub const fn small_rational(num: i64, den: i64) -> Option<Word> {
+        if num < SMALL_RAT_NUM_MIN || num > SMALL_RAT_NUM_MAX || den <= 0 || den > SMALL_RAT_DEN_MAX
+        {
+            return None;
+        }
+        let n_bits = (num as u64) & SMALL_RAT_MASK;
+        let d_bits = (den as u64) & SMALL_RAT_MASK;
+        Some(Word(((Tag::SmallRat as u64) << TAG_SHIFT) | (n_bits << 28) | d_bits))
+    }
+
+    /// The `(num, den)` of an unboxed small rational word, if this word is `Tag::SmallRat`.
+    #[inline]
+    pub const fn as_small_rational(self) -> Option<(i64, i64)> {
+        if (self.0 >> TAG_SHIFT) != Tag::SmallRat as u64 {
+            return None;
+        }
+        let num = ((self.0 << 8) as i64) >> 36;
+        let den = (self.0 & SMALL_RAT_MASK) as i64;
+        Some((num, den))
+    }
+
     /// A word of raw bits: a large integer's, inside its store entry. Never a value.
     pub(crate) const fn from_bits(bits: u64) -> Word {
         Word(bits)
@@ -118,6 +149,7 @@ impl Word {
             12 => Tag::String,
             13 => Tag::Float,
             14 => Tag::Rational,
+            15 => Tag::SmallRat,
             tag => unreachable!("a word with tag {tag}"),
         }
     }
@@ -181,7 +213,10 @@ impl Word {
     }
 
     pub fn is_compound(self) -> bool {
-        self.tag() >= Tag::Big
+        !matches!(
+            self.tag(),
+            Tag::Bool | Tag::Int | Tag::Atom | Tag::Ctor | Tag::Char | Tag::SmallRat
+        )
     }
 
     pub const fn raw(self) -> u64 {
@@ -235,6 +270,35 @@ mod tests {
         assert!(!a.is_compound() && !c.is_compound());
         assert_eq!(Word::TRUE.as_bool(), Some(true));
         assert_eq!(Word::bool(false), Word::FALSE);
+    }
+
+    #[test]
+    fn small_rationals_round_trip_and_spill_at_bounds() {
+        for (n, d) in [
+            (0, 1),
+            (1, 3),
+            (-1, 3),
+            (5, 3),
+            (-7, 4),
+            (SMALL_RAT_NUM_MIN, 1),
+            (SMALL_RAT_NUM_MAX, 1),
+            (SMALL_RAT_NUM_MIN, SMALL_RAT_DEN_MAX),
+            (SMALL_RAT_NUM_MAX, SMALL_RAT_DEN_MAX),
+        ] {
+            let w = Word::small_rational(n, d).expect("fits inline");
+            assert_eq!(w.tag(), Tag::SmallRat);
+            assert!(!w.is_compound());
+            assert_eq!(w.as_small_rational(), Some((n, d)));
+        }
+        for (n, d) in [
+            (SMALL_RAT_NUM_MIN - 1, 1),
+            (SMALL_RAT_NUM_MAX + 1, 1),
+            (1, SMALL_RAT_DEN_MAX + 1),
+            (1, 0),
+            (1, -2),
+        ] {
+            assert_eq!(Word::small_rational(n, d), None);
+        }
     }
 
     #[test]

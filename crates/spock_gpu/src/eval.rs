@@ -6,9 +6,13 @@
 //! 2. A portable fallback when no GPU is present.
 
 use rustc_hash::FxHashSet;
+use spock_ir::{
+    Rational, RationalOp,
+    float::{FloatOp, FloatType, FloatVal},
+};
 
 use crate::{
-    layout::{read_bits, write_bits},
+    layout::{pack_rational_u64, read_bits, unpack_rational_u64, write_bits},
     lower::{FieldWrite, PBinOp, PExpr, PackedProgram, PreStep, ScalarKind, StateRef},
 };
 
@@ -86,6 +90,11 @@ fn read_scalar(state: &[u32], bit_offset: u32, kind: ScalarKind) -> i64 {
             };
             (lo | hi) as i64
         }
+        ScalarKind::RawBits64 => {
+            let lo = u64::from(read_bits(state, bit_offset, 32));
+            let hi = u64::from(read_bits(state, bit_offset + 32, 32)) << 32;
+            (lo | hi) as i64
+        }
     }
 }
 
@@ -142,6 +151,12 @@ fn write_scalar(
             if bits > 32 {
                 write_bits(state, bit_offset + 32, bits - 32, (raw >> 32) as u32);
             }
+            Ok(())
+        }
+        ScalarKind::RawBits64 => {
+            let raw = val as u64;
+            write_bits(state, bit_offset, 32, raw as u32);
+            write_bits(state, bit_offset + 32, 32, (raw >> 32) as u32);
             Ok(())
         }
     }
@@ -397,6 +412,99 @@ fn eval_expr(
             }
             Ok(n)
         }
+        PExpr::FloatOp { op, ty, a, b } => {
+            let va = eval_expr(a, cur, next, vars)?;
+            let vb = match b {
+                Some(rhs) => Some(eval_expr(rhs, cur, next, vars)?),
+                None => None,
+            };
+            eval_float_op(*op, *ty, va, vb)
+        }
+        PExpr::RationalOp { op, a, b } => {
+            let va = eval_expr(a, cur, next, vars)?;
+            let vb = match b {
+                Some(rhs) => Some(eval_expr(rhs, cur, next, vars)?),
+                None => None,
+            };
+            eval_rational_op(*op, va, vb)
+        }
+    }
+}
+
+fn eval_float_op(op: FloatOp, ty: FloatType, va: i64, vb: Option<i64>) -> Result<i64, EvalFault> {
+    let fa = || FloatVal::from_bits(ty, (va as u64) & ((1u64 << ty.bits()) - 1));
+    let fb = || {
+        let raw = vb.expect("binary float op rhs") as u64;
+        FloatVal::from_bits(ty, raw & ((1u64 << ty.bits()) - 1))
+    };
+    let res = match op {
+        FloatOp::FromInt(ft) => FloatVal::from_f64(ft, va as f64).bits as i64,
+        FloatOp::Add
+        | FloatOp::Sub
+        | FloatOp::Mul
+        | FloatOp::Div
+        | FloatOp::Min
+        | FloatOp::Max => fa().eval_binary(op, fb()).bits as i64,
+        FloatOp::Neg
+        | FloatOp::Abs
+        | FloatOp::Floor
+        | FloatOp::Ceil
+        | FloatOp::Round
+        | FloatOp::Trunc => fa().eval_unary(op).bits as i64,
+        FloatOp::Eq => i64::from(fa().ieee_eq(fb())),
+        FloatOp::Ne => i64::from(!fa().ieee_eq(fb())),
+        FloatOp::Lt => i64::from(fa().ieee_lt(fb())),
+        FloatOp::Le => i64::from(fa().ieee_le(fb())),
+        FloatOp::Gt => i64::from(fa().ieee_gt(fb())),
+        FloatOp::Ge => i64::from(fa().ieee_ge(fb())),
+        FloatOp::TotalEq => i64::from(fa().bits == fb().bits),
+        FloatOp::IsNan => i64::from(fa().is_nan()),
+        FloatOp::IsInfinite => i64::from(fa().is_infinite()),
+        FloatOp::IsFinite => i64::from(fa().is_finite()),
+        _ => return Err(EvalFault::EvalError),
+    };
+    Ok(res)
+}
+
+fn eval_rational_op(op: RationalOp, va: i64, vb: Option<i64>) -> Result<i64, EvalFault> {
+    let pack = |r: Rational| -> Result<i64, EvalFault> {
+        pack_rational_u64(r).map(|b| b as i64).ok_or(EvalFault::SetDomainExceeded)
+    };
+    let ra = || unpack_rational_u64(va as u64);
+    let rb = || unpack_rational_u64(vb.expect("binary rational op rhs") as u64);
+    match op {
+        RationalOp::New => {
+            let d = vb.expect("den");
+            if d == 0 {
+                return Err(EvalFault::EvalError);
+            }
+            let r = Rational::new(va as i128, d as i128).ok_or(EvalFault::SetDomainExceeded)?;
+            pack(r)
+        }
+        RationalOp::FromInt => pack(Rational::from_i64(va)),
+        RationalOp::Num => Ok(ra().num()),
+        RationalOp::Den => Ok(ra().den()),
+        RationalOp::Add => pack(ra().checked_add(rb()).ok_or(EvalFault::SetDomainExceeded)?),
+        RationalOp::Sub => pack(ra().checked_sub(rb()).ok_or(EvalFault::SetDomainExceeded)?),
+        RationalOp::Mul => pack(ra().checked_mul(rb()).ok_or(EvalFault::SetDomainExceeded)?),
+        RationalOp::Div => {
+            let rhs = rb();
+            if rhs.num() == 0 {
+                return Err(EvalFault::EvalError);
+            }
+            pack(ra().checked_div(rhs).ok_or(EvalFault::SetDomainExceeded)?)
+        }
+        RationalOp::Neg => pack(ra().checked_neg().ok_or(EvalFault::SetDomainExceeded)?),
+        RationalOp::Abs => pack(ra().abs().ok_or(EvalFault::SetDomainExceeded)?),
+        RationalOp::Lt => Ok(i64::from(ra() < rb())),
+        RationalOp::Le => Ok(i64::from(ra() <= rb())),
+        RationalOp::Gt => Ok(i64::from(ra() > rb())),
+        RationalOp::Ge => Ok(i64::from(ra() >= rb())),
+        RationalOp::Floor => Ok(ra().floor()),
+        RationalOp::Ceil => ra().ceil().ok_or(EvalFault::SetDomainExceeded),
+        RationalOp::Trunc => Ok(ra().trunc()),
+        RationalOp::Round => ra().round().ok_or(EvalFault::SetDomainExceeded),
+        RationalOp::IsInt => Ok(i64::from(ra().is_int())),
     }
 }
 

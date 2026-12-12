@@ -291,6 +291,7 @@ impl Renamer {
             | Tag::BitVec
             | Tag::Float
             | Tag::Rational
+            | Tag::SmallRat
             | Tag::Char
             | Tag::String => return w,
             Tag::Atom => return perm.atom(w),
@@ -324,6 +325,7 @@ impl Renamer {
             | Tag::BitVec
             | Tag::Float
             | Tag::Rational
+            | Tag::SmallRat
             | Tag::Char
             | Tag::String => unreachable!(),
         };
