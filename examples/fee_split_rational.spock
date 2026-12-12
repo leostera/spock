@@ -1,0 +1,65 @@
+// Does a 30 bps (`3/1000`) fee-split ledger conserve every fractional unit across deposits?
+// Demonstrates exact `Rational` conservation (provable inductively with `spock prove`) vs truncation dust.
+
+const FEE_RATE: Rational = Rational::new(3, 1000);
+
+struct State {
+    gross: Rational,
+    fee: Rational,
+    net: Rational,
+    ops: Int,
+}
+
+impl State {
+    action init() -> State {
+        State { gross: 0.0, fee: 0.0, net: 0.0, ops: 0 }
+    }
+
+    action deposit_exact(self, amount: Int) -> State {
+        require self.ops < 4;
+        let d = amount.to_rational();
+        let f = d * FEE_RATE;
+        let n = d - f;
+        State { gross: self.gross + d, fee: self.fee + f, net: self.net + n, ops: self.ops + 1, }
+    }
+
+    action deposit_truncated(self, amount: Int) -> State {
+        require self.ops < 4;
+        let d = amount.to_rational();
+        // Bug: floors the fee to a whole unit while subtracting the exact fee from net.
+        let f = (d * FEE_RATE).floor().to_rational();
+        let n = d - d * FEE_RATE;
+        State { gross: self.gross + d, fee: self.fee + f, net: self.net + n, ops: self.ops + 1, }
+    }
+
+    action next_exact(self) -> State {
+        any amount in {10, 25, 100} {
+            self.deposit_exact(amount)
+        }
+    }
+
+    action next_truncated(self) -> State {
+        any amount in {10, 25, 100} {
+            self.deposit_truncated(amount)
+        }
+    }
+
+    fn conserved(self) -> Bool {
+        self.gross >= 0.0 && self.fee >= 0.0 && self.net >= 0.0 && self.fee + self.net == self.gross
+    }
+}
+
+model exact_split {
+    init = State::init;
+    next = State::next_exact;
+    deadlock = false;
+    inductive = [State::conserved];
+}
+
+model rounding_dust {
+    init = State::init;
+    next = State::next_truncated;
+    deadlock = false;
+    invariants = [State::conserved];
+    expect = invariant(State::conserved);
+}

@@ -41,6 +41,9 @@ The hosted playground has its own build and example list. See the
 | [Generic pipeline](generic_pipeline.spock) | Does a generic calibration pipeline keep readings within bounds? Uses generic `fn`s, `fn(...) { ... }` closures, and collection HOFs. | `calibrated_batch` | `unclipped_gain` overflows the reading limit on gain bump. |
 | [Protocol frames](protocol_frames.spock) | Does a telemetry frame keep valid UTF-8 header tags and safe temperatures? Uses `String`, `Char`, and sized `f32` floats. | `bounded_telemetry` | `unchecked_drift` leaves the tag `"OK"` above the threshold. |
 | [Quorum rational](quorum_rational.spock) | Do any two BFT supermajority quorums (`> 2/3` of nodes) overlap by at least one honest node? Uses exact `Rational` arithmetic. | `supermajority_intersects` | `half_quorum_splits` lets two `> 1/2` quorums overlap only on a Byzantine node. |
+| [Token bucket rational](token_bucket_rational.spock) | Does a fractional token-bucket rate limiter (`5/3` refill, `2/3` & `7/3` spend) stay inside `[0, 10]`? | `bounded_bucket` | `uncapped_burst` forgets to clamp refills to capacity. |
+| [Fee split rational](fee_split_rational.spock) | Does a 30 bps (`3/1000`) fee-split ledger conserve `fee + net == gross`? Provable inductively with `spock prove`. | `exact_split` | `rounding_dust` floors the fee and loses fractional dust. |
+| [Float drift vs rational](fp_drift_vs_rational.spock) | Why do we need both `Rational` and `f32`/`f16`? Compares exact `10 × 0.1 == 1` against `f32` accumulation drift and `f16` overflow to `NaN`. | `exact_rational_sum` | `f32_accumulation_drift` drifts from `1.0f32`; `f16_overflow_nan` overflows into `NaN`. |
 
 ## A bug-hunting pattern: swap the order, read both views
 

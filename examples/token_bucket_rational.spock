@@ -1,0 +1,74 @@
+// Does a fractional token-bucket rate limiter stay within `[0, 10]` across refills and bursts?
+// Demonstrates exact `Rational` arithmetic (`5/3` refill, `2/3` and `7/3` request costs).
+
+const CAP: Rational = Rational::from_int(10);
+const REFILL: Rational = Rational::new(5, 3);
+const SMALL_REQ: Rational = Rational::new(2, 3);
+const LARGE_REQ: Rational = Rational::new(7, 3);
+
+struct State {
+    tokens: Rational,
+    ticks: Int,
+}
+
+impl State {
+    action init() -> State {
+        State { tokens: 0.0, ticks: 0 }
+    }
+
+    action tick_capped(self) -> State {
+        require self.ticks < 8;
+        let next_t = self.tokens + REFILL;
+        let capped = if next_t > CAP { CAP } else { next_t };
+        State { tokens: capped, ticks: self.ticks + 1 }
+    }
+
+    action tick_uncapped(self) -> State {
+        require self.ticks < 8;
+        // Bug: forgets to clamp tokens to CAP on refill.
+        State { tokens: self.tokens + REFILL, ticks: self.ticks + 1 }
+    }
+
+    action spend_small(self) -> State {
+        require self.tokens >= SMALL_REQ;
+        State {
+            ..self,
+            tokens: self.tokens - SMALL_REQ,
+        }
+    }
+
+    action spend_large(self) -> State {
+        require self.tokens >= LARGE_REQ;
+        State {
+            ..self,
+            tokens: self.tokens - LARGE_REQ,
+        }
+    }
+
+    action next_capped(self) -> State {
+        any { self.tick_capped(), self.spend_small(), self.spend_large(), }
+    }
+
+    action next_uncapped(self) -> State {
+        any { self.tick_uncapped(), self.spend_small(), self.spend_large(), }
+    }
+
+    fn within_capacity(self) -> Bool {
+        self.tokens >= 0.0 && self.tokens <= CAP
+    }
+}
+
+model bounded_bucket {
+    init = State::init;
+    next = State::next_capped;
+    deadlock = false;
+    invariants = [State::within_capacity];
+}
+
+model uncapped_burst {
+    init = State::init;
+    next = State::next_uncapped;
+    deadlock = false;
+    invariants = [State::within_capacity];
+    expect = invariant(State::within_capacity);
+}
