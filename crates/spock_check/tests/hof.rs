@@ -19,32 +19,32 @@ fn check_ok(source: &str, model: &str) -> spock_engine::Report {
 #[test]
 fn closures_captures_currying_recursion_and_state_equality() {
     let src = r#"
-fn double(x: Int) -> Int { x * 2 }
+fn double(x: Int) -> Int {
+    x * 2
+}
 
-fn apply(f: fn(Int) -> Int, x: Int) -> Int { f(x) }
+fn apply(f: fn(Int) -> Int, x: Int) -> Int {
+    f(x)
+}
 
 fn apply_n(f: fn(Int) -> Int, n: Int, x: Int) -> Int {
     if n <= 0 { x } else { apply_n(f, n - 1, f(x)) }
 }
 
 fn fold_ints(xs: Seq<Int>, acc: Int, f: fn(Int, Int) -> Int) -> Int {
-    if xs.len() == 0 {
-        acc
-    } else {
-        fold_ints(xs.tail(), f(acc, xs.head()), f)
-    }
+    if xs.len() == 0 { acc } else { fold_ints(xs.tail(), f(acc, xs.head()), f) }
 }
 
 fn make_adder(k: Int) -> fn(Int) -> Int {
-    |x| x + k
+    fn(x) { x + k }
 }
 
 fn curry_add() -> fn(Int) -> fn(Int) -> Int {
-    |x| |y| x + y
+    fn(x) { fn(y) { x + y } }
 }
 
 fn thunk(v: Int) -> fn() -> Int {
-    || v
+    fn() { v }
 }
 
 struct State {
@@ -77,27 +77,23 @@ impl State {
     }
 
     action next(self) -> State {
-        any {
-            self.step_apply(),
-            self.switch_to_double(),
-            self.switch_to_add2(),
-        }
+        any { self.step_apply(), self.switch_to_double(), self.switch_to_add2(), }
     }
 
     fn decidable_equality(self) -> Bool {
         make_adder(1) == make_adder(1)
-            && make_adder(1) != make_adder(2)
-            && double == double
-            && double != make_adder(1)
+        && make_adder(1) != make_adder(2)
+        && double == double
+        && double != make_adder(1)
     }
 
     fn higher_order_ops(self) -> Bool {
-        apply_n(|n| n + 1, 4, self.x) == self.x + 4
-            && fold_ints([1, 2, 3, 4], 0, |a, b| a + b) == 10
-            && curry_add()(3)(4) == 7
-            && thunk(42)() == 42
-            && apply(|n| n + self.x, 10) == self.x + 10
-            && (self.op)(self.x) == self.op(self.x)
+        apply_n(fn(n) { n + 1 }, 4, self.x) == self.x + 4
+        && fold_ints([1, 2, 3, 4], 0, fn(a, b) { a + b }) == 10
+        && curry_add()(3)(4) == 7
+        && thunk(42)() == 42
+        && apply(fn(n) { n + self.x }, 10) == self.x + 10
+        && (self.op)(self.x) == self.op(self.x)
     }
 
     fn bounded(self) -> Bool {
@@ -108,7 +104,11 @@ impl State {
 model m {
     init = State::init;
     next = State::next;
-    invariants = [State::decidable_equality, State::higher_order_ops, State::bounded];
+    invariants = [
+        State::decidable_equality,
+        State::higher_order_ops,
+        State::bounded,
+    ];
     deadlock = false;
 }
 "#;
@@ -119,23 +119,33 @@ model m {
 #[test]
 fn mutual_recursion_through_closure_and_hof() {
     let src = r#"
-fn double(x: Int) -> Int { x * 2 }
+fn double(x: Int) -> Int {
+    x * 2
+}
 
 fn apply_n(f: fn(Int) -> Int, n: Int, x: Int) -> Int {
     if n <= 0 { x } else { apply_n(f, n - 1, f(x)) }
 }
 
-struct State { x: Int }
+struct State {
+    x: Int,
+}
 
 impl State {
-    action init() -> State { State { x: 1 } }
+    action init() -> State {
+        State { x: 1 }
+    }
+
     action next(self) -> State {
         require self.x == 1;
         // Closure body calls `apply_n`, creating a cycle `__apply_0 <-> apply_n`.
-        let quad: fn(Int) -> Int = |v| apply_n(double, 2, v);
+        let quad: fn(Int) -> Int = fn(v) { apply_n(double, 2, v) };
         State { x: apply_n(quad, 2, self.x) }
     }
-    fn ok(self) -> Bool { self.x == 1 || self.x == 16 }
+
+    fn ok(self) -> Bool {
+        self.x == 1 || self.x == 16
+    }
 }
 
 model m {
@@ -153,28 +163,53 @@ model m {
 fn closure_type_errors_are_reported() {
     // Missing parameter type annotation with no expected fn type.
     let unannotated = r#"
-struct State { x: Int }
+struct State {
+    x: Int,
+}
+
 impl State {
     action init() -> State {
-        let f = |x| x + 1;
+        let f = fn(x) { x + 1 };
         State { x: f(1) }
     }
-    action next(self) -> State { self }
+
+    action next(self) -> State {
+        self
+    }
 }
-model m { init = State::init; next = State::next; }
+
+model m {
+    init = State::init;
+    next = State::next;
+}
 "#;
     let err = spock_types::load("hof.spock", unannotated, Some("m")).unwrap_err();
     assert!(err.render("hof.spock", unannotated).contains("needs a type annotation"));
 
     // Wrong arity against expected fn type.
     let wrong_arity = r#"
-fn apply(f: fn(Int) -> Int, x: Int) -> Int { f(x) }
-struct State { x: Int }
-impl State {
-    action init() -> State { State { x: apply(|a, b| a + b, 1) } }
-    action next(self) -> State { self }
+fn apply(f: fn(Int) -> Int, x: Int) -> Int {
+    f(x)
 }
-model m { init = State::init; next = State::next; }
+
+struct State {
+    x: Int,
+}
+
+impl State {
+    action init() -> State {
+        State { x: apply(fn(a, b) { a + b }, 1) }
+    }
+
+    action next(self) -> State {
+        self
+    }
+}
+
+model m {
+    init = State::init;
+    next = State::next;
+}
 "#;
     let err = spock_types::load("hof.spock", wrong_arity, Some("m")).unwrap_err();
     assert!(err.render("hof.spock", wrong_arity).contains("expected a function of 1 parameter"));
@@ -225,18 +260,36 @@ model m { init = State::init; next = State::next; invariants = [State::ok]; }
 fn shadowed_outer_locals_are_not_overcaptured_by_closures() {
     let src = r#"
 fn make(x: Int) -> fn(Int) -> Int {
-    |y| {
+    fn(y) {
         let x = y + 1;
         x * 2
     }
 }
-struct State { f0: fn(Int) -> Int, f1: fn(Int) -> Int }
-impl State {
-    action init() -> State { State { f0: make(0), f1: make(1) } }
-    action next(self) -> State { self }
-    fn ok(self) -> Bool { self.f0 == self.f1 && self.f0(4) == 10 }
+
+struct State {
+    f0: fn(Int) -> Int,
+    f1: fn(Int) -> Int,
 }
-model m { init = State::init; next = State::next; invariants = [State::ok]; }
+
+impl State {
+    action init() -> State {
+        State { f0: make(0), f1: make(1) }
+    }
+
+    action next(self) -> State {
+        self
+    }
+
+    fn ok(self) -> Bool {
+        self.f0 == self.f1 && self.f0(4) == 10
+    }
+}
+
+model m {
+    init = State::init;
+    next = State::next;
+    invariants = [State::ok];
+}
 "#;
     let report = check_ok(src, "m");
     assert_eq!(report.distinct, 1);

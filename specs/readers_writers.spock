@@ -23,17 +23,23 @@ impl State {
     }
 
     fn waiting_to(self, access: Access) -> Set<Actor> {
-        { actor for (kind, actor) in self.waiting.elements() if kind == access }
+        {actor for (kind, actor) in self.waiting.elements() if kind == access}
     }
 
     action try_read(self, actor: Actor) -> State {
         require !(actor in self.waiting_to(Read));
-        Self { ..self, waiting: self.waiting.push((Read, actor)) }
+        Self {
+            ..self,
+            waiting: self.waiting.push((Read, actor)),
+        }
     }
 
     action try_write(self, actor: Actor) -> State {
         require !(actor in self.waiting_to(Write));
-        Self { ..self, waiting: self.waiting.push((Write, actor)) }
+        Self {
+            ..self,
+            waiting: self.waiting.push((Write, actor)),
+        }
     }
 
     // The first request is served once no one writes, and a write once no one reads either.
@@ -41,10 +47,18 @@ impl State {
         require !self.waiting.is_empty() && self.writers.is_empty();
         let (access, actor) = self.waiting.head();
         match access {
-            Read => Self { ..self, readers: self.readers | {actor}, waiting: self.waiting.tail() },
+            Read => Self {
+                ..self,
+                readers: self.readers | {actor},
+                waiting: self.waiting.tail(),
+            },
             Write => {
                 require self.readers.is_empty();
-                Self { ..self, writers: self.writers | {actor}, waiting: self.waiting.tail() }
+                Self {
+                    ..self,
+                    writers: self.writers | {actor},
+                    waiting: self.waiting.tail(),
+                }
             },
         }
     }
@@ -52,17 +66,27 @@ impl State {
     action stop(self) -> State {
         any actor in self.readers | self.writers {
             if actor in self.readers {
-                Self { ..self, readers: self.readers - {actor} }
+                Self {
+                    ..self,
+                    readers: self.readers - {actor},
+                }
             } else {
-                Self { ..self, writers: self.writers - {actor} }
+                Self {
+                    ..self,
+                    writers: self.writers - {actor},
+                }
             }
         }
     }
 
     action next(self) -> State {
         any {
-            any actor: Actor { self.try_read(actor) },
-            any actor: Actor { self.try_write(actor) },
+            any actor: Actor {
+                self.try_read(actor)
+            },
+            any actor: Actor {
+                self.try_write(actor)
+            },
             self.read_or_write(),
             self.stop(),
         }
@@ -75,17 +99,21 @@ impl State {
     // Every actor reads, writes, and stops each, again and again.
     fn liveness() -> Temporal {
         all actor: Actor {
-            always(eventually(|s: State| actor in s.readers))
-                && always(eventually(|s: State| actor in s.writers))
-                && always(eventually(|s: State| !(actor in s.readers)))
-                && always(eventually(|s: State| !(actor in s.writers)))
+            always(eventually(fn(s: State) { actor in s.readers }))
+            && always(eventually(fn(s: State) { actor in s.writers }))
+            && always(eventually(fn(s: State) { !(actor in s.readers) }))
+            && always(eventually(fn(s: State) { !(actor in s.writers) }))
         }
     }
 
     fn fairness() -> Fairness {
         [
-            all actor: Actor { weakly_fair(|s: State| s.try_read(actor)) },
-            all actor: Actor { weakly_fair(|s: State| s.try_write(actor)) },
+            all actor: Actor {
+                weakly_fair(fn(s: State) { s.try_read(actor) })
+            },
+            all actor: Actor {
+                weakly_fair(fn(s: State) { s.try_write(actor) })
+            },
             weakly_fair(State::read_or_write),
             weakly_fair(State::stop),
         ]

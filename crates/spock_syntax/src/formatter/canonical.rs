@@ -12,11 +12,18 @@
 //! Parentheses around a literal record receiver are likewise redundant in `S { ... }.f()`.
 //! Only those pairs are candidates; comment-adjacent or context-required parentheses stay.
 
-use super::{layout::Layout, trivia::Stream};
+use super::{
+    layout::{Layout, PipeClosure},
+    trivia::Stream,
+};
 use crate::{Diagnostic, Span, parse};
 
-/// Remove redundant wrappers, keeping any record parentheses needed to parse the context.
+/// Remove redundant wrappers and migrate legacy `|...|` closures to `fn(...) { ... }`.
 pub(super) fn simplify(stream: &Stream<'_>, layout: &Layout) -> Result<Option<String>, Diagnostic> {
+    if !layout.pipe_closures.is_empty() {
+        let rewritten = rewrite_pipe_closures(stream, &layout.pipe_closures)?;
+        return Ok(Some(rewritten));
+    }
     let mut removed: Vec<usize> = layout
         .redundant_choices
         .iter()
@@ -62,6 +69,56 @@ pub(super) fn simplify(stream: &Stream<'_>, layout: &Layout) -> Result<Option<St
         return Err(refused());
     }
     Ok(Some(flat))
+}
+
+/// Rewrite legacy `|params| body` and `|| body` closures to `fn(params) { body }` / `fn() { body }`.
+fn rewrite_pipe_closures(
+    stream: &Stream<'_>,
+    closures: &[PipeClosure],
+) -> Result<String, Diagnostic> {
+    let mut edits: Vec<(usize, usize, &'static str)> = Vec::with_capacity(closures.len() * 3);
+    for pc in closures {
+        let open = stream.tokens[pc.open].span;
+        match pc.close {
+            Some(close_idx) => {
+                let close = stream.tokens[close_idx].span;
+                edits.push((open.lo as usize, open.hi as usize, "fn("));
+                edits.push((
+                    close.lo as usize,
+                    close.hi as usize,
+                    if pc.body_is_block { ")" } else { ") {" },
+                ));
+            }
+            None => {
+                edits.push((
+                    open.lo as usize,
+                    open.hi as usize,
+                    if pc.body_is_block { "fn()" } else { "fn() {" },
+                ));
+            }
+        }
+        if !pc.body_is_block {
+            let end = pc.body_end as usize;
+            edits.push((end, end, " }"));
+        }
+    }
+    edits.sort_by_key(|&(lo, hi, _)| (lo, hi));
+    let source = stream.source;
+    let mut out = String::with_capacity(source.len() + closures.len() * 8);
+    let mut at = 0;
+    for (lo, hi, text) in edits {
+        out.push_str(&source[at..lo]);
+        out.push_str(text);
+        at = hi;
+    }
+    out.push_str(&source[at..]);
+    if parse(&out).is_err() {
+        return Err(Diagnostic::new(
+            Span::default(),
+            "migrating `|...|` closure syntax to `fn(...) { ... }` failed to parse; source left unchanged",
+        ));
+    }
+    Ok(out)
 }
 
 /// The source with each of the sorted tokens `removed` replaced by a space, which keeps the

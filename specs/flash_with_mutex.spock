@@ -10,24 +10,50 @@ type Node;
 
 type Data;
 
-type CacheState = | CacheI | CacheS | CacheE
+type CacheState =
+    | CacheI
+    | CacheS
+    | CacheE
 
-type NodeCmd = | NodeNone | NodeGet | NodeGetX
+type NodeCmd =
+    | NodeNone
+    | NodeGet
+    | NodeGetX
 
-type UniCmd = | UniNone | UniGet | UniGetX | UniPut | UniPutX | UniNak
+type UniCmd =
+    | UniNone
+    | UniGet
+    | UniGetX
+    | UniPut
+    | UniPutX
+    | UniNak
 
-type InvCmd = | InvNone | InvInv | InvInvAck
+type InvCmd =
+    | InvNone
+    | InvInv
+    | InvInvAck
 
-type RpCmd = | RpNone | RpReplace
+type RpCmd =
+    | RpNone
+    | RpReplace
 
-type WbCmd = | WbNone | WbWb
+type WbCmd =
+    | WbNone
+    | WbWb
 
-type ShWbCmd = | ShWbNone | ShWbShWb | ShWbFAck
+type ShWbCmd =
+    | ShWbNone
+    | ShWbShWb
+    | ShWbFAck
 
-type NakcCmd = | NakcNone | NakcNakc
+type NakcCmd =
+    | NakcNone
+    | NakcNakc
 
 // A request's flavour: shared or exclusive.
-type ReqCmd = | Get | GetX
+type ReqCmd =
+    | Get
+    | GetX
 
 struct ProcState {
     proc_cmd: NodeCmd,
@@ -110,17 +136,21 @@ fn answered_get(p: ProcState, data: Option<Data>) -> ProcState {
 }
 
 fn invalidations(inv: Set<Node>) -> Map<Node, InvCmd> {
-    { p -> if p in inv { InvInv } else { InvNone } for p: Node }
+    {p -> if p in inv { InvInv } else { InvNone } for p: Node}
 }
 
 // The data a message or cache carries where the protocol always has some. TLA+ would store
 // Undefined, which TypeOK rejects; here it is an error.
 fn defined_data(data: Option<Data>) -> Data {
-    choose d: Data { data == Some(d) }
+    choose d: Data {
+        data == Some(d)
+    }
 }
 
 fn defined_node(node: Option<Node>) -> Node {
-    choose n: Node { node == Some(n) }
+    choose n: Node {
+        node == Some(n)
+    }
 }
 
 impl State {
@@ -141,15 +171,16 @@ impl State {
             shr_set: {},
             inv_set: {},
         };
-        any h: Node, d: Data {
+        any h: Node,
+        d: Data {
             State {
                 home: h,
-                proc: { i -> idle for i: Node },
+                proc: {i -> idle for i: Node},
                 dir,
                 mem_data: d,
-                uni_msg: { i -> no_uni() for i: Node },
-                inv_msg: { i -> InvNone for i: Node },
-                rp_msg: { i -> RpNone for i: Node },
+                uni_msg: {i -> no_uni() for i: Node},
+                inv_msg: {i -> InvNone for i: Node},
+                rp_msg: {i -> RpNone for i: Node},
                 wb_msg: WbMsg { cmd: WbNone, proc: None, data: None },
                 sh_wb_msg: no_sh_wb(),
                 nakc_msg: NakcNone,
@@ -167,8 +198,8 @@ impl State {
     // The nodes an exclusive grant must invalidate, but those excluded.
     fn inv_nodes(self, exclude: Set<Node>) -> Set<Node> {
         let dir = self.dir;
-        let sharers = { p for p: Node if dir.shr_vld && p in dir.shr_set };
-        let head = { p for p: Node if dir.head_vld && dir.head_ptr == Some(p) };
+        let sharers = {p for p: Node if dir.shr_vld && p in dir.shr_set};
+        let head = {p for p: Node if dir.head_vld && dir.head_ptr == Some(p)};
         (sharers | head) - exclude
     }
 
@@ -177,45 +208,64 @@ impl State {
     }
 
     fn proc_home_invalid(self) -> Map<Node, ProcState> {
-        self.proc.update(self.home, ProcState {
-            ..self.proc[self.home],
-            cache_state: CacheI,
-            cache_data: None,
-        })
+        self.proc.update(
+            self.home,
+            ProcState {
+                ..self.proc[self.home],
+                cache_state: CacheI,
+                cache_data: None,
+            }
+        )
     }
 
     fn proc_home_invalid_marked(self) -> Map<Node, ProcState> {
         let p = self.proc[self.home];
         let marked = p.proc_cmd == NodeGet || p.inv_marked;
         let proc = self.proc_home_invalid();
-        proc.update(self.home, ProcState { ..proc[self.home], inv_marked: marked })
+        proc.update(
+            self.home,
+            ProcState {
+                ..proc[self.home],
+                inv_marked: marked,
+            }
+        )
     }
 
     // Whether the home node must refuse src's request.
     fn home_naks(self, src: Node) -> Bool {
         let dir = self.dir;
         dir.pending
-            || (dir.dirty && dir.local && self.proc[self.home].cache_state != CacheE)
-            || (dir.dirty && !dir.local && dir.head_ptr == Some(src))
+        || (dir.dirty && dir.local && self.proc[self.home].cache_state != CacheE)
+        || (dir.dirty && !dir.local && dir.head_ptr == Some(src))
     }
 
     // A request from src to the home node, which may answer it.
     fn asks_home(self, src: Node, cmd: UniCmd) -> Bool {
-        src != self.home && self.uni_msg[src].cmd == cmd
-            && self.uni_msg[src].proc == Some(self.home)
+        src != self.home
+        && self.uni_msg[src].cmd == cmd
+        && self.uni_msg[src].proc == Some(self.home)
     }
 
     // A request from src forwarded to dst, which owns the line.
     fn asks_owner(self, src: Node, dst: Node, cmd: UniCmd) -> Bool {
-        src != dst && dst != self.home && self.uni_msg[src].cmd == cmd
-            && self.uni_msg[src].proc == Some(dst)
+        src != dst
+        && dst != self.home
+        && self.uni_msg[src].cmd == cmd
+        && self.uni_msg[src].proc == Some(dst)
     }
 
     action store(self, src: Node, data: Data) -> State {
         require self.proc[src].cache_state == CacheE;
         Self {
             ..self,
-            proc: self.proc.update(src, ProcState { ..self.proc[src], cache_data: Some(data) }),
+            proc:
+                self.proc.update(
+                    src,
+                    ProcState {
+                        ..self.proc[src],
+                        cache_data: Some(data),
+                    }
+                ),
             curr_data: data,
         }
     }
@@ -229,11 +279,19 @@ impl State {
         };
         Self {
             ..self,
-            proc: self.proc.update(src, ProcState { ..self.proc[src], proc_cmd: node_cmd }),
-            uni_msg: self.uni_msg.update(
-                src,
-                UniMsg { cmd: uni_cmd, proc: Some(self.home), data: None },
-            ),
+            proc:
+                self.proc.update(
+                    src,
+                    ProcState {
+                        ..self.proc[src],
+                        proc_cmd: node_cmd,
+                    }
+                ),
+            uni_msg:
+                self.uni_msg.update(
+                    src,
+                    UniMsg { cmd: uni_cmd, proc: Some(self.home), data: None },
+                ),
         }
     }
 
@@ -243,12 +301,24 @@ impl State {
         require !self.dir.pending && self.dir.dirty;
         Self {
             ..self,
-            proc: self.proc.update(home, ProcState { ..self.proc[home], proc_cmd: node_cmd }),
-            dir: Directory { ..self.dir, pending: true },
-            uni_msg: self.uni_msg.update(
-                home,
-                UniMsg { cmd: uni_cmd, proc: self.dir.head_ptr, data: None },
-            ),
+            proc:
+                self.proc.update(
+                    home,
+                    ProcState {
+                        ..self.proc[home],
+                        proc_cmd: node_cmd,
+                    }
+                ),
+            dir:
+                Directory {
+                    ..self.dir,
+                    pending: true,
+                },
+            uni_msg:
+                self.uni_msg.update(
+                    home,
+                    UniMsg { cmd: uni_cmd, proc: self.dir.head_ptr, data: None },
+                ),
             fwd_cmd: if self.dir.head_ptr != Some(home) { uni_cmd } else { self.fwd_cmd },
             pend_req_src: Some(home),
             pend_req_cmd: Some(uni_cmd),
@@ -268,7 +338,11 @@ impl State {
         require !self.dir.pending && !self.dir.dirty;
         Self {
             ..self,
-            dir: Directory { ..self.dir, local: true },
+            dir:
+                Directory {
+                    ..self.dir,
+                    local: true,
+                },
             proc: self.proc.update(home, answered_get(self.proc[home], Some(self.mem_data))),
         }
     }
@@ -284,28 +358,40 @@ impl State {
         require self.proc[home].proc_cmd == NodeNone;
         require self.proc[home].cache_state in {CacheI, CacheS};
         require !self.dir.pending && !self.dir.dirty;
-        let s = Self { ..self, proc: self.proc.update(home, exclusive(Some(self.mem_data))) };
+        let s = Self {
+            ..self,
+            proc: self.proc.update(home, exclusive(Some(self.mem_data))),
+        };
         if self.dir.head_vld {
             let inv = self.inv_nodes({home});
             Self {
                 ..s,
-                dir: Directory {
-                    pending: true,
-                    local: true,
-                    dirty: true,
-                    head_vld: false,
-                    head_ptr: None,
-                    shr_vld: false,
-                    shr_set: {},
-                    inv_set: inv,
-                },
+                dir:
+                    Directory {
+                        pending: true,
+                        local: true,
+                        dirty: true,
+                        head_vld: false,
+                        head_ptr: None,
+                        shr_vld: false,
+                        shr_set: {},
+                        inv_set: inv,
+                    },
                 inv_msg: invalidations(inv),
                 pend_req_src: Some(home),
                 collecting: true,
                 prev_data: self.curr_data,
             }
         } else {
-            Self { ..s, dir: Directory { ..s.dir, local: true, dirty: true } }
+            Self {
+                ..s,
+                dir:
+                    Directory {
+                        ..s.dir,
+                        local: true,
+                        dirty: true,
+                    },
+            }
         }
     }
 
@@ -314,11 +400,15 @@ impl State {
         require self.proc[dst].proc_cmd == NodeNone && self.proc[dst].cache_state == CacheE;
         Self {
             ..self,
-            proc: self.proc.update(dst, ProcState {
-                ..self.proc[dst],
-                cache_state: CacheI,
-                cache_data: None,
-            }),
+            proc:
+                self.proc.update(
+                    dst,
+                    ProcState {
+                        ..self.proc[dst],
+                        cache_state: CacheI,
+                        cache_data: None,
+                    }
+                ),
             wb_msg: WbMsg { cmd: WbWb, proc: Some(dst), data: self.proc[dst].cache_data },
         }
     }
@@ -328,12 +418,21 @@ impl State {
         require self.proc[home].proc_cmd == NodeNone && self.proc[home].cache_state == CacheE;
         Self {
             ..self,
-            proc: self.proc.update(home, ProcState {
-                ..self.proc[home],
-                cache_state: CacheI,
-                cache_data: None,
-            }),
-            dir: Directory { ..self.dir, dirty: false, local: self.dir.pending && self.dir.local },
+            proc:
+                self.proc.update(
+                    home,
+                    ProcState {
+                        ..self.proc[home],
+                        cache_state: CacheI,
+                        cache_data: None,
+                    }
+                ),
+            dir:
+                Directory {
+                    ..self.dir,
+                    dirty: false,
+                    local: self.dir.pending && self.dir.local,
+                },
             mem_data: defined_data(self.proc[home].cache_data),
         }
     }
@@ -343,11 +442,15 @@ impl State {
         require self.proc[src].proc_cmd == NodeNone && self.proc[src].cache_state == CacheS;
         Self {
             ..self,
-            proc: self.proc.update(src, ProcState {
-                ..self.proc[src],
-                cache_state: CacheI,
-                cache_data: None,
-            }),
+            proc:
+                self.proc.update(
+                    src,
+                    ProcState {
+                        ..self.proc[src],
+                        cache_state: CacheI,
+                        cache_data: None,
+                    }
+                ),
             rp_msg: self.rp_msg.update(src, RpReplace),
         }
     }
@@ -357,12 +460,20 @@ impl State {
         require self.proc[home].proc_cmd == NodeNone && self.proc[home].cache_state == CacheS;
         Self {
             ..self,
-            dir: Directory { ..self.dir, local: false },
-            proc: self.proc.update(home, ProcState {
-                ..self.proc[home],
-                cache_state: CacheI,
-                cache_data: None,
-            }),
+            dir:
+                Directory {
+                    ..self.dir,
+                    local: false,
+                },
+            proc:
+                self.proc.update(
+                    home,
+                    ProcState {
+                        ..self.proc[home],
+                        cache_state: CacheI,
+                        cache_data: None,
+                    }
+                ),
         }
     }
 
@@ -371,17 +482,29 @@ impl State {
         Self {
             ..self,
             uni_msg: self.uni_msg.update(dst, no_uni()),
-            proc: self.proc.update(dst, ProcState {
-                ..self.proc[dst],
-                proc_cmd: NodeNone,
-                inv_marked: false,
-            }),
+            proc:
+                self.proc.update(
+                    dst,
+                    ProcState {
+                        ..self.proc[dst],
+                        proc_cmd: NodeNone,
+                        inv_marked: false,
+                    }
+                ),
         }
     }
 
     action ni_nak_clear(self) -> State {
         require self.nakc_msg == NakcNakc;
-        Self { ..self, nakc_msg: NakcNone, dir: Directory { ..self.dir, pending: false } }
+        Self {
+            ..self,
+            nakc_msg: NakcNone,
+            dir:
+                Directory {
+                    ..self.dir,
+                    pending: false,
+                },
+        }
     }
 
     action ni_local_get_nak(self, src: Node) -> State {
@@ -389,10 +512,11 @@ impl State {
         require self.home_naks(src);
         Self {
             ..self,
-            uni_msg: self.uni_msg.update(
-                src,
-                UniMsg { cmd: UniNak, proc: Some(self.home), data: None },
-            ),
+            uni_msg:
+                self.uni_msg.update(
+                    src,
+                    UniMsg { cmd: UniNak, proc: Some(self.home), data: None },
+                ),
         }
     }
 
@@ -402,7 +526,11 @@ impl State {
         require !dir.pending && dir.dirty && !dir.local && dir.head_ptr != Some(src);
         Self {
             ..self,
-            dir: Directory { ..self.dir, pending: true },
+            dir:
+                Directory {
+                    ..self.dir,
+                    pending: true,
+                },
             uni_msg: self.uni_msg.update(src, UniMsg { cmd, proc: dir.head_ptr, data: None }),
             fwd_cmd: if dir.head_ptr != Some(self.home) { cmd } else { self.fwd_cmd },
             pend_req_src: Some(src),
@@ -426,25 +554,48 @@ impl State {
             let data = self.proc[home].cache_data;
             Self {
                 ..self,
-                dir: Directory { ..self.dir, dirty: false, head_vld: true, head_ptr: Some(src) },
+                dir:
+                    Directory {
+                        ..self.dir,
+                        dirty: false,
+                        head_vld: true,
+                        head_ptr: Some(src),
+                    },
                 mem_data: defined_data(data),
-                proc: self.proc.update(home, ProcState { ..self.proc[home], cache_state: CacheS }),
+                proc:
+                    self.proc.update(
+                        home,
+                        ProcState {
+                            ..self.proc[home],
+                            cache_state: CacheS,
+                        }
+                    ),
                 uni_msg: self.uni_msg.update(src, UniMsg { cmd: UniPut, proc: Some(home), data }),
             }
         } else {
             let shared = dir.shr_set | {src};
             let new_dir = if dir.head_vld {
-                Directory { ..dir, shr_vld: true, shr_set: shared, inv_set: shared }
+                Directory {
+                    ..dir,
+                    shr_vld: true,
+                    shr_set: shared,
+                    inv_set: shared,
+                }
             } else {
-                Directory { ..dir, head_vld: true, head_ptr: Some(src) }
+                Directory {
+                    ..dir,
+                    head_vld: true,
+                    head_ptr: Some(src),
+                }
             };
             Self {
                 ..self,
                 dir: new_dir,
-                uni_msg: self.uni_msg.update(
-                    src,
-                    UniMsg { cmd: UniPut, proc: Some(home), data: Some(self.mem_data) },
-                ),
+                uni_msg:
+                    self.uni_msg.update(
+                        src,
+                        UniMsg { cmd: UniPut, proc: Some(home), data: Some(self.mem_data) },
+                    ),
             }
         }
     }
@@ -467,15 +618,23 @@ impl State {
         let data = self.proc[dst].cache_data;
         Self {
             ..self,
-            proc: self.proc.update(dst, ProcState { ..self.proc[dst], cache_state: CacheS }),
+            proc:
+                self.proc.update(
+                    dst,
+                    ProcState {
+                        ..self.proc[dst],
+                        cache_state: CacheS,
+                    }
+                ),
             uni_msg: self.uni_msg.update(src, UniMsg { cmd: UniPut, proc: Some(dst), data }),
             fwd_cmd: UniNone,
             fwd_src: Some(src),
-            sh_wb_msg: if src != self.home {
-                ShWbMsg { cmd: ShWbShWb, proc: Some(src), data }
-            } else {
-                self.sh_wb_msg
-            },
+            sh_wb_msg:
+                if src != self.home {
+                    ShWbMsg { cmd: ShWbShWb, proc: Some(src), data }
+                } else {
+                    self.sh_wb_msg
+                },
         }
     }
 
@@ -483,10 +642,11 @@ impl State {
         require self.asks_home(src, UniGetX) && self.home_naks(src);
         Self {
             ..self,
-            uni_msg: self.uni_msg.update(
-                src,
-                UniMsg { cmd: UniNak, proc: Some(self.home), data: None },
-            ),
+            uni_msg:
+                self.uni_msg.update(
+                    src,
+                    UniMsg { cmd: UniNak, proc: Some(self.home), data: None },
+                ),
         }
     }
 
@@ -517,10 +677,14 @@ impl State {
             Self {
                 ..self,
                 dir: granted,
-                uni_msg: self.uni_msg.update(
-                    src,
-                    UniMsg { ..put_x, data: self.proc[home].cache_data },
-                ),
+                uni_msg:
+                    self.uni_msg.update(
+                        src,
+                        UniMsg {
+                            ..put_x,
+                            data: self.proc[home].cache_data,
+                        },
+                    ),
                 proc: self.proc_home_invalid(),
             }
         } else if self.no_other_sharers(src) {
@@ -528,17 +692,23 @@ impl State {
                 ..self,
                 dir: granted,
                 uni_msg: self.uni_msg.update(src, put_x),
-                proc: if dir.local {
-                    self.proc_home_invalid_marked()
-                } else {
-                    self.proc_home_invalid()
-                },
+                proc:
+                    if dir.local {
+                        self.proc_home_invalid_marked()
+                    } else {
+                        self.proc_home_invalid()
+                    },
             }
         } else {
             let inv = self.inv_nodes({home, src});
             Self {
                 ..self,
-                dir: Directory { ..granted, pending: true, inv_set: inv },
+                dir:
+                    Directory {
+                        ..granted,
+                        pending: true,
+                        inv_set: inv,
+                    },
                 uni_msg: self.uni_msg.update(src, put_x),
                 proc: if dir.local { self.proc_home_invalid_marked() } else { self.proc },
                 inv_msg: invalidations(inv),
@@ -555,19 +725,24 @@ impl State {
         let data = self.proc[dst].cache_data;
         Self {
             ..self,
-            proc: self.proc.update(dst, ProcState {
-                ..self.proc[dst],
-                cache_state: CacheI,
-                cache_data: None,
-            }),
+            proc:
+                self.proc.update(
+                    dst,
+                    ProcState {
+                        ..self.proc[dst],
+                        cache_state: CacheI,
+                        cache_data: None,
+                    }
+                ),
             uni_msg: self.uni_msg.update(src, UniMsg { cmd: UniPutX, proc: Some(dst), data }),
             fwd_cmd: UniNone,
             fwd_src: Some(src),
-            sh_wb_msg: if src != self.home {
-                ShWbMsg { cmd: ShWbFAck, proc: Some(src), data: None }
-            } else {
-                self.sh_wb_msg
-            },
+            sh_wb_msg:
+                if src != self.home {
+                    ShWbMsg { cmd: ShWbFAck, proc: Some(src), data: None }
+                } else {
+                    self.sh_wb_msg
+                },
         }
     }
 
@@ -578,7 +753,13 @@ impl State {
         Self {
             ..self,
             uni_msg: self.uni_msg.update(home, no_uni()),
-            dir: Directory { ..self.dir, pending: false, dirty: false, local: true },
+            dir:
+                Directory {
+                    ..self.dir,
+                    pending: false,
+                    dirty: false,
+                    local: true,
+                },
             mem_data: defined_data(data),
             proc: self.proc.update(home, answered_get(self.proc[home], data)),
         }
@@ -599,13 +780,14 @@ impl State {
         Self {
             ..self,
             uni_msg: self.uni_msg.update(home, no_uni()),
-            dir: Directory {
-                ..self.dir,
-                pending: false,
-                local: true,
-                head_vld: false,
-                head_ptr: None,
-            },
+            dir:
+                Directory {
+                    ..self.dir,
+                    pending: false,
+                    local: true,
+                    head_vld: false,
+                    head_ptr: None,
+                },
             proc: self.proc.update(home, exclusive(self.uni_msg[home].data)),
         }
     }
@@ -626,12 +808,16 @@ impl State {
         Self {
             ..self,
             inv_msg: self.inv_msg.update(dst, InvInvAck),
-            proc: self.proc.update(dst, ProcState {
-                ..self.proc[dst],
-                cache_state: CacheI,
-                cache_data: None,
-                inv_marked: p.proc_cmd == NodeGet || p.inv_marked,
-            }),
+            proc:
+                self.proc.update(
+                    dst,
+                    ProcState {
+                        ..self.proc[dst],
+                        cache_state: CacheI,
+                        cache_data: None,
+                        inv_marked: p.proc_cmd == NodeGet || p.inv_marked,
+                    }
+                ),
         }
     }
 
@@ -643,12 +829,21 @@ impl State {
         let s = Self {
             ..self,
             inv_msg: self.inv_msg.update(src, InvNone),
-            dir: Directory { ..self.dir, inv_set: rest },
+            dir:
+                Directory {
+                    ..self.dir,
+                    inv_set: rest,
+                },
         };
         if rest.is_empty() {
             Self {
                 ..s,
-                dir: Directory { ..s.dir, pending: false, local: dir.local && dir.dirty },
+                dir:
+                    Directory {
+                        ..s.dir,
+                        pending: false,
+                        local: dir.local && dir.dirty,
+                    },
                 collecting: false,
             }
         } else {
@@ -661,7 +856,13 @@ impl State {
         Self {
             ..self,
             wb_msg: WbMsg { cmd: WbNone, proc: None, data: None },
-            dir: Directory { ..self.dir, dirty: false, head_vld: false, head_ptr: None },
+            dir:
+                Directory {
+                    ..self.dir,
+                    dirty: false,
+                    head_vld: false,
+                    head_ptr: None,
+                },
             mem_data: defined_data(self.wb_msg.data),
         }
     }
@@ -671,11 +872,12 @@ impl State {
         Self {
             ..self,
             sh_wb_msg: no_sh_wb(),
-            dir: Directory {
-                ..self.dir,
-                pending: false,
-                head_ptr: if self.dir.dirty { self.sh_wb_msg.proc } else { self.dir.head_ptr },
-            },
+            dir:
+                Directory {
+                    ..self.dir,
+                    pending: false,
+                    head_ptr: if self.dir.dirty { self.sh_wb_msg.proc } else { self.dir.head_ptr },
+                },
         }
     }
 
@@ -685,14 +887,15 @@ impl State {
         Self {
             ..self,
             sh_wb_msg: no_sh_wb(),
-            dir: Directory {
-                ..self.dir,
-                pending: false,
-                dirty: false,
-                shr_vld: true,
-                shr_set: shared,
-                inv_set: shared,
-            },
+            dir:
+                Directory {
+                    ..self.dir,
+                    pending: false,
+                    dirty: false,
+                    shr_vld: true,
+                    shr_set: shared,
+                    inv_set: shared,
+                },
             mem_data: defined_data(self.sh_wb_msg.data),
         }
     }
@@ -703,46 +906,47 @@ impl State {
         Self {
             ..self,
             rp_msg: self.rp_msg.update(src, RpNone),
-            dir: Directory {
-                ..self.dir,
-                shr_set: if dir.shr_vld { dir.shr_set - {src} } else { dir.shr_set },
-                inv_set: if dir.shr_vld { dir.inv_set - {src} } else { dir.inv_set },
-            },
+            dir:
+                Directory {
+                    ..self.dir,
+                    shr_set: if dir.shr_vld { dir.shr_set - {src} } else { dir.shr_set },
+                    inv_set: if dir.shr_vld { dir.inv_set - {src} } else { dir.inv_set },
+                },
         }
     }
 
     action next(self) -> State {
         any {
-            any src: Node, data: Data { self.store(src, data) },
+            any src: Node,
+            data: Data {
+                self.store(src, data)
+            },
             any src: Node {
-                any {
-                    any c: ReqCmd { self.pi_remote(src, c) },
-                    self.pi_remote_replace(src),
-                    self.ni_local_get_nak(src),
-                    self.ni_local_get_get(src),
-                    self.ni_local_get_put(src),
-                    self.ni_local_getx_nak(src),
-                    self.ni_local_getx_getx(src),
-                    self.ni_local_getx_putx(src),
-                    self.ni_inv_ack(src),
-                    self.ni_replace(src),
-                }
+                any c: ReqCmd {
+                    self.pi_remote(src, c)
+                },
+                self.pi_remote_replace(src),
+                self.ni_local_get_nak(src),
+                self.ni_local_get_get(src),
+                self.ni_local_get_put(src),
+                self.ni_local_getx_nak(src),
+                self.ni_local_getx_getx(src),
+                self.ni_local_getx_putx(src),
+                self.ni_inv_ack(src),
+                self.ni_replace(src),
             },
             any dst: Node {
-                any {
-                    self.pi_remote_putx(dst),
-                    self.ni_nak(dst),
-                    self.ni_remote_put(dst),
-                    self.ni_remote_putx(dst),
-                    self.ni_inv(dst),
-                }
+                self.pi_remote_putx(dst),
+                self.ni_nak(dst),
+                self.ni_remote_put(dst),
+                self.ni_remote_putx(dst),
+                self.ni_inv(dst),
             },
-            any src: Node, dst: Node {
-                any {
-                    self.ni_remote_nak(src, dst),
-                    self.ni_remote_get_put(src, dst),
-                    self.ni_remote_getx_putx(src, dst),
-                }
+            any src: Node,
+            dst: Node {
+                self.ni_remote_nak(src, dst),
+                self.ni_remote_get_put(src, dst),
+                self.ni_remote_getx_putx(src, dst),
             },
             self.pi_local_get_get(),
             self.pi_local_get_put(),
@@ -774,11 +978,9 @@ impl State {
             self.ni_remote_putx(n),
             self.handle_home_uni(n),
             any d: Node {
-                any {
-                    self.ni_remote_nak(n, d),
-                    self.ni_remote_get_put(n, d),
-                    self.ni_remote_getx_putx(n, d),
-                }
+                self.ni_remote_nak(n, d),
+                self.ni_remote_get_put(n, d),
+                self.ni_remote_getx_putx(n, d),
             },
         }
     }
@@ -797,7 +999,8 @@ impl State {
     }
 
     fn cache_state_prop(self) -> Bool {
-        all p: Node, q: Node {
+        all p: Node,
+        q: Node {
             p != q ==> !(self.proc[p].cache_state == CacheE && self.proc[q].cache_state == CacheE)
         }
     }
@@ -807,7 +1010,7 @@ impl State {
             let c = self.proc[p];
             let shared = if self.collecting { self.prev_data } else { self.curr_data };
             (c.cache_state == CacheE ==> c.cache_data == Some(self.curr_data))
-                && (c.cache_state == CacheS ==> c.cache_data == Some(shared))
+            && (c.cache_state == CacheS ==> c.cache_data == Some(shared))
         }
     }
 
@@ -817,22 +1020,29 @@ impl State {
 
     fn lemma_1(self) -> Bool {
         all dst: Node {
-            self.proc[dst].cache_state == CacheE ==>
-                self.dir.dirty
-                    && self.wb_msg.cmd != WbWb
-                    && self.sh_wb_msg.cmd != ShWbShWb
-                    && all p: Node { p != dst ==> self.proc[p].cache_state != CacheE }
-                    && self.uni_msg[self.home].cmd != UniPut
-                    && all q: Node { self.uni_msg[q].cmd != UniPutX }
+            self.proc[dst].cache_state == CacheE
+            ==> self.dir.dirty
+            && self.wb_msg.cmd != WbWb
+            && self.sh_wb_msg.cmd != ShWbShWb
+            && all p: Node {
+                p != dst ==> self.proc[p].cache_state != CacheE
+            }
+            && self.uni_msg[self.home].cmd != UniPut
+            && all q: Node {
+                self.uni_msg[q].cmd != UniPutX
+            }
         }
     }
 
     // Lemma_2 and Lemma_3: a request forwarded to its owner is the pending one.
     fn forwarded_is_pending(self, cmd: UniCmd) -> Bool {
-        all src: Node, dst: Node {
-            self.asks_owner(src, dst, cmd) ==>
-                self.dir.pending && !self.dir.local && self.pend_req_src == Some(src)
-                    && self.fwd_cmd == cmd
+        all src: Node,
+        dst: Node {
+            self.asks_owner(src, dst, cmd)
+            ==> self.dir.pending
+            && !self.dir.local
+            && self.pend_req_src == Some(src)
+            && self.fwd_cmd == cmd
         }
     }
 
@@ -846,15 +1056,17 @@ impl State {
 
     fn lemma_4(self) -> Bool {
         all p: Node {
-            p != self.home && self.inv_msg[p] == InvInvAck ==>
-                self.dir.pending && self.collecting
-                    && self.nakc_msg == NakcNone && self.sh_wb_msg.cmd == ShWbNone
-                    && all q: Node {
-                        let m = self.uni_msg[q];
-                        (m.cmd in {UniGet, UniGetX} ==> m.proc == Some(self.home))
-                            && (m.cmd == UniPutX ==>
-                                m.proc == Some(self.home) && self.pend_req_src == Some(q))
-                    }
+            p != self.home
+            && self.inv_msg[p] == InvInvAck
+            ==> self.dir.pending
+            && self.collecting
+            && self.nakc_msg == NakcNone
+            && self.sh_wb_msg.cmd == ShWbNone
+            && all q: Node {
+                let m = self.uni_msg[q];
+                (m.cmd in {UniGet, UniGetX} ==> m.proc == Some(self.home))
+                && (m.cmd == UniPutX ==> m.proc == Some(self.home) && self.pend_req_src == Some(q))
+            }
         }
     }
 
@@ -867,47 +1079,76 @@ impl State {
     fn req_progress() -> Temporal {
         all n: Node {
             leads_to(
-                |s: State| s.proc[n].proc_cmd != NodeNone,
-                |s: State| s.proc[n].proc_cmd == NodeNone,
+                fn(s: State) {
+                    s.proc[n].proc_cmd != NodeNone
+                },
+                fn(s: State) {
+                    s.proc[n].proc_cmd == NodeNone
+                },
             )
         }
     }
 
     fn dir_progress() -> Temporal {
-        leads_to(|s: State| s.dir.pending, |s: State| !s.dir.pending)
+        leads_to(fn(s: State) { s.dir.pending }, fn(s: State) { !s.dir.pending })
     }
 
     fn uni_progress() -> Temporal {
         all n: Node {
             leads_to(
-                |s: State| s.uni_msg[n].cmd != UniNone,
-                |s: State| s.uni_msg[n].cmd == UniNone,
+                fn(s: State) {
+                    s.uni_msg[n].cmd != UniNone
+                },
+                fn(s: State) {
+                    s.uni_msg[n].cmd == UniNone
+                },
             )
         }
     }
 
     fn inv_progress() -> Temporal {
         all n: Node {
-            leads_to(|s: State| s.inv_msg[n] != InvNone, |s: State| s.inv_msg[n] == InvNone)
+            leads_to(
+                fn(s: State) {
+                    s.inv_msg[n] != InvNone
+                },
+                fn(s: State) {
+                    s.inv_msg[n] == InvNone
+                }
+            )
         }
     }
 
     fn rp_progress() -> Temporal {
         all n: Node {
-            leads_to(|s: State| s.rp_msg[n] == RpReplace, |s: State| s.rp_msg[n] == RpNone)
+            leads_to(
+                fn(s: State) {
+                    s.rp_msg[n] == RpReplace
+                },
+                fn(s: State) {
+                    s.rp_msg[n] == RpNone
+                }
+            )
         }
     }
 
     fn wb_progress() -> Temporal {
-        leads_to(|s: State| s.wb_msg.cmd == WbWb, |s: State| s.wb_msg.cmd == WbNone)
+        leads_to(fn(s: State) { s.wb_msg.cmd == WbWb }, fn(s: State) { s.wb_msg.cmd == WbNone })
     }
 
     fn sh_wb_progress() -> Temporal {
-        leads_to(|s: State| s.sh_wb_msg.cmd != ShWbNone, |s: State| s.sh_wb_msg.cmd == ShWbNone)
+        leads_to(
+            fn(s: State) {
+                s.sh_wb_msg.cmd != ShWbNone
+            },
+            fn(s: State) {
+                s.sh_wb_msg.cmd == ShWbNone
+            }
+        )
     }
 
     fn nakc_progress() -> Temporal {
-        leads_to(|s: State| s.nakc_msg == NakcNakc, |s: State| s.nakc_msg == NakcNone)
+        leads_to(fn(s: State) { s.nakc_msg == NakcNakc }, fn(s: State) { s.nakc_msg == NakcNone })
     }
 }
 
@@ -926,7 +1167,10 @@ model mc {
         State::lemma_4,
         State::lemma_5,
     ];
-    symmetry = [Node, Data];
+    symmetry = [
+        Node,
+        Data,
+    ];
 }
 
 model live {
@@ -945,11 +1189,17 @@ model live {
         State::nakc_progress,
     ];
     fairness = [
-        all n: Node { weakly_fair(|s: State| s.handle_uni(n)) },
-        all n: Node { weakly_fair(|s: State| s.handle_inv(n)) },
-        all n: Node { weakly_fair(|s: State| s.ni_replace(n)) },
-        weakly_fair(|s: State| s.ni_nak_clear()),
-        weakly_fair(|s: State| s.ni_wb()),
-        weakly_fair(|s: State| s.handle_sh_wb()),
+        all n: Node {
+            weakly_fair(fn(s: State) { s.handle_uni(n) })
+        },
+        all n: Node {
+            weakly_fair(fn(s: State) { s.handle_inv(n) })
+        },
+        all n: Node {
+            weakly_fair(fn(s: State) { s.ni_replace(n) })
+        },
+        weakly_fair(fn(s: State) { s.ni_nak_clear() }),
+        weakly_fair(fn(s: State) { s.ni_wb() }),
+        weakly_fair(fn(s: State) { s.handle_sh_wb() }),
     ];
 }

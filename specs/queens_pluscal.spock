@@ -15,20 +15,24 @@ fn attacks(queens: Seq<Col>, i: Int, j: Int) -> Bool {
 
 fn is_solution(queens: Seq<Col>) -> Bool {
     all i in 0..queens.len() - 1 {
-        all j in i + 1..queens.len() { !attacks(queens, i, j) }
+        all j in i + 1..queens.len() {
+            !attacks(queens, i, j)
+        }
     }
 }
 
 // Every placement of n queens, one per row.
 fn placements(n: Int) -> Set<Seq<Col>> {
-    if n == 0 { {[]} } else { { q.push(c) for q in placements(n - 1), c: Col } }
+    if n == 0 { {[]} } else { {q.push(c) for q in placements(n - 1), c: Col} }
 }
 
 fn solutions() -> Set<Seq<Col>> {
-    { q for q in placements(N) if is_solution(q) }
+    {q for q in placements(N) if is_solution(q)}
 }
 
-type Pc = | NxtQ | Done
+type Pc =
+    | NxtQ
+    | Done
 
 // QueensPluscal's ASSUME: at least one queen.
 fn n_is_positive() -> Bool {
@@ -52,18 +56,30 @@ impl State {
     action nxt_q(self) -> State {
         require self.pc == NxtQ;
         if self.todo.is_empty() {
-            Self { ..self, pc: Done }
+            Self {
+                ..self,
+                pc: Done,
+            }
         } else {
             any queens in self.todo {
                 let row = queens.len();
                 let cols = {
-                    c for c: Col if !exists i in 0..row { attacks(queens.push(c), i, row) }
+                    c for c: Col if !exists i in 0..row {
+                        attacks(queens.push(c), i, row)
+                    }
                 };
-                let exts = { queens.push(c) for c in cols };
+                let exts = {queens.push(c) for c in cols};
                 if row == N - 1 {
-                    Self { ..self, todo: self.todo - {queens}, sols: self.sols | exts }
+                    Self {
+                        ..self,
+                        todo: self.todo - {queens},
+                        sols: self.sols | exts,
+                    }
                 } else {
-                    Self { ..self, todo: (self.todo - {queens}) | exts }
+                    Self {
+                        ..self,
+                        todo: (self.todo - {queens}) | exts,
+                    }
                 }
             }
         }
@@ -79,7 +95,12 @@ impl State {
     }
 
     fn type_invariant(self) -> Bool {
-        all s in self.todo { s.len() < N } && all s in self.sols { s.len() == N }
+        all s in self.todo {
+            s.len() < N
+        }
+        && all s in self.sols {
+            s.len() == N
+        }
     }
 
     // The solutions found are solutions, and all of them once nothing is left to do.
@@ -92,7 +113,7 @@ impl State {
     }
 
     fn termination() -> Temporal {
-        eventually(|s: State| s.pc == Done)
+        eventually(fn(s: State) { s.pc == Done })
     }
 }
 
@@ -101,7 +122,11 @@ model four {
     init = State::init;
     next = State::next;
     assumptions = [n_is_positive];
-    invariants = [State::type_invariant, State::invariant, State::no_solutions];
+    invariants = [
+        State::type_invariant,
+        State::invariant,
+        State::no_solutions,
+    ];
     properties = [State::termination];
     fairness = [weakly_fair(State::nxt_q)];
 }

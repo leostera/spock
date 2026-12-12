@@ -8,18 +8,20 @@
 type Proc;
 
 const LEADER: Proc;
-
-const OTHERS: Set<Proc> = { p for p: Proc } - {LEADER};
-
+const OTHERS: Set<Proc> = {p for p: Proc} - {LEADER};
 // A message goes from e.0 to e.1, and its acknowledgement back.
 const EDGES: Set<(Proc, Proc)>;
-
 const MAX_COUNTER: Int;
 
 // EdgeFacts: every edge joins two distinct processes, and no edge enters the leader. That
 // the leader is a process is its type.
 fn edge_facts() -> Bool {
-    (all (p, q) in EDGES { p != q }) && in_edges(LEADER).is_empty()
+    (
+        all (p, q) in EDGES {
+            p != q
+        }
+    )
+    && in_edges(LEADER).is_empty()
 }
 
 struct State {
@@ -35,29 +37,33 @@ struct State {
 }
 
 fn in_edges(p: Proc) -> Set<(Proc, Proc)> {
-    { (q, r) for (q, r) in EDGES if r == p }
+    {(q, r) for (q, r) in EDGES if r == p}
 }
 
 fn out_edges(p: Proc) -> Set<(Proc, Proc)> {
-    { (q, r) for (q, r) in EDGES if q == p }
+    {(q, r) for (q, r) in EDGES if q == p}
 }
 
 impl State {
     action init() -> State {
         State {
-            active: { p -> p == LEADER for p: Proc },
-            sent_unacked: { e -> 0 for e in EDGES },
-            rcvd_unacked: { e -> 0 for e in EDGES },
-            msgs: { e -> 0 for e in EDGES },
-            acks: { e -> 0 for e in EDGES },
-            up_edge: { p -> None for p in OTHERS },
+            active: {p -> p == LEADER for p: Proc},
+            sent_unacked: {e -> 0 for e in EDGES},
+            rcvd_unacked: {e -> 0 for e in EDGES},
+            msgs: {e -> 0 for e in EDGES},
+            acks: {e -> 0 for e in EDGES},
+            up_edge: {p -> None for p in OTHERS},
         }
     }
 
     fn neutral(self, p: Proc) -> Bool {
         !self.active[p]
-            && all e in in_edges(p) { self.rcvd_unacked[e] == 0 }
-            && all e in out_edges(p) { self.sent_unacked[e] == 0 }
+        && all e in in_edges(p) {
+            self.rcvd_unacked[e] == 0
+        }
+        && all e in out_edges(p) {
+            self.sent_unacked[e] == 0
+        }
     }
 
     action send_msg(self, p: Proc) -> State {
@@ -87,16 +93,29 @@ impl State {
         any e in in_edges(p) {
             require self.rcvd_unacked[e] > 0;
             require Some(e) == self.up_edge[p]
-                ==> self.rcvd_unacked[e] > 1
-                    || (!self.active[p]
-                        && all d in in_edges(p) - {e} { self.rcvd_unacked[d] == 0 }
-                        && all d in out_edges(p) { self.sent_unacked[d] == 0 });
+            ==> self.rcvd_unacked[e] > 1
+            || (
+                !self.active[p]
+                && all d in in_edges(p) - {e} {
+                    self.rcvd_unacked[d] == 0
+                }
+                && all d in out_edges(p) {
+                    self.sent_unacked[d] == 0
+                }
+            );
             let s = Self {
                 ..self,
                 rcvd_unacked: self.rcvd_unacked.update(e, self.rcvd_unacked[e] - 1),
                 acks: self.acks.update(e, self.acks[e] + 1),
             };
-            if s.neutral(p) { Self { ..s, up_edge: s.up_edge.update(p, None) } } else { s }
+            if s.neutral(p) {
+                Self {
+                    ..s,
+                    up_edge: s.up_edge.update(p, None),
+                }
+            } else {
+                s
+            }
         }
     }
 
@@ -110,34 +129,43 @@ impl State {
                 rcvd_unacked: self.rcvd_unacked.update(e, self.rcvd_unacked[e] + 1),
                 active: self.active.update(p, true),
             };
-            if self.neutral(p) { Self { ..s, up_edge: s.up_edge.update(p, Some(e)) } } else { s }
+            if self.neutral(p) {
+                Self {
+                    ..s,
+                    up_edge: s.up_edge.update(p, Some(e)),
+                }
+            } else {
+                s
+            }
         }
     }
 
     action idle(self, p: Proc) -> State {
         require self.active[p];
-        Self { ..self, active: self.active.update(p, false) }
+        Self {
+            ..self,
+            active: self.active.update(p, false),
+        }
     }
 
     action next(self) -> State {
         any p: Proc {
-            any {
-                self.send_msg(p),
-                self.send_ack(p),
-                self.rcv_msg(p),
-                self.rcv_ack(p),
-                self.idle(p),
-            }
+            self.send_msg(p),
+            self.send_ack(p),
+            self.rcv_msg(p),
+            self.rcv_ack(p),
+            self.idle(p),
         }
     }
 
     fn type_ok(self) -> Bool {
         all e in EDGES {
             self.msgs[e] >= 0
-                && self.acks[e] >= 0
-                && self.sent_unacked[e] >= 0
-                && self.rcvd_unacked[e] >= 0
-        } && all p in OTHERS {
+            && self.acks[e] >= 0
+            && self.sent_unacked[e] >= 0
+            && self.rcvd_unacked[e] >= 0
+        }
+        && all p in OTHERS {
             match self.up_edge[p] {
                 None => true,
                 Some((q, r)) => (q, r) in EDGES && r == p,
@@ -148,9 +176,9 @@ impl State {
     fn state_constraint(self) -> Bool {
         all e in EDGES {
             self.msgs[e] < MAX_COUNTER
-                && self.acks[e] < MAX_COUNTER
-                && self.sent_unacked[e] < MAX_COUNTER
-                && self.rcvd_unacked[e] < MAX_COUNTER
+            && self.acks[e] < MAX_COUNTER
+            && self.sent_unacked[e] < MAX_COUNTER
+            && self.rcvd_unacked[e] < MAX_COUNTER
         }
     }
 
@@ -176,21 +204,33 @@ impl State {
 
     // The processes with parents form a tree rooted in the leader, and none is neutral.
     fn tree_with_root(self) -> Bool {
-        let nodes = { p for p in OTHERS if self.up_edge[p] != None } | {LEADER};
-        all n in nodes { self.reaches_leader(n, nodes.len()) }
-            && all n in nodes - {LEADER} { !self.neutral(n) }
+        let nodes = {p for p in OTHERS if self.up_edge[p] != None} | {LEADER};
+        all n in nodes {
+            self.reaches_leader(n, nodes.len())
+        }
+        && all n in nodes - {LEADER} {
+            !self.neutral(n)
+        }
     }
 
     fn dt1_inv(self) -> Bool {
-        self.neutral(LEADER) ==> all p in OTHERS { self.neutral(p) }
+        self.neutral(LEADER)
+        ==> all p in OTHERS {
+            self.neutral(p)
+        }
     }
 
     fn terminated(self) -> Bool {
-        all p: Proc { !self.active[p] } && all e in EDGES { self.msgs[e] == 0 }
+        all p: Proc {
+            !self.active[p]
+        }
+        && all e in EDGES {
+            self.msgs[e] == 0
+        }
     }
 
     fn dt2() -> Temporal {
-        leads_to(State::terminated, |s: State| s.neutral(LEADER))
+        leads_to(State::terminated, fn(s: State) { s.neutral(LEADER) })
     }
 }
 

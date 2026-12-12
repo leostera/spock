@@ -25,32 +25,32 @@ fn clock_program(model: &str) -> Program {
                 State {{ hr: if self.hr != 3 {{ self.hr + 1 }} else {{ 1 }} }}
             }}
             fn ticks() -> Temporal {{
-                always(eventually(|s: State, next: State| next.hr != s.hr))
+                always(eventually(fn(s: State, next: State) {{ next.hr != s.hr }}))
             }}
-            fn sees_three() -> Temporal {{ eventually(|s: State| s.hr == 3) }}
-            fn every_hour() -> Temporal {{ all h in 1..=3 {{ always(eventually(|s: State| s.hr == h)) }} }}
-            fn two_then_one() -> Temporal {{ leads_to(|s: State| s.hr == 2, |s: State| s.hr == 1) }}
-            fn stops_at_three() -> Temporal {{ eventually(always(|s: State| s.hr == 3)) }}
+            fn sees_three() -> Temporal {{ eventually(fn(s: State) {{ s.hr == 3 }}) }}
+            fn every_hour() -> Temporal {{ all h in 1..=3 {{ always(eventually(fn(s: State) {{ s.hr == h }})) }} }}
+            fn two_then_one() -> Temporal {{ leads_to(fn(s: State) {{ s.hr == 2 }}, fn(s: State) {{ s.hr == 1 }}) }}
+            fn stops_at_three() -> Temporal {{ eventually(always(fn(s: State) {{ s.hr == 3 }})) }}
             fn stops_somewhere() -> Temporal {{
-                exists h in 1..=3 {{ eventually(always(|s: State| s.hr == h)) }}
+                exists h in 1..=3 {{ eventually(always(fn(s: State) {{ s.hr == h }})) }}
             }}
-            fn divides() -> Temporal {{ eventually(|s: State| 6 / (s.hr - 2) == 6) }}
-            fn stays() -> Temporal {{ eventually(|s: State, next: State| next.hr == s.hr) }}
+            fn divides() -> Temporal {{ eventually(fn(s: State) {{ 6 / (s.hr - 2) == 6 }}) }}
+            fn stays() -> Temporal {{ eventually(fn(s: State, next: State) {{ next.hr == s.hr }}) }}
             fn moves(self, next: State) -> Bool {{ next.hr != self.hr }}
             fn always_moves() -> Temporal {{ always(State::moves) }}
             fn only_stutters() -> Temporal {{
                 !(always(State::moves) && !eventually(State::moves))
             }}
-            fn never_stops_at_three() -> Temporal {{ !eventually(always(|s: State| s.hr == 3)) }}
+            fn never_stops_at_three() -> Temporal {{ !eventually(always(fn(s: State) {{ s.hr == 3 }})) }}
             fn three_or_stuck() -> Temporal {{
-                eventually(|s: State| s.hr == 3) || always(|s: State| s.hr == 1)
+                eventually(fn(s: State) {{ s.hr == 3 }}) || always(fn(s: State) {{ s.hr == 1 }})
             }}
-            fn sees_some() -> Temporal {{ exists h in 1..=3 {{ eventually(|s: State| s.hr == h) }} }}
+            fn sees_some() -> Temporal {{ exists h in 1..=3 {{ eventually(fn(s: State) {{ s.hr == h }}) }} }}
             fn two_then_never_one() -> Temporal {{
-                leads_to(|s: State| s.hr == 2, always(|s: State| s.hr != 1))
+                leads_to(fn(s: State) {{ s.hr == 2 }}, always(fn(s: State) {{ s.hr != 1 }}))
             }}
             fn keeps_moving() -> Temporal {{
-                eventually(always(|s: State, next: State| next.hr != s.hr))
+                eventually(always(fn(s: State, next: State) {{ next.hr != s.hr }}))
             }}
         }}
         model m {{ init = State::init; next = State::next; {model} }}"
@@ -163,7 +163,7 @@ fn a_step_to_the_same_state_is_a_stutter() {
             }
             action next(self) -> State { any { self.tick(), self } }
             fn keeps_changing() -> Temporal {
-                eventually(always(|s: State, next: State| next.x != s.x))
+                eventually(always(fn(s: State, next: State) { next.x != s.x }))
             }
         }
         model m { init = State::init; next = State::next; properties = [State::keeps_changing]; }";
@@ -213,7 +213,7 @@ fn switch(fairness: &str) -> Report {
                 Self {{ ..self, done: true }}
             }}
             action next(self) -> State {{ any {{ self.flip(), self.finish() }} }}
-            fn finishes() -> Temporal {{ eventually(|s: State| s.done) }}
+            fn finishes() -> Temporal {{ eventually(fn(s: State) {{ s.done }}) }}
         }}
         model m {{
             init = State::init;
@@ -277,7 +277,7 @@ fn procs(fairness: &str) -> Report {
                 Self {{ ..self, done: self.done.update(p, true) }}
             }}
             action next(self) -> State {{ any {{ self.tick(), any p: Proc {{ self.finish(p) }} }} }}
-            fn all_finish() -> Temporal {{ all p: Proc {{ eventually(|s: State| s.done[p]) }} }}
+            fn all_finish() -> Temporal {{ all p: Proc {{ eventually(fn(s: State) {{ s.done[p] }}) }} }}
         }}
         model m {{
             type Proc = {{a, b}};
@@ -292,8 +292,9 @@ fn procs(fairness: &str) -> Report {
 
 #[test]
 fn fairness_for_each_process_makes_each_finish() {
-    let report =
-        procs("weakly_fair(State::tick), all p: Proc { weakly_fair(|s: State| s.finish(p)) }");
+    let report = procs(
+        "weakly_fair(State::tick), all p: Proc { weakly_fair(fn(s: State) { s.finish(p) }) }",
+    );
     assert_eq!((report.distinct, report.depth), (8, 4));
     assert_eq!(report.outcome, Outcome::Ok);
     // Ticking forever is fair to `next`.
@@ -331,7 +332,7 @@ fn token(detour: bool, fairness: &str) -> Report {
             }}
             action moves(self) -> State {{ any {{ self.out(), self.back() }} }}
             action next(self) -> State {{ any {{ self.moves(), self.take() }} }}
-            fn is_taken() -> Temporal {{ eventually(|s: State| s.taken) }}
+            fn is_taken() -> Temporal {{ eventually(fn(s: State) {{ s.taken }}) }}
         }}
         model m {{
             init = State::init;
@@ -376,27 +377,74 @@ fn a_strongly_fair_action_may_wait_on_a_loop_where_it_is_never_enabled() {
 #[test]
 fn many_fairness_conjuncts_inside_a_property_avoid_tableau_blowup() {
     let spec = r#"
-struct State { x: Int }
+struct State {
+    x: Int,
+}
+
 impl State {
-    action init() -> State { State { x: 0 } }
-    action a0(self) -> State { require self.x == 0; Self { x: 1 } }
-    action a1(self) -> State { require self.x == 1; Self { x: 2 } }
-    action a2(self) -> State { require self.x == 2; Self { x: 0 } }
-    action a3(self) -> State { require self.x == 0; Self { x: 1 } }
-    action a4(self) -> State { require self.x == 1; Self { x: 2 } }
-    action a5(self) -> State { require self.x == 2; Self { x: 0 } }
-    action a6(self) -> State { require self.x == 0; Self { x: 1 } }
+    action init() -> State {
+        State { x: 0 }
+    }
+
+    action a0(self) -> State {
+        require self.x == 0;
+        Self { x: 1 }
+    }
+
+    action a1(self) -> State {
+        require self.x == 1;
+        Self { x: 2 }
+    }
+
+    action a2(self) -> State {
+        require self.x == 2;
+        Self { x: 0 }
+    }
+
+    action a3(self) -> State {
+        require self.x == 0;
+        Self { x: 1 }
+    }
+
+    action a4(self) -> State {
+        require self.x == 1;
+        Self { x: 2 }
+    }
+
+    action a5(self) -> State {
+        require self.x == 2;
+        Self { x: 0 }
+    }
+
+    action a6(self) -> State {
+        require self.x == 0;
+        Self { x: 1 }
+    }
+
     action next(self) -> State {
         any { self.a0(), self.a1(), self.a2(), self.a3(), self.a4(), self.a5(), self.a6() }
     }
+
     fn p() -> Temporal {
-        (weakly_fair(State::a0) && weakly_fair(State::a1) && weakly_fair(State::a2)
-            && weakly_fair(State::a3) && weakly_fair(State::a4) && weakly_fair(State::a5)
-            && strongly_fair(State::a6))
-            ==> eventually(always(|s: State| s.x == 0))
+        (
+            weakly_fair(State::a0)
+            && weakly_fair(State::a1)
+            && weakly_fair(State::a2)
+            && weakly_fair(State::a3)
+            && weakly_fair(State::a4)
+            && weakly_fair(State::a5)
+            && strongly_fair(State::a6)
+        )
+        ==> eventually(always(fn(s: State) { s.x == 0 }))
     }
 }
-model m { init = State::init; next = State::next; deadlock = false; properties = [State::p]; }
+
+model m {
+    init = State::init;
+    next = State::next;
+    deadlock = false;
+    properties = [State::p];
+}
 "#;
     let report = check_both(&load(spec, "m"));
     assert!(matches!(report.outcome, Outcome::TemporalViolated { .. }));

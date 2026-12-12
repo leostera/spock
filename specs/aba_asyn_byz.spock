@@ -6,19 +6,21 @@
 // declared types and `type_ok`.
 
 const N: Int;
-
 const T: Int;
-
 const F: Int;
 
 type Proc = 1..=N;
 
-type Location = | V0 | V1 | EC | RD | AC | BYZ
+type Location =
+    | V0
+    | V1
+    | EC
+    | RD
+    | AC
+    | BYZ
 
 const GUARD_E: Int = (N + T + 2) / 2;
-
 const GUARD_R1: Int = T + 1;
-
 const GUARD_R2: Int = 2 * T + 1;
 
 // NTF: more than three times as many processes as may be faulty, and no more faulty than
@@ -40,12 +42,12 @@ struct State {
 
 impl State {
     action init() -> State {
-        any pc in maps({ i for i: Proc }, {V0, V1}) {
+        any pc in maps({i for i: Proc}, {V0, V1}) {
             State {
                 n_snt_e: 0,
                 n_snt_r: 0,
-                n_rcvd_e: { i -> 0 for i: Proc },
-                n_rcvd_r: { i -> 0 for i: Proc },
+                n_rcvd_e: {i -> 0 for i: Proc},
+                n_rcvd_r: {i -> 0 for i: Proc},
                 n_byz: 0,
                 pc,
             }
@@ -55,58 +57,72 @@ impl State {
     action become_byzantine(self, i: Proc) -> State {
         require self.n_byz < F;
         require self.pc[i] in {V1, V0};
-        Self { ..self, n_byz: self.n_byz + 1, pc: self.pc.update(i, BYZ) }
+        Self {
+            ..self,
+            n_byz: self.n_byz + 1,
+            pc: self.pc.update(i, BYZ),
+        }
     }
 
     // Process i receives an echo or a ready, maybe from a Byzantine process, or nothing.
     action receive(self, i: Proc, include_byz: Bool) -> State {
         let byz = if include_byz { self.n_byz } else { 0 };
-        any {
-            self.receive_echo(i, byz),
-            self.receive_ready(i, byz),
-            self,
-        }
+        any { self.receive_echo(i, byz), self.receive_ready(i, byz), self, }
     }
 
     action receive_echo(self, i: Proc, byz: Int) -> State {
         require self.n_rcvd_e[i] < self.n_snt_e + byz;
-        Self { ..self, n_rcvd_e: self.n_rcvd_e.update(i, self.n_rcvd_e[i] + 1) }
+        Self {
+            ..self,
+            n_rcvd_e: self.n_rcvd_e.update(i, self.n_rcvd_e[i] + 1),
+        }
     }
 
     action receive_ready(self, i: Proc, byz: Int) -> State {
         require self.n_rcvd_r[i] < self.n_snt_r + byz;
-        Self { ..self, n_rcvd_r: self.n_rcvd_r.update(i, self.n_rcvd_r[i] + 1) }
+        Self {
+            ..self,
+            n_rcvd_r: self.n_rcvd_r.update(i, self.n_rcvd_r[i] + 1),
+        }
     }
 
     action send_echo(self, i: Proc) -> State {
         require self.pc[i] == V1
-            || (self.pc[i] == V0
-                && (self.n_rcvd_e[i] >= GUARD_E || self.n_rcvd_r[i] >= GUARD_R1));
-        Self { ..self, pc: self.pc.update(i, EC), n_snt_e: self.n_snt_e + 1 }
+        || (self.pc[i] == V0 && (self.n_rcvd_e[i] >= GUARD_E || self.n_rcvd_r[i] >= GUARD_R1));
+        Self {
+            ..self,
+            pc: self.pc.update(i, EC),
+            n_snt_e: self.n_snt_e + 1,
+        }
     }
 
     action send_ready(self, i: Proc) -> State {
         require self.pc[i] == EC;
         require self.n_rcvd_e[i] >= GUARD_E || self.n_rcvd_r[i] >= GUARD_R1;
-        Self { ..self, pc: self.pc.update(i, RD), n_snt_r: self.n_snt_r + 1 }
+        Self {
+            ..self,
+            pc: self.pc.update(i, RD),
+            n_snt_r: self.n_snt_r + 1,
+        }
     }
 
     action decide(self, i: Proc) -> State {
         require self.pc[i] == RD;
         require self.n_rcvd_r[i] >= GUARD_R2;
-        Self { ..self, pc: self.pc.update(i, AC) }
+        Self {
+            ..self,
+            pc: self.pc.update(i, AC),
+        }
     }
 
     action next(self) -> State {
         any i: Proc {
-            any {
-                self.become_byzantine(i),
-                self.receive(i, true),
-                self.send_echo(i),
-                self.send_ready(i),
-                self.decide(i),
-                self,
-            }
+            self.become_byzantine(i),
+            self.receive(i, true),
+            self.send_echo(i),
+            self.send_ready(i),
+            self.decide(i),
+            self,
         }
     }
 
@@ -114,45 +130,53 @@ impl State {
     // fairness is about.
     action correct_step(self) -> State {
         any i: Proc {
-            any {
-                self.receive(i, false),
-                self.send_echo(i),
-                self.send_ready(i),
-                self.decide(i),
-            }
+            self.receive(i, false),
+            self.send_echo(i),
+            self.send_ready(i),
+            self.decide(i),
         }
     }
 
     fn type_ok(self) -> Bool {
         self.n_snt_e in 0..=N
-            && self.n_snt_r in 0..=N
-            && self.n_byz in 0..=F
-            && all i: Proc {
-                self.n_rcvd_e[i] in 0..=self.n_snt_e + self.n_byz
-                    && self.n_rcvd_r[i] in 0..=self.n_snt_r + self.n_byz
-            }
+        && self.n_snt_r in 0..=N
+        && self.n_byz in 0..=F
+        && all i: Proc {
+            self.n_rcvd_e[i] in 0..=self.n_snt_e + self.n_byz
+            && self.n_rcvd_r[i] in 0..=self.n_snt_r + self.n_byz
+        }
     }
 
     fn all_at(self, l: Location) -> Bool {
-        all i: Proc { self.pc[i] == l }
+        all i: Proc {
+            self.pc[i] == l
+        }
     }
 
     fn some_accepted(self) -> Bool {
-        exists i: Proc { self.pc[i] == AC }
+        exists i: Proc {
+            self.pc[i] == AC
+        }
     }
 
     fn unforg_ltl() -> Temporal {
-        (|s: State| s.all_at(V0)) ==> always(|s: State| !s.some_accepted())
+        (fn(s: State) { s.all_at(V0) }) ==> always(fn(s: State) { !s.some_accepted() })
     }
 
     fn corr_ltl() -> Temporal {
-        (|s: State| s.all_at(V1)) ==> eventually(State::some_accepted)
+        (fn(s: State) { s.all_at(V1) }) ==> eventually(State::some_accepted)
     }
 
     fn agreement_ltl() -> Temporal {
         always(
             State::some_accepted
-                ==> eventually(|s: State| all i: Proc { s.pc[i] == AC || s.pc[i] == BYZ }),
+            ==> eventually(
+                fn(s: State) {
+                    all i: Proc {
+                        s.pc[i] == AC || s.pc[i] == BYZ
+                    }
+                }
+            ),
         )
     }
 }
@@ -165,6 +189,10 @@ model four {
     next = State::next;
     assumptions = [ntf];
     invariants = [State::type_ok];
-    properties = [State::unforg_ltl, State::corr_ltl, State::agreement_ltl];
+    properties = [
+        State::unforg_ltl,
+        State::corr_ltl,
+        State::agreement_ltl,
+    ];
     fairness = [weakly_fair(State::correct_step)];
 }

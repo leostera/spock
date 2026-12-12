@@ -278,6 +278,13 @@ pub enum FnKind {
     Action,
 }
 
+/// Whether a closure was written with canonical `fn(...) { ... }` syntax or legacy `|...|`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClosureStyle {
+    Fn,
+    Pipe,
+}
+
 /// A closure parameter: `x`, `x: T`, `(a, b)`, or `State { x, .. }: State`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClosureParam {
@@ -518,8 +525,9 @@ pub enum ExprKind {
         set: Box<Expr>,
         outcome: Block,
     },
-    /// `|s: State| body` or `fn(x: Int) -> Int { body }`.
+    /// `fn(x: Int) -> Int { body }` (or legacy `|s: State| body`, migrated by `spock fmt`).
     Closure {
+        style: ClosureStyle,
         params: Vec<ClosureParam>,
         ret: Option<TypeExpr>,
         body: Box<Expr>,
@@ -835,7 +843,7 @@ fn drain_expr(work: &mut Vec<DropNode>, kind: ExprKind) {
             push_binders(work, binders);
             push_block(work, body);
         }
-        ExprKind::Closure { params, ret, body } => {
+        ExprKind::Closure { params, ret, body, .. } => {
             for p in params {
                 push_pattern(work, p.pattern);
                 if let Some(ty) = p.ty {

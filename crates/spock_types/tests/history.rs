@@ -23,12 +23,12 @@ fn past_operators_do_not_silently_enter_other_logics_or_ignore_a_deadline() {
         ("eventually(once(State::signed))", "whole property"),
         ("always(once(eventually(State::signed)))", "history predicate"),
         ("always(once(possibly(State::shipped)))", "history predicate"),
-        ("always(once(|s: State, t: State| t.stage == s.stage))", "history predicate"),
+        ("always(once(fn(s: State, t: State) { t.stage == s.stage }))", "history predicate"),
         ("within(1) { always(once(State::signed)) }", "bounded past"),
         ("always(since(State::signed))", "two history predicates"),
         ("always(previously(State::signed, State::shipped))", "one history predicate"),
         ("always(once(State::signed)) || always(State::shipped)", "whole property"),
-        ("always(once(all x in {1} { |s: State| x > 0 }))", "history predicate"),
+        ("always(once(all x in {1} { fn(s: State) { x > 0 } }))", "history predicate"),
     ] {
         let input = SHIPPING.replace(RULE, source);
         let error = load("orders.spock", &input, Some("signed_orders")).unwrap_err();

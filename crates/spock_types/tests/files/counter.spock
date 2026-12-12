@@ -4,7 +4,9 @@ type Proc;
 
 const N: Int;
 
-type Phase = | Counting | Counted
+type Phase =
+    | Counting
+    | Counted
 
 struct State {
     count: Map<Proc, Int>,
@@ -12,12 +14,15 @@ struct State {
 
 impl State {
     action init() -> State {
-        State { count: { p -> 0 for p: Proc } }
+        State { count: {p -> 0 for p: Proc} }
     }
 
     action step(self, p: Proc) -> State {
         require self.count[p] < N;
-        Self { ..self, count: self.count.update(p, self.count[p] + 1) }
+        Self {
+            ..self,
+            count: self.count.update(p, self.count[p] + 1),
+        }
     }
 
     action next(self) -> State {
@@ -34,5 +39,9 @@ impl State {
 spec main {
     init = State::init;
     next = State::next;
-    fairness = [all p: Proc { weakly_fair(|s: State| s.step(p)) }];
+    fairness = [
+        all p: Proc {
+            weakly_fair(fn(s: State) { s.step(p) })
+        },
+    ];
 }

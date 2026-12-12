@@ -5,10 +5,8 @@
 // declared types.
 
 const N: Int;
-
 // At most T processes are faulty, and F of them actually are.
 const T: Int;
-
 const F: Int;
 
 type Proc = 1..=N;
@@ -54,8 +52,8 @@ impl State {
             n_snt1f: 0,
             n_faulty: 0,
             pc,
-            n_rcvd0: { i -> 0 for i: Proc },
-            n_rcvd1: { i -> 0 for i: Proc },
+            n_rcvd0: {i -> 0 for i: Proc},
+            n_rcvd1: {i -> 0 for i: Proc},
         }
     }
 
@@ -65,9 +63,16 @@ impl State {
     // nSnt1F. With F = 1 the guard never holds.
     action faulty(self, i: Proc) -> State {
         require self.n_faulty < F && self.pc[i] != Byz;
-        let next = Self { ..self, pc: self.pc.update(i, Byz), n_faulty: self.n_faulty + 1 };
+        let next = Self {
+            ..self,
+            pc: self.pc.update(i, Byz),
+            n_faulty: self.n_faulty + 1,
+        };
         match self.pc[i] {
-            V0 => Self { ..next, n_snt0f: self.n_snt0f + 1 },
+            V0 => Self {
+                ..next,
+                n_snt0f: self.n_snt0f + 1,
+            },
             V1 => {
                 require self.n_snt0f == self.n_snt1f + 1;
                 next
@@ -80,11 +85,19 @@ impl State {
         any {
             {
                 require self.pc[i] == V0;
-                Self { ..self, pc: self.pc.update(i, S0), n_snt0: self.n_snt0 + 1 }
+                Self {
+                    ..self,
+                    pc: self.pc.update(i, S0),
+                    n_snt0: self.n_snt0 + 1,
+                }
             },
             {
                 require self.pc[i] == V1;
-                Self { ..self, pc: self.pc.update(i, S1), n_snt1: self.n_snt1 + 1 }
+                Self {
+                    ..self,
+                    pc: self.pc.update(i, S1),
+                    n_snt1: self.n_snt1 + 1,
+                }
             },
         }
     }
@@ -93,11 +106,17 @@ impl State {
         any {
             {
                 require self.n_rcvd0[i] < self.n_snt0 + self.n_snt0f;
-                Self { ..self, n_rcvd0: self.n_rcvd0.update(i, self.n_rcvd0[i] + 1) }
+                Self {
+                    ..self,
+                    n_rcvd0: self.n_rcvd0.update(i, self.n_rcvd0[i] + 1),
+                }
             },
             {
                 require self.n_rcvd1[i] < self.n_snt1 + self.n_snt1f;
-                Self { ..self, n_rcvd1: self.n_rcvd1.update(i, self.n_rcvd1[i] + 1) }
+                Self {
+                    ..self,
+                    n_rcvd1: self.n_rcvd1.update(i, self.n_rcvd1[i] + 1),
+                }
             },
             {
                 require self.n_rcvd0[i] == self.n_snt0 && self.n_rcvd1[i] == self.n_snt1;
@@ -113,56 +132,78 @@ impl State {
         any {
             {
                 require r0 >= N - T;
-                Self { ..self, pc: self.pc.update(i, D0) }
+                Self {
+                    ..self,
+                    pc: self.pc.update(i, D0),
+                }
             },
             {
                 require r1 >= N - T;
-                Self { ..self, pc: self.pc.update(i, D1) }
+                Self {
+                    ..self,
+                    pc: self.pc.update(i, D1),
+                }
             },
             {
                 require r0 < N - T && r1 < N - T && self.pc[i] == S0;
-                Self { ..self, pc: self.pc.update(i, U0) }
+                Self {
+                    ..self,
+                    pc: self.pc.update(i, U0),
+                }
             },
             {
                 require r0 < N - T && r1 < N - T && self.pc[i] == S1;
-                Self { ..self, pc: self.pc.update(i, U1) }
+                Self {
+                    ..self,
+                    pc: self.pc.update(i, U1),
+                }
             },
         }
     }
 
     action next(self) -> State {
-        any i: Proc {
-            any { self.receive(i), self.propose(i), self.decide(i), self.faulty(i), self }
-        }
+        any i: Proc { self.receive(i), self.propose(i), self.decide(i), self.faulty(i), self }
     }
 
     // The steps the fairness is about: any but turning faulty.
     action progress(self) -> State {
-        any i: Proc {
-            any { self.receive(i), self.propose(i), self.decide(i) }
-        }
+        any i: Proc { self.receive(i), self.propose(i), self.decide(i) }
     }
 
     fn all_propose0(self) -> Bool {
-        all i: Proc { self.pc[i] == V0 }
+        all i: Proc {
+            self.pc[i] == V0
+        }
     }
 
     fn all_propose1(self) -> Bool {
-        all i: Proc { self.pc[i] == V1 }
+        all i: Proc {
+            self.pc[i] == V1
+        }
     }
 
     // If all processes propose 0, every process crashes or decides 0.
     fn one_step0() -> Temporal {
         State::all_propose0
-            ==> always(|s: State| all i: Proc { s.pc[i] != U0 && s.pc[i] != U1 && s.pc[i] != D1 })
+        ==> always(
+            fn(s: State) {
+                all i: Proc {
+                    s.pc[i] != U0 && s.pc[i] != U1 && s.pc[i] != D1
+                }
+            }
+        )
     }
 
     // If all processes propose 1, every process crashes or decides 1.
     fn one_step1() -> Temporal {
         State::all_propose1
-            ==> eventually(
-                |s: State| all i: Proc { s.pc[i] != U0 && s.pc[i] != U1 && s.pc[i] != D0 },
-            )
+        ==> eventually(
+            fn(s: State) {
+                all i: Proc {
+                    s.pc[i] != U0 && s.pc[i] != U1 && s.pc[i] != D0
+                }
+            },
+        )
     }
 }
 
@@ -174,5 +215,8 @@ model four_procs {
     next = State::next;
     assumptions = [ntf];
     fairness = [weakly_fair(State::progress)];
-    properties = [State::one_step0, State::one_step1];
+    properties = [
+        State::one_step0,
+        State::one_step1,
+    ];
 }

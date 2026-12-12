@@ -7,20 +7,20 @@ type Node;
 
 // Each edge is the set of the two nodes it joins.
 const EDGES: Set<Set<Node>>;
-
 const ROOT: Node;
-
 // At least the number of nodes; it stands for infinity.
 const MAX_CARDINALITY: Int;
 
 // SpanTree's assumption: every edge joins two nodes, and MAX_CARDINALITY is at least the
 // number of nodes. That the root is a node is its type.
 fn edges_join_two_nodes() -> Bool {
-    all e in EDGES { e.len() == 2 }
+    all e in EDGES {
+        e.len() == 2
+    }
 }
 
 fn max_cardinality_bounds_nodes() -> Bool {
-    MAX_CARDINALITY >= 0 && MAX_CARDINALITY >= { n for n: Node }.len()
+    MAX_CARDINALITY >= 0 && MAX_CARDINALITY >= {n for n: Node}.len()
 }
 
 struct State {
@@ -29,42 +29,51 @@ struct State {
 }
 
 fn nbrs(n: Node) -> Set<Node> {
-    { m for m: Node if {m, n} in EDGES }
+    {m for m: Node if {m, n} in EDGES}
 }
 
 impl State {
     action init() -> State {
         State {
-            mom: { n -> n for n: Node },
-            dist: { n -> if n == ROOT { 0 } else { MAX_CARDINALITY } for n: Node },
+            mom: {n -> n for n: Node},
+            dist: {n -> if n == ROOT { 0 } else { MAX_CARDINALITY } for n: Node},
         }
     }
 
     action next(self) -> State {
-        any n: Node, m in nbrs(n) {
+        any n: Node,
+        m in nbrs(n) {
             require self.dist[m] < 1 + self.dist[n];
-            any d in self.dist[m] + 1..self.dist[n] { Self {
-                ..self,
-                dist: self.dist.update(n, d),
-                mom: self.mom.update(n, m),
-            } }
+            any d in self.dist[m] + 1..self.dist[n] {
+                Self {
+                    ..self,
+                    dist: self.dist.update(n, d),
+                    mom: self.mom.update(n, m),
+                }
+            }
         }
     }
 
     fn type_ok(self) -> Bool {
-        all n: Node { self.dist[n] >= 0 }
+        all n: Node {
+            self.dist[n] >= 0
+        }
     }
 
     // When the algorithm ends, mom is a spanning tree of the nodes that reach the root.
     fn post_condition(self) -> Bool {
         all n: Node {
             (n == ROOT && self.dist[n] == 0 && self.mom[n] == n)
-                || (self.dist[n] == MAX_CARDINALITY
-                    && self.mom[n] == n
-                    && all m in nbrs(n) { self.dist[m] == MAX_CARDINALITY })
-                || (self.dist[n] in 1..MAX_CARDINALITY
-                    && self.mom[n] in nbrs(n)
-                    && self.dist[n] == self.dist[self.mom[n]] + 1)
+            || (
+                self.dist[n] == MAX_CARDINALITY && self.mom[n] == n
+                && all m in nbrs(n) {
+                    self.dist[m] == MAX_CARDINALITY
+                }
+            )
+            || (
+                self.dist[n] in 1..MAX_CARDINALITY && self.mom[n] in nbrs(n)
+                && self.dist[n] == self.dist[self.mom[n]] + 1
+            )
         }
     }
 
@@ -74,7 +83,7 @@ impl State {
 
     // The algorithm ends.
     fn liveness() -> Temporal {
-        eventually(|s: State| !enabled(s.next()))
+        eventually(fn(s: State) { !enabled(s.next()) })
     }
 }
 
@@ -85,8 +94,14 @@ model five_nodes {
     const ROOT = n1;
     init = State::init;
     next = State::next;
-    assumptions = [edges_join_two_nodes, max_cardinality_bounds_nodes];
-    invariants = [State::type_ok, State::safety];
+    assumptions = [
+        edges_join_two_nodes,
+        max_cardinality_bounds_nodes,
+    ];
+    invariants = [
+        State::type_ok,
+        State::safety,
+    ];
     properties = [State::liveness];
     fairness = [weakly_fair(State::next)];
     deadlock = false;

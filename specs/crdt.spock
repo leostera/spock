@@ -21,7 +21,7 @@ fn max(a: Int, b: Int) -> Int {
 
 impl State {
     action init() -> State {
-        State { counter: { n -> { o -> 0 for o: Node } for n: Node } }
+        State { counter: {n -> {o -> 0 for o: Node} for n: Node} }
     }
 
     action increment(self, n: Node) -> State {
@@ -32,20 +32,31 @@ impl State {
     }
 
     action gossip(self, n: Node, o: Node) -> State {
-        let merged = { v -> max(self.counter[n][v], self.counter[o][v]) for v: Node };
-        Self { ..self, counter: self.counter.update(o, merged) }
+        let merged = {v -> max(self.counter[n][v], self.counter[o][v]) for v: Node};
+        Self {
+            ..self,
+            counter: self.counter.update(o, merged),
+        }
     }
 
     action next(self) -> State {
         any {
-            any n: Node { self.increment(n) },
-            any n: Node, o: Node { self.gossip(n, o) },
+            any n: Node {
+                self.increment(n)
+            },
+            any n: Node,
+            o: Node {
+                self.gossip(n, o)
+            },
         }
     }
 
     action reduction(self) -> State {
-        let m = { self.counter[n][o] for n: Node, o: Node }.min();
-        Self { ..self, counter: { n -> { o -> self.counter[n][o] - m for o: Node } for n: Node } }
+        let m = {self.counter[n][o] for n: Node, o: Node}.min();
+        Self {
+            ..self,
+            counter: {n -> {o -> self.counter[n][o] - m for o: Node} for n: Node},
+        }
     }
 
     // Increment(n) \cdot Reduction.
@@ -62,35 +73,49 @@ impl State {
 
     // MCCRDT's ReductionNext: a step, or a step and then a reduction.
     action reduction_next(self) -> State {
-        any n: Node, o: Node {
-            any {
-                self.increment(n),
-                self.gossip(n, o),
-                self.increment_and_reduction(n),
-                self.gossip_and_reduction(n, o),
-            }
+        any n: Node,
+        o: Node {
+            self.increment(n),
+            self.gossip(n, o),
+            self.increment_and_reduction(n),
+            self.gossip_and_reduction(n, o),
         }
     }
 
     fn type_ok(self) -> Bool {
-        all n: Node, o: Node { self.counter[n][o] >= 0 }
+        all n: Node,
+        o: Node {
+            self.counter[n][o] >= 0
+        }
     }
 
     fn safety(self) -> Bool {
-        all n: Node, o: Node { self.counter[n][n] >= self.counter[o][n] }
+        all n: Node,
+        o: Node {
+            self.counter[n][n] >= self.counter[o][n]
+        }
     }
 
     fn constraint(self) -> Bool {
-        all n: Node { self.counter[n][n] <= 3 }
+        all n: Node {
+            self.counter[n][n] <= 3
+        }
     }
 
     fn in_sync(self) -> Bool {
-        all n: Node, o: Node { self.counter[n] == self.counter[o] }
+        all n: Node,
+        o: Node {
+            self.counter[n] == self.counter[o]
+        }
     }
 
     // [\E n, o \in Node : Gossip(n, o)]_vars: the step is a gossip, or changes nothing.
     fn gossips(self, next: State) -> Bool {
-        next == self || exists n: Node, o: Node { steps_to(self.gossip(n, o), next) }
+        next == self
+        || exists n: Node,
+        o: Node {
+            steps_to(self.gossip(n, o), next)
+        }
     }
 
     // From some point on, every step is a gossip.
@@ -108,8 +133,16 @@ model mc {
     type Node = {n1, n2, n3};
     init = State::init;
     next = State::reduction_next;
-    invariants = [State::type_ok, State::safety];
+    invariants = [
+        State::type_ok,
+        State::safety,
+    ];
     constraints = [State::constraint];
     properties = [State::convergence];
-    fairness = [all n: Node, o: Node { weakly_fair(|s: State| s.gossip(n, o)) }];
+    fairness = [
+        all n: Node,
+        o: Node {
+            weakly_fair(fn(s: State) { s.gossip(n, o) })
+        },
+    ];
 }

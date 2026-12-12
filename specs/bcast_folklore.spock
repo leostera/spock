@@ -7,16 +7,18 @@
 // `type_ok`.
 
 const N: Int;
-
 const T: Int;
-
 const F: Int;
 
 type Proc = 1..=N;
 
-const PROCS: Set<Proc> = { p for p: Proc };
+const PROCS: Set<Proc> = {p for p: Proc};
 
-type Pc = | V0 | V1 | AC | CR
+type Pc =
+    | V0
+    | V1
+    | AC
+    | CR
 
 fn constants_are_natural() -> Bool {
     N >= 0 && T >= 0 && F >= 0
@@ -41,7 +43,7 @@ impl State {
     // Some processes got the message.
     action init() -> State {
         any pc in maps(PROCS, {V0, V1}) {
-            State { corr: PROCS, n_crashed: 0, pc, rcvd: { p -> {} for p: Proc }, sent: {} }
+            State { corr: PROCS, n_crashed: 0, pc, rcvd: {p -> {} for p: Proc}, sent: {} }
         }
     }
 
@@ -50,19 +52,30 @@ impl State {
         require self.pc[p] != CR;
         any msgs in self.sent.subsets() {
             require self.rcvd[p] <= msgs;
-            Self { ..self, rcvd: self.rcvd.update(p, msgs) }
+            Self {
+                ..self,
+                rcvd: self.rcvd.update(p, msgs),
+            }
         }
     }
 
     action upon_v1(self, p: Proc) -> State {
         require self.pc[p] == V1;
-        Self { ..self, pc: self.pc.update(p, AC), sent: self.sent | {p} }
+        Self {
+            ..self,
+            pc: self.pc.update(p, AC),
+            sent: self.sent | {p},
+        }
     }
 
     // After a receive: a process that has an echo accepts, and echoes.
     action upon_accept(self, p: Proc) -> State {
         require self.pc[p] in {V0, V1} && !self.rcvd[p].is_empty();
-        Self { ..self, pc: self.pc.update(p, AC), sent: self.sent | {p} }
+        Self {
+            ..self,
+            pc: self.pc.update(p, AC),
+            sent: self.sent | {p},
+        }
     }
 
     action upon_crash(self, p: Proc) -> State {
@@ -82,7 +95,9 @@ impl State {
     }
 
     action next(self) -> State {
-        any p in self.corr { self.step(p) }
+        any p in self.corr {
+            self.step(p)
+        }
     }
 
     // The steps fairness covers: those of a step that don't crash.
@@ -98,23 +113,33 @@ impl State {
     }
 
     fn unforg(self) -> Bool {
-        all p in self.corr { self.pc[p] != AC }
+        all p in self.corr {
+            self.pc[p] != AC
+        }
     }
 
     fn all_corr_v0(self) -> Bool {
-        all p in self.corr { self.pc[p] == V0 }
+        all p in self.corr {
+            self.pc[p] == V0
+        }
     }
 
     fn all_corr_v1(self) -> Bool {
-        all p in self.corr { self.pc[p] == V1 }
+        all p in self.corr {
+            self.pc[p] == V1
+        }
     }
 
     fn all_corr_ac(self) -> Bool {
-        all p in self.corr { self.pc[p] == AC }
+        all p in self.corr {
+            self.pc[p] == AC
+        }
     }
 
     fn some_corr_ac(self) -> Bool {
-        exists p in self.corr { self.pc[p] == AC }
+        exists p in self.corr {
+            self.pc[p] == AC
+        }
     }
 
     fn unforg_ltl() -> Temporal {
@@ -131,10 +156,20 @@ impl State {
 
     // An echo a correct process sent, every correct process eventually always has.
     fn reliable_chan() -> Temporal {
-        always(exists sndr: Proc {
-            (|s: State| sndr in s.sent)
-                ==> eventually(always(|s: State| all p in s.corr { sndr in s.rcvd[p] }))
-        })
+        always(
+            exists sndr: Proc {
+                (fn(s: State) { sndr in s.sent })
+                ==> eventually(
+                    always(
+                        fn(s: State) {
+                            all p in s.corr {
+                                sndr in s.rcvd[p]
+                            }
+                        }
+                    )
+                )
+            }
+        )
     }
 }
 
@@ -144,8 +179,16 @@ model four {
     const F = 1;
     init = State::init;
     next = State::next;
-    assumptions = [constants_are_natural, resilience];
+    assumptions = [
+        constants_are_natural,
+        resilience,
+    ];
     invariants = [State::type_ok];
-    properties = [State::unforg_ltl, State::corr_ltl, State::relay_ltl, State::reliable_chan];
+    properties = [
+        State::unforg_ltl,
+        State::corr_ltl,
+        State::relay_ltl,
+        State::reliable_chan,
+    ];
     fairness = [weakly_fair(State::correct_step)];
 }

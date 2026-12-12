@@ -4,10 +4,11 @@
 // MCBinarySearch's model, every sorted sequence of 1 to 8 values from 1 to 5.
 
 const VALUES: Set<Int>;
-
 const MAX_SEQ_LEN: Int;
 
-type Pc = | A | Done
+type Pc =
+    | A
+    | Done
 
 // MCBinarySearch's ASSUME: MAX_SEQ_LEN is natural. ValAssump is the values' type.
 fn max_seq_len_is_natural() -> Bool {
@@ -28,16 +29,17 @@ struct State {
 // length 1 to n.
 fn sorted_seqs(n: Int) -> Set<Seq<Int>> {
     if n == 1 {
-        { [v] for v in VALUES }
+        {[v] for v in VALUES}
     } else {
         let shorter = sorted_seqs(n - 1);
-        shorter | { s.push(v) for s in shorter, v in VALUES if s[s.len() - 1] <= v }
+        shorter | {s.push(v) for s in shorter, v in VALUES if s[s.len() - 1] <= v}
     }
 }
 
 impl State {
     action init() -> State {
-        any seq in sorted_seqs(MAX_SEQ_LEN), val in VALUES {
+        any seq in sorted_seqs(MAX_SEQ_LEN),
+        val in VALUES {
             State { seq, val, low: 1, high: seq.len(), result: 0, pc: A }
         }
     }
@@ -48,14 +50,26 @@ impl State {
             let mid = (self.low + self.high) / 2;
             let mval = self.seq[mid - 1];
             if mval == self.val {
-                Self { ..self, result: mid }
+                Self {
+                    ..self,
+                    result: mid,
+                }
             } else if self.val < mval {
-                Self { ..self, high: mid - 1 }
+                Self {
+                    ..self,
+                    high: mid - 1,
+                }
             } else {
-                Self { ..self, low: mid + 1 }
+                Self {
+                    ..self,
+                    low: mid + 1,
+                }
             }
         } else {
-            Self { ..self, pc: Done }
+            Self {
+                ..self,
+                pc: Done,
+            }
         }
     }
 
@@ -69,41 +83,54 @@ impl State {
     }
 
     fn found(self) -> Bool {
-        exists i in 1..=self.seq.len() { self.seq[i - 1] == self.val }
+        exists i in 1..=self.seq.len() {
+            self.seq[i - 1] == self.val
+        }
     }
 
     fn result_correct(self) -> Bool {
         self.pc == Done
-            ==> if self.found() { self.seq[self.result - 1] == self.val } else { self.result == 0 }
+        ==> if self.found() { self.seq[self.result - 1] == self.val } else { self.result == 0 }
     }
 
     fn type_ok(self) -> Bool {
         let n = self.seq.len();
         1 <= n
-            && n <= MAX_SEQ_LEN
-            && all i in 0..n { self.seq[i] in VALUES && (i == 0 || self.seq[i - 1] <= self.seq[i]) }
-            && self.val in VALUES
-            && self.low in 1..=n + 1
-            && self.high in 0..=n
-            && self.result in 0..=n
+        && n <= MAX_SEQ_LEN
+        && all i in 0..n {
+            self.seq[i] in VALUES && (i == 0 || self.seq[i - 1] <= self.seq[i])
+        }
+        && self.val in VALUES
+        && self.low in 1..=n + 1
+        && self.high in 0..=n
+        && self.result in 0..=n
     }
 
     // The inductive invariant of the proof.
     fn inv(self) -> Bool {
         self.type_ok()
-            && (self.result != 0 ==> self.seq.len() > 0 && self.seq[self.result - 1] == self.val)
-            && (self.pc == A
-                ==> if self.found() {
-                    exists i in self.low..=self.high { self.seq[i - 1] == self.val }
-                } else {
-                    self.result == 0
-                })
-            && (self.pc == Done
-                ==> self.result != 0 || all i in 1..=self.seq.len() { self.seq[i - 1] != self.val })
+        && (self.result != 0 ==> self.seq.len() > 0 && self.seq[self.result - 1] == self.val)
+        && (
+            self.pc == A
+            ==> if self.found() {
+                exists i in self.low..=self.high {
+                    self.seq[i - 1] == self.val
+                }
+            } else {
+                self.result == 0
+            }
+        )
+        && (
+            self.pc == Done
+            ==> self.result != 0
+            || all i in 1..=self.seq.len() {
+                self.seq[i - 1] != self.val
+            }
+        )
     }
 
     fn termination() -> Temporal {
-        eventually(|s: State| s.pc == Done)
+        eventually(fn(s: State) { s.pc == Done })
     }
 }
 
@@ -113,7 +140,11 @@ model five_values {
     init = State::init;
     next = State::next;
     assumptions = [max_seq_len_is_natural];
-    invariants = [State::result_correct, State::type_ok, State::inv];
+    invariants = [
+        State::result_correct,
+        State::type_ok,
+        State::inv,
+    ];
     properties = [State::termination];
     fairness = [weakly_fair(State::next)];
 }

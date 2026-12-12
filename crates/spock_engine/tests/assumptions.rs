@@ -30,7 +30,7 @@ impl State {
     }
 
     fn reaches_n() -> Temporal {
-        eventually(|s: State| s.x == N)
+        eventually(fn(s: State) { s.x == N })
     }
 }
 

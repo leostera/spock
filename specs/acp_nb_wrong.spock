@@ -44,27 +44,28 @@ struct State {
 
 impl State {
     action init() -> State {
-        any votes in maps({ i for i: Participant }, {Yes, No}) {
+        any votes in maps({i for i: Participant}, {Yes, No}) {
             State {
-                participant: {
-                    i -> Part {
-                        vote: votes[i],
-                        alive: true,
+                participant:
+                    {
+                        i -> Part {
+                            vote: votes[i],
+                            alive: true,
+                            decision: None,
+                            faulty: false,
+                            vote_sent: false,
+                            forward: {j -> None for j: Participant},
+                        } for i: Participant
+                    },
+                coordinator:
+                    Coordinator {
+                        request: {i -> false for i: Participant},
+                        vote: {i -> None for i: Participant},
+                        broadcast: {i -> None for i: Participant},
                         decision: None,
+                        alive: true,
                         faulty: false,
-                        vote_sent: false,
-                        forward: { j -> None for j: Participant },
-                    }
-                    for i: Participant
-                },
-                coordinator: Coordinator {
-                    request: { i -> false for i: Participant },
-                    vote: { i -> None for i: Participant },
-                    broadcast: { i -> None for i: Participant },
-                    decision: None,
-                    alive: true,
-                    faulty: false,
-                },
+                    },
             }
         }
     }
@@ -75,50 +76,83 @@ impl State {
         require self.coordinator.alive && !self.coordinator.request[i];
         Self {
             ..self,
-            coordinator: Coordinator {
-                ..self.coordinator,
-                request: self.coordinator.request.update(i, true),
-            },
+            coordinator:
+                Coordinator {
+                    ..self.coordinator,
+                    request: self.coordinator.request.update(i, true),
+                },
         }
     }
 
     action get_vote(self, i: Participant) -> State {
         let c = self.coordinator;
-        require c.alive && c.decision == None && all j: Participant { c.request[j] };
+        require c.alive
+        && c.decision == None
+        && all j: Participant {
+            c.request[j]
+        };
         require c.vote[i] == None && self.participant[i].vote_sent;
         Self {
             ..self,
-            coordinator: Coordinator {
-                ..self.coordinator,
-                vote: self.coordinator.vote.update(i, Some(self.participant[i].vote)),
-            },
+            coordinator:
+                Coordinator {
+                    ..self.coordinator,
+                    vote: self.coordinator.vote.update(i, Some(self.participant[i].vote)),
+                },
         }
     }
 
     action detect_fault(self, i: Participant) -> State {
         let c = self.coordinator;
-        require c.alive && c.decision == None && all j: Participant { c.request[j] };
+        require c.alive
+        && c.decision == None
+        && all j: Participant {
+            c.request[j]
+        };
         require c.vote[i] == None;
         require !self.participant[i].alive && !self.participant[i].vote_sent;
-        Self { ..self, coordinator: Coordinator { ..self.coordinator, decision: Some(Abort) } }
+        Self {
+            ..self,
+            coordinator:
+                Coordinator {
+                    ..self.coordinator,
+                    decision: Some(Abort),
+                },
+        }
     }
 
     action make_decision(self) -> State {
         let c = self.coordinator;
-        require c.alive && c.decision == None && all j: Participant { c.vote[j] != None };
+        require c.alive
+        && c.decision == None
+        && all j: Participant {
+            c.vote[j] != None
+        };
         any {
             {
-                require all j: Participant { c.vote[j] == Some(Yes) };
+                require all j: Participant {
+                    c.vote[j] == Some(Yes)
+                };
                 Self {
                     ..self,
-                    coordinator: Coordinator { ..self.coordinator, decision: Some(Commit) },
+                    coordinator:
+                        Coordinator {
+                            ..self.coordinator,
+                            decision: Some(Commit),
+                        },
                 }
             },
             {
-                require exists j: Participant { c.vote[j] == Some(No) };
+                require exists j: Participant {
+                    c.vote[j] == Some(No)
+                };
                 Self {
                     ..self,
-                    coordinator: Coordinator { ..self.coordinator, decision: Some(Abort) },
+                    coordinator:
+                        Coordinator {
+                            ..self.coordinator,
+                            decision: Some(Abort),
+                        },
                 }
             },
         }
@@ -129,16 +163,25 @@ impl State {
         require c.alive && c.decision != None && c.broadcast[i] == None;
         Self {
             ..self,
-            coordinator: Coordinator {
-                ..self.coordinator,
-                broadcast: self.coordinator.broadcast.update(i, c.decision),
-            },
+            coordinator:
+                Coordinator {
+                    ..self.coordinator,
+                    broadcast: self.coordinator.broadcast.update(i, c.decision),
+                },
         }
     }
 
     action coord_die(self) -> State {
         require self.coordinator.alive;
-        Self { ..self, coordinator: Coordinator { ..self.coordinator, alive: false, faulty: true } }
+        Self {
+            ..self,
+            coordinator:
+                Coordinator {
+                    ..self.coordinator,
+                    alive: false,
+                    faulty: true,
+                },
+        }
     }
 
     // The participants.
@@ -147,10 +190,14 @@ impl State {
         require self.participant[i].alive && self.coordinator.request[i];
         Self {
             ..self,
-            participant: self.participant.update(i, Part {
-                ..self.participant[i],
-                vote_sent: true,
-            }),
+            participant:
+                self.participant.update(
+                    i,
+                    Part {
+                        ..self.participant[i],
+                        vote_sent: true,
+                    }
+                ),
         }
     }
 
@@ -159,10 +206,14 @@ impl State {
         require p.alive && p.decision == None && p.vote_sent && p.vote == No;
         Self {
             ..self,
-            participant: self.participant.update(i, Part {
-                ..self.participant[i],
-                decision: Some(Abort),
-            }),
+            participant:
+                self.participant.update(
+                    i,
+                    Part {
+                        ..self.participant[i],
+                        decision: Some(Abort),
+                    }
+                ),
         }
     }
 
@@ -172,10 +223,14 @@ impl State {
         require !self.coordinator.alive && !self.coordinator.request[i];
         Self {
             ..self,
-            participant: self.participant.update(i, Part {
-                ..self.participant[i],
-                decision: Some(Abort),
-            }),
+            participant:
+                self.participant.update(
+                    i,
+                    Part {
+                        ..self.participant[i],
+                        decision: Some(Abort),
+                    }
+                ),
         }
     }
 
@@ -184,10 +239,14 @@ impl State {
         require p.alive && p.decision == None && self.coordinator.broadcast[i] != None;
         Self {
             ..self,
-            participant: self.participant.update(i, Part {
-                ..self.participant[i],
-                decision: self.coordinator.broadcast[i],
-            }),
+            participant:
+                self.participant.update(
+                    i,
+                    Part {
+                        ..self.participant[i],
+                        decision: self.coordinator.broadcast[i],
+                    }
+                ),
         }
     }
 
@@ -195,11 +254,15 @@ impl State {
         require self.participant[i].alive;
         Self {
             ..self,
-            participant: self.participant.update(i, Part {
-                ..self.participant[i],
-                alive: false,
-                faulty: true,
-            }),
+            participant:
+                self.participant.update(
+                    i,
+                    Part {
+                        ..self.participant[i],
+                        alive: false,
+                        faulty: true,
+                    }
+                ),
         }
     }
 
@@ -210,10 +273,14 @@ impl State {
         require i != j && p.alive && p.forward[j] == None;
         Self {
             ..self,
-            participant: self.participant.update(i, Part {
-                ..self.participant[i],
-                forward: self.participant[i].forward.update(j, Some(p.decision)),
-            }),
+            participant:
+                self.participant.update(
+                    i,
+                    Part {
+                        ..self.participant[i],
+                        forward: self.participant[i].forward.update(j, Some(p.decision)),
+                    }
+                ),
         }
     }
 
@@ -223,7 +290,14 @@ impl State {
         require let Some(d) = self.participant[j].forward[i];
         Self {
             ..self,
-            participant: self.participant.update(i, Part { ..self.participant[i], decision: d }),
+            participant:
+                self.participant.update(
+                    i,
+                    Part {
+                        ..self.participant[i],
+                        decision: d,
+                    }
+                ),
         }
     }
 
@@ -233,16 +307,22 @@ impl State {
         require all j: Participant {
             self.participant[j].alive ==> self.coordinator.broadcast[j] == None
         };
-        require all j: Participant, k: Participant {
-            !self.participant[j].alive && self.participant[k].alive
-                ==> self.participant[j].forward[k] == None
+        require all j: Participant,
+        k: Participant {
+            !self.participant[j].alive
+            && self.participant[k].alive
+            ==> self.participant[j].forward[k] == None
         };
         Self {
             ..self,
-            participant: self.participant.update(i, Part {
-                ..self.participant[i],
-                decision: Some(Abort),
-            }),
+            participant:
+                self.participant.update(
+                    i,
+                    Part {
+                        ..self.participant[i],
+                        decision: Some(Abort),
+                    }
+                ),
         }
     }
 
@@ -270,21 +350,18 @@ impl State {
         any {
             self.make_decision(),
             any i: Participant {
-                any {
-                    self.request(i),
-                    self.get_vote(i),
-                    self.detect_fault(i),
-                    self.coord_broadcast(i),
-                }
+                self.request(i),
+                self.get_vote(i),
+                self.detect_fault(i),
+                self.coord_broadcast(i),
             },
         }
     }
 
     action next(self) -> State {
         any {
-            any i: Participant, j: Participant {
-                any { self.par_die(i), self.par_prog_nb(i, j) }
-            },
+            any i: Participant,
+            j: Participant { self.par_die(i), self.par_prog_nb(i, j) },
             self.coord_die(),
             self.coord_prog_b(),
         }
@@ -292,9 +369,10 @@ impl State {
 
     // All participants that decide reach the same decision.
     fn ac1(self) -> Bool {
-        all i: Participant, j: Participant {
+        all i: Participant,
+        j: Participant {
             self.participant[i].decision != Some(Commit)
-                || self.participant[j].decision != Some(Abort)
+            || self.participant[j].decision != Some(Abort)
         }
     }
 }
@@ -306,7 +384,13 @@ model two_participants {
     invariants = [State::ac1];
     fairness = [
         all i: Participant {
-            weakly_fair(|s: State| any j: Participant { s.par_prog_nb(i, j) })
+            weakly_fair(
+                fn(s: State) {
+                    any j: Participant {
+                        s.par_prog_nb(i, j)
+                    }
+                }
+            )
         },
         weakly_fair(State::coord_prog_b),
     ];

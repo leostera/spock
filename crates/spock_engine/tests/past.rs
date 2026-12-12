@@ -7,64 +7,217 @@ use spock_engine::{Backend, Ending, Options, Outcome, Report, Value, check_on};
 use spock_ir::{FnId, PastFormula, Temporal};
 
 const SOURCE: &str = r#"
-    type Token;
-    struct State { x: Int }
-    impl State {
-        action init() -> State { State { x: 0 } }
-        action next(self) -> State {
-            require self.x < 4;
-            if self.x == 0 {
-                any { State { x: 1 }, State { x: 2 } }
-            } else if self.x < 3 {
-                State { x: 3 }
-            } else {
-                State { x: 4 }
-            }
+type Token;
+
+struct State {
+    x: Int,
+}
+
+impl State {
+    action init() -> State {
+        State { x: 0 }
+    }
+
+    action next(self) -> State {
+        require self.x < 4;
+        if self.x == 0 {
+            any { State { x: 1 }, State { x: 2 } }
+        } else if self.x < 3 {
+            State { x: 3 }
+        } else {
+            State { x: 4 }
         }
-        action stop(self) -> State { require false; self }
-        fn zero(self) -> Bool { self.x == 0 }
-        fn nonzero(self) -> Bool { self.x != 0 }
-        fn left(self) -> Bool { self.x == 1 }
-        fn end(self) -> Bool { self.x == 4 }
-        fn broken(self) -> Bool { 1 / self.x == 0 }
-        fn step_ok(self, next: State) -> Bool { self.x <= next.x }
-        fn diamond() -> Temporal { always(State::end ==> once(State::left)) }
-        fn tautology() -> Temporal { always(once(State::left) || historically(!State::left)) }
-        fn since_ok() -> Temporal { always(since(State::nonzero, State::zero)) }
-        fn since_bad() -> Temporal { always(since(State::zero, State::nonzero)) }
-        fn strong_initial() -> Temporal { always(previously(State::zero)) }
-        fn strong_stutter() -> Temporal { always(!previously(State::zero)) }
-        fn weak_stutter() -> Temporal { always(weak_previously(State::nonzero)) }
-        fn distinct_ok() -> Temporal { always(!prev_distinct(State::zero)) }
-        fn error() -> Temporal { always(once(State::broken)) }
-        fn reach() -> Temporal { possibly(State::end) }
-        fn no_reach() -> Temporal { possibly(|s: State| s.x == 5) }
-        fn ltl_ok() -> Temporal { eventually(State::zero) }
-        fn ltl_bad() -> Temporal { eventually(State::end) }
     }
-    model base {
-        type Token = {t0, t1};
-        init = State::init;
-        next = State::next;
-        deadlock = false;
-        properties = [State::since_ok, State::ltl_ok, State::reach, State::tautology];
+
+    action stop(self) -> State {
+        require false;
+        self
     }
-    model diamond { ..base; properties = [State::diamond, State::tautology]; }
-    model terminal { ..base; next = State::stop; properties = [State::distinct_ok]; }
-    model distinct_change { ..base; properties = [State::distinct_ok]; }
-    model since_bad { ..terminal; properties = [State::since_bad]; }
-    model strong_initial { ..terminal; properties = [State::strong_initial]; }
-    model strong_stutter { ..terminal; properties = [State::strong_stutter]; }
-    model weak_stutter { ..terminal; properties = [State::weak_stutter]; }
-    model cap { ..base; properties = [State::tautology]; }
-    model err { ..base; properties = [State::since_ok, State::error]; }
-    model ltl_first { ..base; properties = [State::since_ok, State::reach, State::ltl_bad]; }
-    model ctl_first { ..base; properties = [State::since_ok, State::no_reach, State::ltl_ok]; }
-    model state_cut { ..base; constraints = [State::nonzero]; }
-    model step_cut { ..base; step_constraints = [State::step_ok]; }
-    model fair { ..base; fairness = [weakly_fair(|s: State| s.next())]; }
-    model quotient { ..base; symmetry = [Token]; }
-    model projected { ..base; view = State::end; }
+
+    fn zero(self) -> Bool {
+        self.x == 0
+    }
+
+    fn nonzero(self) -> Bool {
+        self.x != 0
+    }
+
+    fn left(self) -> Bool {
+        self.x == 1
+    }
+
+    fn end(self) -> Bool {
+        self.x == 4
+    }
+
+    fn broken(self) -> Bool {
+        1 / self.x == 0
+    }
+
+    fn step_ok(self, next: State) -> Bool {
+        self.x <= next.x
+    }
+
+    fn diamond() -> Temporal {
+        always(State::end ==> once(State::left))
+    }
+
+    fn tautology() -> Temporal {
+        always(once(State::left) || historically(!State::left))
+    }
+
+    fn since_ok() -> Temporal {
+        always(since(State::nonzero, State::zero))
+    }
+
+    fn since_bad() -> Temporal {
+        always(since(State::zero, State::nonzero))
+    }
+
+    fn strong_initial() -> Temporal {
+        always(previously(State::zero))
+    }
+
+    fn strong_stutter() -> Temporal {
+        always(!previously(State::zero))
+    }
+
+    fn weak_stutter() -> Temporal {
+        always(weak_previously(State::nonzero))
+    }
+
+    fn distinct_ok() -> Temporal {
+        always(!prev_distinct(State::zero))
+    }
+
+    fn error() -> Temporal {
+        always(once(State::broken))
+    }
+
+    fn reach() -> Temporal {
+        possibly(State::end)
+    }
+
+    fn no_reach() -> Temporal {
+        possibly(fn(s: State) { s.x == 5 })
+    }
+
+    fn ltl_ok() -> Temporal {
+        eventually(State::zero)
+    }
+
+    fn ltl_bad() -> Temporal {
+        eventually(State::end)
+    }
+}
+
+model base {
+    type Token = {t0, t1};
+    init = State::init;
+    next = State::next;
+    deadlock = false;
+    properties = [
+        State::since_ok,
+        State::ltl_ok,
+        State::reach,
+        State::tautology,
+    ];
+}
+
+model diamond {
+    ..base;
+    properties = [
+        State::diamond,
+        State::tautology,
+    ];
+}
+
+model terminal {
+    ..base;
+    next = State::stop;
+    properties = [State::distinct_ok];
+}
+
+model distinct_change {
+    ..base;
+    properties = [State::distinct_ok];
+}
+
+model since_bad {
+    ..terminal;
+    properties = [State::since_bad];
+}
+
+model strong_initial {
+    ..terminal;
+    properties = [State::strong_initial];
+}
+
+model strong_stutter {
+    ..terminal;
+    properties = [State::strong_stutter];
+}
+
+model weak_stutter {
+    ..terminal;
+    properties = [State::weak_stutter];
+}
+
+model cap {
+    ..base;
+    properties = [State::tautology];
+}
+
+model err {
+    ..base;
+    properties = [
+        State::since_ok,
+        State::error,
+    ];
+}
+
+model ltl_first {
+    ..base;
+    properties = [
+        State::since_ok,
+        State::reach,
+        State::ltl_bad,
+    ];
+}
+
+model ctl_first {
+    ..base;
+    properties = [
+        State::since_ok,
+        State::no_reach,
+        State::ltl_ok,
+    ];
+}
+
+model state_cut {
+    ..base;
+    constraints = [State::nonzero];
+}
+
+model step_cut {
+    ..base;
+    step_constraints = [State::step_ok];
+}
+
+model fair {
+    ..base;
+    fairness = [weakly_fair(fn(s: State) { s.next() })];
+}
+
+model quotient {
+    ..base;
+    symmetry = [Token];
+}
+
+model projected {
+    ..base;
+    view = State::end;
+}
 "#;
 
 fn compare(model: &str, max_distinct: Option<u64>) -> Report {

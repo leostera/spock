@@ -3,7 +3,10 @@
 // only published values. Both kinds of step are in Next.
 const START_READY: Bool;
 
-struct State { buffered: Bool, published: 0..=2 }
+struct State {
+    buffered: Bool,
+    published: 0..=2,
+}
 
 impl State {
     action init() -> State {
@@ -12,19 +15,36 @@ impl State {
 
     action sample(self) -> State {
         require !self.buffered && self.published < 2;
-        Self { ..self, buffered: true }
+        Self {
+            ..self,
+            buffered: true,
+        }
     }
 
     action publish(self) -> State {
         require self.buffered && self.published < 2;
-        Self { ..self, buffered: false, published: self.published + 1 }
+        Self {
+            ..self,
+            buffered: false,
+            published: self.published + 1,
+        }
     }
 
-    action next(self) -> State { any { self.sample(), self.publish() } }
+    action next(self) -> State {
+        any { self.sample(), self.publish() }
+    }
 
-    fn initially_empty(self) -> Bool { !self.buffered }
-    fn starts_empty() -> Temporal { |s: State| s.initially_empty() }
-    fn finished(self) -> Bool { self.published == 2 }
+    fn initially_empty(self) -> Bool {
+        !self.buffered
+    }
+
+    fn starts_empty() -> Temporal {
+        fn(s: State) { s.initially_empty() }
+    }
+
+    fn finished(self) -> Bool {
+        self.published == 2
+    }
 }
 
 model hidden_samples {

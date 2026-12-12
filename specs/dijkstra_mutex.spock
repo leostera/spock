@@ -7,9 +7,25 @@
 type Proc;
 
 // TLA+'s temp holds defaultInitValue, a process, or a set of processes.
-type Temp = | Default | One(Proc) | Many(Set<Proc>)
+type Temp =
+    | Default
+    | One(Proc)
+    | Many(Set<Proc>)
 
-type Pc = | Li0 | Li1 | Li2 | Li3a | Li3b | Li3c | Li3d | Li4a | Li4b | Cs | Li5 | Li6 | Ncs
+type Pc =
+    | Li0
+    | Li1
+    | Li2
+    | Li3a
+    | Li3b
+    | Li3c
+    | Li3d
+    | Li4a
+    | Li4b
+    | Cs
+    | Li5
+    | Li6
+    | Ncs
 
 struct State {
     b: Map<Proc, Bool>,
@@ -24,49 +40,74 @@ impl State {
     action init() -> State {
         any k: Proc {
             State {
-                b: { i -> true for i: Proc },
-                c: { i -> true for i: Proc },
+                b: {i -> true for i: Proc},
+                c: {i -> true for i: Proc},
                 k,
-                pc: { i -> Li0 for i: Proc },
-                temp: { i -> Default for i: Proc },
+                pc: {i -> Li0 for i: Proc},
+                temp: {i -> Default for i: Proc},
             }
         }
     }
 
     action li0(self, p: Proc) -> State {
         require self.pc[p] == Li0;
-        Self { ..self, b: self.b.update(p, false), pc: self.pc.update(p, Li1) }
+        Self {
+            ..self,
+            b: self.b.update(p, false),
+            pc: self.pc.update(p, Li1),
+        }
     }
 
     action li1(self, p: Proc) -> State {
         require self.pc[p] == Li1;
-        Self { ..self, pc: self.pc.update(p, if self.k != p { Li2 } else { Li4a }) }
+        Self {
+            ..self,
+            pc: self.pc.update(p, if self.k != p { Li2 } else { Li4a }),
+        }
     }
 
     action li2(self, p: Proc) -> State {
         require self.pc[p] == Li2;
-        Self { ..self, c: self.c.update(p, true), pc: self.pc.update(p, Li3a) }
+        Self {
+            ..self,
+            c: self.c.update(p, true),
+            pc: self.pc.update(p, Li3a),
+        }
     }
 
     action li3a(self, p: Proc) -> State {
         require self.pc[p] == Li3a;
-        Self { ..self, temp: self.temp.update(p, One(self.k)), pc: self.pc.update(p, Li3b) }
+        Self {
+            ..self,
+            temp: self.temp.update(p, One(self.k)),
+            pc: self.pc.update(p, Li3b),
+        }
     }
 
     action li3b(self, p: Proc) -> State {
         require self.pc[p] == Li3b;
         require let One(holder) = self.temp[p];
-        Self { ..self, pc: self.pc.update(p, if self.b[holder] { Li3c } else { Li3d }) }
+        Self {
+            ..self,
+            pc: self.pc.update(p, if self.b[holder] { Li3c } else { Li3d }),
+        }
     }
 
     action li3c(self, p: Proc) -> State {
         require self.pc[p] == Li3c;
-        Self { ..self, k: p, pc: self.pc.update(p, Li3d) }
+        Self {
+            ..self,
+            k: p,
+            pc: self.pc.update(p, Li3d),
+        }
     }
 
     action li3d(self, p: Proc) -> State {
         require self.pc[p] == Li3d;
-        Self { ..self, pc: self.pc.update(p, Li1) }
+        Self {
+            ..self,
+            pc: self.pc.update(p, Li1),
+        }
     }
 
     action li4a(self, p: Proc) -> State {
@@ -74,7 +115,7 @@ impl State {
         Self {
             ..self,
             c: self.c.update(p, false),
-            temp: self.temp.update(p, Many({ q for q: Proc } - {p})),
+            temp: self.temp.update(p, Many({q for q: Proc} - {p})),
             pc: self.pc.update(p, Li4b),
         }
     }
@@ -84,7 +125,10 @@ impl State {
         require self.pc[p] == Li4b;
         require let Many(others) = self.temp[p];
         if others.is_empty() {
-            Self { ..self, pc: self.pc.update(p, Cs) }
+            Self {
+                ..self,
+                pc: self.pc.update(p, Cs),
+            }
         } else {
             any j in others {
                 let pc = if !self.c[j] { Li1 } else { Li4b };
@@ -99,22 +143,36 @@ impl State {
 
     action cs(self, p: Proc) -> State {
         require self.pc[p] == Cs;
-        Self { ..self, pc: self.pc.update(p, Li5) }
+        Self {
+            ..self,
+            pc: self.pc.update(p, Li5),
+        }
     }
 
     action li5(self, p: Proc) -> State {
         require self.pc[p] == Li5;
-        Self { ..self, c: self.c.update(p, true), pc: self.pc.update(p, Li6) }
+        Self {
+            ..self,
+            c: self.c.update(p, true),
+            pc: self.pc.update(p, Li6),
+        }
     }
 
     action li6(self, p: Proc) -> State {
         require self.pc[p] == Li6;
-        Self { ..self, b: self.b.update(p, true), pc: self.pc.update(p, Ncs) }
+        Self {
+            ..self,
+            b: self.b.update(p, true),
+            pc: self.pc.update(p, Ncs),
+        }
     }
 
     action ncs(self, p: Proc) -> State {
         require self.pc[p] == Ncs;
-        Self { ..self, pc: self.pc.update(p, Li0) }
+        Self {
+            ..self,
+            pc: self.pc.update(p, Li0),
+        }
     }
 
     action process(self, p: Proc) -> State {
@@ -136,7 +194,9 @@ impl State {
     }
 
     action next(self) -> State {
-        any p: Proc { self.process(p) }
+        any p: Proc {
+            self.process(p)
+        }
     }
 
     // LSpec's fairness leaves a process in its noncritical section free to stay there.
@@ -146,14 +206,23 @@ impl State {
     }
 
     fn mutual_exclusion(self) -> Bool {
-        all i: Proc, j: Proc { i != j ==> !(self.pc[i] == Cs && self.pc[j] == Cs) }
+        all i: Proc,
+        j: Proc {
+            i != j ==> !(self.pc[i] == Cs && self.pc[j] == Cs)
+        }
     }
 
     fn deadlock_freedom() -> Temporal {
         all i: Proc {
             leads_to(
-                |s: State| !(s.pc[i] in {Li5, Li6, Ncs}),
-                |s: State| exists j: Proc { s.pc[j] == Cs },
+                fn(s: State) {
+                    !(s.pc[i] in {Li5, Li6, Ncs})
+                },
+                fn(s: State) {
+                    exists j: Proc {
+                        s.pc[j] == Cs
+                    }
+                },
             )
         }
     }
@@ -166,7 +235,11 @@ model three {
     next = State::next;
     invariants = [State::mutual_exclusion];
     properties = [State::deadlock_freedom];
-    fairness = [all p: Proc { weakly_fair(|s: State| s.process_outside_ncs(p)) }];
+    fairness = [
+        all p: Proc {
+            weakly_fair(fn(s: State) { s.process_outside_ncs(p) })
+        },
+    ];
 }
 
 // Safety-4-processors, whose 33,288,512 states TLC found in 2011.
@@ -175,5 +248,9 @@ model four {
     init = State::init;
     next = State::next;
     invariants = [State::mutual_exclusion];
-    fairness = [all p: Proc { weakly_fair(|s: State| s.process(p)) }];
+    fairness = [
+        all p: Proc {
+            weakly_fair(fn(s: State) { s.process(p) })
+        },
+    ];
 }

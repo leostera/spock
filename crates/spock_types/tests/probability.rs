@@ -1,29 +1,66 @@
 use spock_ir::{Domain, ProbabilityOp, Step, Temporal};
 
 const MODEL: &str = r#"
-    const SIDES: Set<Int> = {1, 2, 3};
-    struct State { value: Int }
-    impl State {
-        action init() -> State { State { value: 0 } }
-        action same(self) -> State { self }
-        action next(self) -> State {
-            any {
-                { require self.value < 2; let extra = self.value;
-                  random face in SIDES { State { value: face + extra } }
-                },
-                { require self.value == 2; Self { ..self, value: 3 } },
-            }
+const SIDES: Set<Int> = {1, 2, 3};
+
+struct State {
+    value: Int,
+}
+
+impl State {
+    action init() -> State {
+        State { value: 0 }
+    }
+
+    action same(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            {
+                require self.value < 2;
+                let extra = self.value;
+                random face in SIDES {
+                    State { value: face + extra }
+                }
+            },
+            {
+                require self.value == 2;
+                Self {
+                    ..self,
+                    value: 3,
+                }
+            },
         }
-        fn goal(self) -> Bool { self.value == 3 }
-        fn as_() -> Temporal { almost_surely(eventually(State::goal)) }
-        fn all_() -> Temporal { positively_all(eventually(|s: State| s.value >= 2)) }
-        fn exists_() -> Temporal { positively_exists(eventually(State::goal)) }
     }
-    model sample {
-        init = State::init;
-        next = State::next;
-        properties = [State::as_, State::all_, State::exists_];
+
+    fn goal(self) -> Bool {
+        self.value == 3
     }
+
+    fn as_() -> Temporal {
+        almost_surely(eventually(State::goal))
+    }
+
+    fn all_() -> Temporal {
+        positively_all(eventually(fn(s: State) { s.value >= 2 }))
+    }
+
+    fn exists_() -> Temporal {
+        positively_exists(eventually(State::goal))
+    }
+}
+
+model sample {
+    init = State::init;
+    next = State::next;
+    properties = [
+        State::as_,
+        State::all_,
+        State::exists_,
+    ];
+}
 "#;
 
 fn rejected(source: &str, reason: &str) {
@@ -82,8 +119,10 @@ fn selected_model_validates_the_grouped_next_fragment() {
     rejected(&MODEL.replace(draw, &format!("any {{ self, {draw} }}")), "one direct random draw");
     rejected(&MODEL.replace("Self { ..self, value: 3 }", "self.same()"), "one direct random draw");
     rejected(
-        &MODEL
-            .replace("properties =", "fairness = [weakly_fair(|s: State| s.next())]; properties ="),
+        &MODEL.replace(
+            "properties =",
+            "fairness = [weakly_fair(fn(s: State) { s.next() })]; properties =",
+        ),
         "do not support fairness",
     );
     rejected(
@@ -101,7 +140,7 @@ fn probability_requires_eventually_of_one_closed_state_predicate_at_the_root() {
         |replacement: &str| MODEL.replace("almost_surely(eventually(State::goal))", replacement);
     rejected(&adapt("almost_surely(State::goal)"), "eventually(P)");
     rejected(
-        &adapt("almost_surely(eventually(|s: State, t: State| s != t))"),
+        &adapt("almost_surely(eventually(fn(s: State, t: State) { s != t }))"),
         "predicate of one state",
     );
     rejected(&adapt("always(almost_surely(eventually(State::goal)))"), "whole property");
@@ -110,7 +149,7 @@ fn probability_requires_eventually_of_one_closed_state_predicate_at_the_root() {
         "whole property",
     );
     rejected(
-        &adapt("all x in SIDES { almost_surely(eventually(|s: State| s.value == x)) }"),
+        &adapt("all x in SIDES { almost_surely(eventually(fn(s: State) { s.value == x })) }"),
         "closed predicate",
     );
 }

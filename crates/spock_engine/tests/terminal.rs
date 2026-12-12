@@ -75,31 +75,49 @@ fn an_initial_terminal_state_does_not_deadlock() {
 #[test]
 fn a_terminal_state_stutters_under_liveness_without_a_done_action() {
     let source = r#"
-        const GOAL: Int;
-        struct State { x: Int }
-        impl State {
-            action init() -> State { State { x: 0 } }
-            action inc(self) -> State {
-                require self.x < 2;
-                State { x: self.x + 1 }
-            }
-            action next(self) -> State { self.inc() }
-            fn is_done(self) -> Bool { self.x == 2 }
-            fn reaches_goal() -> Temporal { eventually(|s: State| s.x == GOAL) }
-        }
-        model reaches_two {
-            const GOAL = 2;
-            init = State::init;
-            next = State::next;
-            terminal = State::is_done;
-            properties = [State::reaches_goal];
-            fairness = [weakly_fair(|s: State| s.inc())];
-        }
-        model never_three {
-            ..reaches_two;
-            const GOAL = 3;
-        }
-    "#;
+const GOAL: Int;
+
+struct State {
+    x: Int,
+}
+
+impl State {
+    action init() -> State {
+        State { x: 0 }
+    }
+
+    action inc(self) -> State {
+        require self.x < 2;
+        State { x: self.x + 1 }
+    }
+
+    action next(self) -> State {
+        self.inc()
+    }
+
+    fn is_done(self) -> Bool {
+        self.x == 2
+    }
+
+    fn reaches_goal() -> Temporal {
+        eventually(fn(s: State) { s.x == GOAL })
+    }
+}
+
+model reaches_two {
+    const GOAL = 2;
+    init = State::init;
+    next = State::next;
+    terminal = State::is_done;
+    properties = [State::reaches_goal];
+    fairness = [weakly_fair(fn(s: State) { s.inc() })];
+}
+
+model never_three {
+    ..reaches_two;
+    const GOAL = 3;
+}
+"#;
     // Without any manual `action done(self) -> State { require ...; self }`, the terminal
     // state x = 2 stutters forever and `eventually(x == 2)` holds under weak fairness.
     let ok = check_both(&load(source, "reaches_two"));

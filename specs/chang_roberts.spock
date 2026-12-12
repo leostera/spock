@@ -10,9 +10,14 @@ const N: Int;
 
 type Node = 1..=N;
 
-type Pc = | N0 | N1
+type Pc =
+    | N0
+    | N1
 
-type Status = | Cand | Lost | Won
+type Status =
+    | Cand
+    | Lost
+    | Won
 
 fn succ(n: Node) -> Node {
     if n == N { 1 } else { n + 1 }
@@ -39,10 +44,10 @@ impl State {
     action init() -> State {
         let initiator = one_of(maps(1..=N, {true, false}));
         State {
-            msgs: { n -> {} for n: Node },
-            pc: { n -> N0 for n: Node },
+            msgs: {n -> {} for n: Node},
+            pc: {n -> N0 for n: Node},
             initiator,
-            state: { n -> if initiator[n] { Cand } else { Lost } for n: Node },
+            state: {n -> if initiator[n] { Cand } else { Lost } for n: Node},
         }
     }
 
@@ -56,7 +61,10 @@ impl State {
                 pc: self.pc.update(n, N1),
             }
         } else {
-            Self { ..self, pc: self.pc.update(n, N1) }
+            Self {
+                ..self,
+                pc: self.pc.update(n, N1),
+            }
         }
     }
 
@@ -65,10 +73,16 @@ impl State {
     action n1(self, n: Node) -> State {
         require self.pc[n] == N1;
         any m in self.msgs[n] {
-            let rest = Self { ..self, msgs: self.msgs.update(n, self.msgs[n] - {m}) };
+            let rest = Self {
+                ..self,
+                msgs: self.msgs.update(n, self.msgs[n] - {m}),
+            };
             let next = succ(n);
             if self.state[n] == Lost {
-                Self { ..rest, msgs: rest.msgs.update(next, rest.msgs[next] | {m}) }
+                Self {
+                    ..rest,
+                    msgs: rest.msgs.update(next, rest.msgs[next] | {m}),
+                }
             } else if m < id(n) {
                 Self {
                     ..rest,
@@ -76,7 +90,10 @@ impl State {
                     msgs: rest.msgs.update(next, rest.msgs[next] | {m}),
                 }
             } else if m == id(n) {
-                Self { ..rest, state: rest.state.update(n, Won) }
+                Self {
+                    ..rest,
+                    state: rest.state.update(n, Won),
+                }
             } else {
                 rest
             }
@@ -88,23 +105,39 @@ impl State {
     }
 
     action next(self) -> State {
-        any n: Node { self.node(n) }
+        any n: Node {
+            self.node(n)
+        }
     }
 
     // A winner is the initiator with the smallest id, and every other node knows it lost.
     fn correctness(self) -> Bool {
         all n: Node {
             self.state[n] == Won
-                ==> (self.initiator[n]
-                    && all m: Node {
-                        m == n || (self.state[m] == Lost && (self.initiator[m] ==> id(m) > id(n)))
-                    })
+            ==> (
+                self.initiator[n]
+                && all m: Node {
+                    m == n || (self.state[m] == Lost && (self.initiator[m] ==> id(m) > id(n)))
+                }
+            )
         }
     }
 
     fn liveness() -> Temporal {
-        (|s: State| exists n: Node { s.state[n] == Cand })
-            ==> eventually(|s: State| exists n: Node { s.state[n] == Won })
+        (
+            fn(s: State) {
+                exists n: Node {
+                    s.state[n] == Cand
+                }
+            }
+        )
+        ==> eventually(
+            fn(s: State) {
+                exists n: Node {
+                    s.state[n] == Won
+                }
+            }
+        )
     }
 }
 
@@ -115,6 +148,10 @@ model three {
     assumptions = [n_is_natural];
     invariants = [State::correctness];
     properties = [State::liveness];
-    fairness = [all n: Node { weakly_fair(|s: State| s.node(n)) }];
+    fairness = [
+        all n: Node {
+            weakly_fair(fn(s: State) { s.node(n) })
+        },
+    ];
     deadlock = false;
 }

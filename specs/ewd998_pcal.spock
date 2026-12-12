@@ -11,11 +11,15 @@ type Node = 0..N;
 
 const INITIATOR: Int = 0;
 
-use ewd998 { const N = N; }
+use ewd998 {
+    const N = N;
+}
 
 type Color = ewd998::Color;
 
-type Msg = | Tok { q: Int, color: Color } | Pl
+type Msg =
+    | Tok { q: Int, color: Color }
+    | Pl
 
 // NAssumption: at least one node.
 fn n_assumption() -> Bool {
@@ -39,27 +43,23 @@ fn bag_remove(b: Map<Msg, Int>, m: Msg) -> Map<Msg, Int> {
 }
 
 // The node `from` takes msg out of its in-buffer and sends m to `to`, in one step.
-fn pass_msg(
-    net: Map<Node, Map<Msg, Int>>,
-    from: Node,
-    msg: Msg,
-    to: Node,
-    m: Msg,
-) -> Map<Node, Map<Msg, Int>> {
+fn pass_msg(net: Map<Node, Map<Msg, Int>>, from: Node, msg: Msg, to: Node, m: Msg,) -> Map<
+    Node,
+    Map<Msg, Int>> {
     let taken = net.update(from, bag_remove(net[from], msg));
     taken.update(to, bag_add(taken[to], m))
 }
 
 impl State {
     action init() -> State {
-        any active in maps({ n for n: Node }, {false, true}) {
+        any active in maps({n for n: Node}, {false, true}) {
             let token = Tok { q: 0, color: Black };
             let empty: Map<Msg, Int> = {};
             State {
-                network: { n -> if n == INITIATOR { {token -> 1} } else { empty } for n: Node },
+                network: {n -> if n == INITIATOR { {token -> 1} } else { empty } for n: Node},
                 active,
-                color: { n -> Black for n: Node },
-                counter: { n -> 0 for n: Node },
+                color: {n -> Black for n: Node},
+                counter: {n -> 0 for n: Node},
             }
         }
     }
@@ -90,7 +90,10 @@ impl State {
     }
 
     action terminate(self, p: Node) -> State {
-        Self { ..self, active: self.active.update(p, false) }
+        Self {
+            ..self,
+            active: self.active.update(p, false),
+        }
     }
 
     // An inactive node other than the initiator passes the token on, adding its counter.
@@ -134,17 +137,27 @@ impl State {
     }
 
     action next(self) -> State {
-        any p: Node { self.node(p) }
+        any p: Node {
+            self.node(p)
+        }
     }
 
     fn state_constraint(self) -> Bool {
-        all n: Node { self.counter[n] < 3 }
+        all n: Node {
+            self.counter[n] < 3
+        }
     }
 
     // EWD998PCal's token: the node whose messages have the token, and its sum and color.
     fn token(self) -> ewd998::Token {
-        let pos = choose n: Node { exists m in self.network[n].keys() { m != Pl } };
-        let tok = choose m in self.network[pos].keys() { m != Pl };
+        let pos = choose n: Node {
+            exists m in self.network[n].keys() {
+                m != Pl
+            }
+        };
+        let tok = choose m in self.network[pos].keys() {
+            m != Pl
+        };
         match tok {
             Tok { q, color } => ewd998::Token { pos, q, color },
             // The chosen message isn't Pl.
@@ -158,10 +171,14 @@ impl State {
             active: self.active,
             color: self.color,
             counter: self.counter,
-            pending: {
-                n -> if Pl in self.network[n].keys() { self.network[n][Pl] } else { 0 }
-                for n: Node
-            },
+            pending:
+                {
+                    n -> if Pl in self.network[n].keys() {
+                        self.network[n][Pl]
+                    } else {
+                        0
+                    } for n: Node
+                },
             token: self.token(),
         }
     }
@@ -173,6 +190,10 @@ model three {
     next = State::next;
     assumptions = [n_assumption];
     constraints = [State::state_constraint];
-    fairness = [all p: Node { weakly_fair(|s: State| s.node(p)) }];
+    fairness = [
+        all p: Node {
+            weakly_fair(fn(s: State) { s.node(p) })
+        },
+    ];
     refines = [ewd998::safety via State::as_ewd998];
 }

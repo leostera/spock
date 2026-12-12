@@ -77,8 +77,36 @@ fn shifts_generics_closures_and_fixed_width_negation_keep_their_meaning() {
     assert!(out.contains("- 1i8"), "{out}");
     assert!(out.contains("x << 2"), "{out}");
     assert!(out.contains("x >> 1"), "{out}");
-    assert!(out.contains("| | true"), "{out}");
+    assert!(out.contains("fn() { true }"), "{out}");
     assert!(out.contains("Set<Set<u8> > >"), "{out}");
+}
+
+#[test]
+fn pipe_closures_are_migrated_to_fn_syntax() {
+    let source = r#"
+fn f() -> Temporal {
+    // keep comment
+    always(|s: State| s.x == 0)
+        && eventually(|s: State, t: State| {
+            let d = t.x - s.x;
+            d > 0
+        })
+        && always(|| true)
+}
+
+fn nested() -> fn(Int) -> fn(Int) -> Int {
+    |x: Int| |y: Int| x + y
+}
+"#;
+    let out = stable(source);
+    assert!(out.contains("// keep comment"), "{out}");
+    assert!(out.contains("always(fn(s: State) { s.x == 0 })"), "{out}");
+    assert!(out.contains("fn(s: State, t: State) {"), "{out}");
+    assert!(out.contains("always(fn() { true })"), "{out}");
+    assert!(out.contains("fn(x: Int) { fn(y: Int) { x + y } }"), "{out}");
+    assert!(!out.contains("|s:"), "{out}");
+    assert!(!out.contains("|x:"), "{out}");
+    assert!(!out.contains("||"), "{out}");
 }
 
 #[test]

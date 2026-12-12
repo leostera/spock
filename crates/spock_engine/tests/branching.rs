@@ -6,80 +6,255 @@ use common::load;
 use spock_engine::{Backend, Ending, Options, Outcome, Report, Value, check_on};
 
 const SOURCE: &str = r#"
-    const INITIAL_TRAP: Bool;
-    const EMPTY_INIT: Bool;
-    type Token;
-    struct State { x: Int }
-    impl State {
-        action init() -> State {
-            require !EMPTY_INIT;
-            any {
-                State { x: 0 },
-                if INITIAL_TRAP { State { x: 4 } } else { State { x: 0 } }
-            }
+const INITIAL_TRAP: Bool;
+const EMPTY_INIT: Bool;
+
+type Token;
+
+struct State {
+    x: Int,
+}
+
+impl State {
+    action init() -> State {
+        require !EMPTY_INIT;
+        any { State { x: 0 }, if INITIAL_TRAP { State { x: 4 } } else { State { x: 0 } } }
+    }
+
+    action next(self) -> State {
+        any { self, if self.x < 2 { State { x: self.x + 1 } } else { self } }
+    }
+
+    fn goal(self) -> Bool {
+        self.x == 2
+    }
+
+    fn safe(self) -> Bool {
+        self.x >= 0 || 1 / self.x == 10
+    }
+
+    fn broken(self) -> Bool {
+        1 / self.x == 10
+    }
+
+    fn recovery() -> Temporal {
+        always(possibly(State::goal))
+    }
+
+    fn two() -> Temporal {
+        within(2) {
+            inevitably(State::goal)
         }
-        action next(self) -> State {
-            any {
-                self,
-                if self.x < 2 { State { x: self.x + 1 } } else { self }
-            }
+    }
+
+    fn one() -> Temporal {
+        within(1) {
+            inevitably(State::goal)
         }
-        fn goal(self) -> Bool { self.x == 2 }
-        fn safe(self) -> Bool { self.x >= 0 || 1 / self.x == 10 }
-        fn broken(self) -> Bool { 1 / self.x == 10 }
-        fn recovery() -> Temporal { always(possibly(State::goal)) }
-        fn two() -> Temporal { within(2) { inevitably(State::goal) } }
-        fn one() -> Temporal { within(1) { inevitably(State::goal) } }
-        fn reach_two() -> Temporal { within(2) { possibly(State::goal) } }
-        fn safe_at_zero() -> Temporal { within(0) { always(|s: State| s.x == 0) } }
-        fn lead() -> Temporal { within(2) { leads_to(State::safe, State::goal) } }
-        fn zero() -> Temporal { within(0) { possibly(State::goal) } }
-        fn ex() -> Temporal { always_branch(possibly_next(State::safe)) }
-        fn eg() -> Temporal { potentially_always(|s: State| s.x != 2) }
-        fn af() -> Temporal { inevitably(State::goal) }
-        fn fair_goal() -> Temporal { possibly_fair(State::goal) }
-        action bad_action(self) -> State { Self { x: 1 / self.x } }
-        fn evaluation_error() -> Temporal { possibly(State::broken) }
-        fn linear() -> Temporal { eventually(State::safe) }
-        fn linear_false() -> Temporal { eventually(State::goal) }
-        fn admitted(self) -> Bool { self.x != 2 }
-        fn admitted_step(self, next: State) -> Bool { self.x != 1 || next.x != 2 }
     }
-    model base {
-        type Token = {t1, t2};
-        const INITIAL_TRAP = false;
-        const EMPTY_INIT = false;
-        init = State::init;
-        next = State::next;
-        deadlock = false;
-        properties = [State::recovery, State::two, State::linear];
+
+    fn reach_two() -> Temporal {
+        within(2) {
+            possibly(State::goal)
+        }
     }
-    model more_bounds { ..base; properties = [State::reach_two, State::safe_at_zero, State::lead]; }
-    model empty { ..base; const EMPTY_INIT = true; properties = [State::evaluation_error]; }
-    model stuck { ..base; const INITIAL_TRAP = true; properties = [State::recovery]; }
-    model one { ..base; properties = [State::one]; }
-    model zero { ..base; properties = [State::zero]; }
-    model ex { ..base; properties = [State::ex]; }
-    model eg { ..base; properties = [State::eg]; }
-    model err { ..base; properties = [State::evaluation_error]; }
-    model constrained { ..base; constraints = [State::admitted]; properties = [State::af]; }
-    model step_constrained { ..base; step_constraints = [State::admitted_step]; properties = [State::af]; }
-    model fair { ..base; fairness = [weakly_fair(|s: State| s.next())]; properties = [State::af]; }
-    model projected { ..base; view = State::goal; properties = [State::af]; }
-    model quotient { ..base; symmetry = [Token]; properties = [State::af]; }
-    model mixed_false { ..base; properties = [State::recovery, State::linear_false]; }
-    model witnesses_then_failure { ..base; properties = [State::reach_two, State::zero, State::af]; }
-    model bad_fairness {
-        ..base; fairness = [weakly_fair(State::bad_action)]; properties = [State::fair_goal];
+
+    fn safe_at_zero() -> Temporal {
+        within(0) {
+            always(fn(s: State) { s.x == 0 })
+        }
     }
-    model mixed_paths {
-        ..base; fairness = [weakly_fair(State::next)]; properties = [State::fair_goal, State::af];
+
+    fn lead() -> Temporal {
+        within(2) {
+            leads_to(State::safe, State::goal)
+        }
     }
-    model fair_quantified {
-        ..base; fairness = [all i in 0..=1 { weakly_fair(|s: State| s.next()) }];
-        properties = [State::fair_goal];
+
+    fn zero() -> Temporal {
+        within(0) {
+            possibly(State::goal)
+        }
     }
-    model dead { ..base; const INITIAL_TRAP = true; properties = [State::af]; }
+
+    fn ex() -> Temporal {
+        always_branch(possibly_next(State::safe))
+    }
+
+    fn eg() -> Temporal {
+        potentially_always(fn(s: State) { s.x != 2 })
+    }
+
+    fn af() -> Temporal {
+        inevitably(State::goal)
+    }
+
+    fn fair_goal() -> Temporal {
+        possibly_fair(State::goal)
+    }
+
+    action bad_action(self) -> State {
+        Self { x: 1 / self.x }
+    }
+
+    fn evaluation_error() -> Temporal {
+        possibly(State::broken)
+    }
+
+    fn linear() -> Temporal {
+        eventually(State::safe)
+    }
+
+    fn linear_false() -> Temporal {
+        eventually(State::goal)
+    }
+
+    fn admitted(self) -> Bool {
+        self.x != 2
+    }
+
+    fn admitted_step(self, next: State) -> Bool {
+        self.x != 1 || next.x != 2
+    }
+}
+
+model base {
+    type Token = {t1, t2};
+    const INITIAL_TRAP = false;
+    const EMPTY_INIT = false;
+    init = State::init;
+    next = State::next;
+    deadlock = false;
+    properties = [
+        State::recovery,
+        State::two,
+        State::linear,
+    ];
+}
+
+model more_bounds {
+    ..base;
+    properties = [
+        State::reach_two,
+        State::safe_at_zero,
+        State::lead,
+    ];
+}
+
+model empty {
+    ..base;
+    const EMPTY_INIT = true;
+    properties = [State::evaluation_error];
+}
+
+model stuck {
+    ..base;
+    const INITIAL_TRAP = true;
+    properties = [State::recovery];
+}
+
+model one {
+    ..base;
+    properties = [State::one];
+}
+
+model zero {
+    ..base;
+    properties = [State::zero];
+}
+
+model ex {
+    ..base;
+    properties = [State::ex];
+}
+
+model eg {
+    ..base;
+    properties = [State::eg];
+}
+
+model err {
+    ..base;
+    properties = [State::evaluation_error];
+}
+
+model constrained {
+    ..base;
+    constraints = [State::admitted];
+    properties = [State::af];
+}
+
+model step_constrained {
+    ..base;
+    step_constraints = [State::admitted_step];
+    properties = [State::af];
+}
+
+model fair {
+    ..base;
+    fairness = [weakly_fair(fn(s: State) { s.next() })];
+    properties = [State::af];
+}
+
+model projected {
+    ..base;
+    view = State::goal;
+    properties = [State::af];
+}
+
+model quotient {
+    ..base;
+    symmetry = [Token];
+    properties = [State::af];
+}
+
+model mixed_false {
+    ..base;
+    properties = [
+        State::recovery,
+        State::linear_false,
+    ];
+}
+
+model witnesses_then_failure {
+    ..base;
+    properties = [
+        State::reach_two,
+        State::zero,
+        State::af,
+    ];
+}
+
+model bad_fairness {
+    ..base;
+    fairness = [weakly_fair(State::bad_action)];
+    properties = [State::fair_goal];
+}
+
+model mixed_paths {
+    ..base;
+    fairness = [weakly_fair(State::next)];
+    properties = [
+        State::fair_goal,
+        State::af,
+    ];
+}
+
+model fair_quantified {
+    ..base;
+    fairness = [
+        all i in 0..=1 {
+            weakly_fair(fn(s: State) { s.next() })
+        },
+    ];
+    properties = [State::fair_goal];
+}
+
+model dead {
+    ..base;
+    const INITIAL_TRAP = true;
+    properties = [State::af];
+}
 "#;
 
 fn compare(source: &str, model: &str, max_distinct: Option<u64>) -> Report {
@@ -231,16 +406,30 @@ fn malformed_branch_ir_fails_before_graph_search() {
 #[test]
 fn unbounded_af_counterexample_has_a_real_closing_step() {
     let source = r#"
-        struct State { x: Int }
-        impl State {
-            action init() -> State { State { x: 0 } }
-            action next(self) -> State {
-                any { self, if self.x == 1 { State { x: 0 } } else { State { x: 1 } } }
-            }
-            fn af() -> Temporal { inevitably(|s: State| s.x == 2) }
-        }
-        model m { init = State::init; next = State::next; properties = [State::af]; }
-    "#;
+struct State {
+    x: Int,
+}
+
+impl State {
+    action init() -> State {
+        State { x: 0 }
+    }
+
+    action next(self) -> State {
+        any { self, if self.x == 1 { State { x: 0 } } else { State { x: 1 } } }
+    }
+
+    fn af() -> Temporal {
+        inevitably(fn(s: State) { s.x == 2 })
+    }
+}
+
+model m {
+    init = State::init;
+    next = State::next;
+    properties = [State::af];
+}
+"#;
     let (trace, ending) = violated(compare(source, "m", None), "af");
     assert_eq!(trace, vec![0, 1]);
     assert!(

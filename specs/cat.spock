@@ -9,7 +9,9 @@ type Box = 1..=BOXES;
 
 type ObservedBox = 2..BOXES;
 
-type Direction = | Left | Right
+type Direction =
+    | Left
+    | Right
 
 // Cat's ASSUME: two boxes at least.
 fn two_boxes() -> Bool {
@@ -24,7 +26,9 @@ struct State {
 
 impl State {
     action init() -> State {
-        any cat_box: Box, observed_box: ObservedBox, direction: Direction {
+        any cat_box: Box,
+        observed_box: ObservedBox,
+        direction: Direction {
             State { cat_box, observed_box, direction }
         }
     }
@@ -36,15 +40,23 @@ impl State {
         let step = if self.direction == Right { 1 } else { -1 };
         let next_box = self.observed_box + step;
         if 2 <= next_box && next_box < BOXES {
-            Self { ..self, cat_box, observed_box: next_box }
+            Self {
+                ..self,
+                cat_box,
+                observed_box: next_box,
+            }
         } else {
             let direction = if self.direction == Right { Left } else { Right };
-            Self { ..self, cat_box, direction }
+            Self {
+                ..self,
+                cat_box,
+                direction,
+            }
         }
     }
 
     fn victory() -> Temporal {
-        eventually(|s: State| s.observed_box == s.cat_box)
+        eventually(fn(s: State) { s.observed_box == s.cat_box })
     }
 }
 

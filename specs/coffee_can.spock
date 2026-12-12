@@ -18,7 +18,8 @@ struct State {
 impl State {
     // Every can with at least one bean and at most MAX_BEAN_COUNT.
     action init() -> State {
-        any black in 0..=MAX_BEAN_COUNT, white in 0..=MAX_BEAN_COUNT {
+        any black in 0..=MAX_BEAN_COUNT,
+        white in 0..=MAX_BEAN_COUNT {
             require 1 <= black + white && black + white <= MAX_BEAN_COUNT;
             State { black, white }
         }
@@ -30,17 +31,27 @@ impl State {
 
     action pick_same_color_black(self) -> State {
         require self.bean_count() > 1 && self.black >= 2;
-        Self { ..self, black: self.black - 1 }
+        Self {
+            ..self,
+            black: self.black - 1,
+        }
     }
 
     action pick_same_color_white(self) -> State {
         require self.bean_count() > 1 && self.white >= 2;
-        Self { ..self, black: self.black + 1, white: self.white - 2 }
+        Self {
+            ..self,
+            black: self.black + 1,
+            white: self.white - 2,
+        }
     }
 
     action pick_different_color(self) -> State {
         require self.bean_count() > 1 && self.black >= 1 && self.white >= 1;
-        Self { ..self, black: self.black - 1 }
+        Self {
+            ..self,
+            black: self.black - 1,
+        }
     }
 
     action termination(self) -> State {
@@ -72,13 +83,13 @@ impl State {
     }
 
     fn eventually_terminates() -> Temporal {
-        eventually(|s: State| enabled(s.termination()))
+        eventually(fn(s: State) { enabled(s.termination()) })
     }
 
     // The last bean is white when the number of white beans starts odd, and black otherwise.
     fn termination_hypothesis() -> Temporal {
-        (State::even_white ==> eventually(|s: State| s.black == 1 && s.white == 0))
-            && (!State::even_white ==> eventually(|s: State| s.black == 0 && s.white == 1))
+        (State::even_white ==> eventually(fn(s: State) { s.black == 1 && s.white == 0 }))
+        && (!State::even_white ==> eventually(fn(s: State) { s.black == 0 && s.white == 1 }))
     }
 }
 
@@ -87,9 +98,15 @@ model hundred_beans {
     init = State::init;
     next = State::next;
     assumptions = [max_bean_fact];
-    step_properties = [State::monotonic_decrease, State::loop_invariant];
+    step_properties = [
+        State::monotonic_decrease,
+        State::loop_invariant,
+    ];
     fairness = [weakly_fair(State::next)];
-    properties = [State::eventually_terminates, State::termination_hypothesis];
+    properties = [
+        State::eventually_terminates,
+        State::termination_hypothesis,
+    ];
 }
 
 model thousand_beans {
@@ -97,9 +114,15 @@ model thousand_beans {
     init = State::init;
     next = State::next;
     assumptions = [max_bean_fact];
-    step_properties = [State::monotonic_decrease, State::loop_invariant];
+    step_properties = [
+        State::monotonic_decrease,
+        State::loop_invariant,
+    ];
     fairness = [weakly_fair(State::next)];
-    properties = [State::eventually_terminates, State::termination_hypothesis];
+    properties = [
+        State::eventually_terminates,
+        State::termination_hypothesis,
+    ];
 }
 
 model three_thousand_beans {
@@ -107,7 +130,13 @@ model three_thousand_beans {
     init = State::init;
     next = State::next;
     assumptions = [max_bean_fact];
-    step_properties = [State::monotonic_decrease, State::loop_invariant];
+    step_properties = [
+        State::monotonic_decrease,
+        State::loop_invariant,
+    ];
     fairness = [weakly_fair(State::next)];
-    properties = [State::eventually_terminates, State::termination_hypothesis];
+    properties = [
+        State::eventually_terminates,
+        State::termination_hypothesis,
+    ];
 }

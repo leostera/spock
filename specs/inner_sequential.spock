@@ -15,7 +15,10 @@ type Val;
 
 const MAX_Q_LEN: Int;
 
-type Op = | Rd | Wr | Free
+type Op =
+    | Rd
+    | Wr
+    | Free
 
 // A register's value: a request, or a free register's last value.
 struct RegValue {
@@ -37,19 +40,20 @@ struct State {
 }
 
 fn adrs() -> Set<Adr> {
-    { a for a: Adr }
+    {a for a: Adr}
 }
 
 fn vals() -> Set<Val> {
-    { v for v: Val }
+    {v for v: Val}
 }
 
 impl State {
     action init() -> State {
-        let free = { RegValue { adr: a, val: v, op: Free } for a: Adr, v: Val };
-        let files = maps({ p for p: Proc }, maps({ r for r: Reg }, free));
-        any reg_file in files, mem in maps(adrs(), vals()) {
-            State { reg_file, op_q: { p -> [] for p: Proc }, mem }
+        let free = {RegValue { adr: a, val: v, op: Free } for a: Adr, v: Val};
+        let files = maps({p for p: Proc}, maps({r for r: Reg}, free));
+        any reg_file in files,
+        mem in maps(adrs(), vals()) {
+            State { reg_file, op_q: {p -> [] for p: Proc}, mem }
         }
     }
 
@@ -64,7 +68,9 @@ impl State {
 
     // The place of register r's operation in p's queue.
     fn index_of(self, p: Proc, r: Reg) -> Int {
-        choose i in 0..self.op_q[p].len() { self.op_q[p][i].reg == Some(r) }
+        choose i in 0..self.op_q[p].len() {
+            self.op_q[p][i].reg == Some(r)
+        }
     }
 
     action respond_to_rd(self, p: Proc, r: Reg) -> State {
@@ -73,16 +79,34 @@ impl State {
         any val: Val {
             Self {
                 ..self,
-                reg_file: self.reg_file.update(p, self.reg_file[p].update(r, RegValue {
-                    ..self.reg_file[p][r],
-                    val,
-                    op: Free,
-                })),
-                op_q: self.op_q.update(p, self.op_q[p].update(idx, Entry {
-                    ..self.op_q[p][idx],
-                    req: RegValue { ..self.op_q[p][idx].req, val },
-                    reg: None,
-                })),
+                reg_file:
+                    self.reg_file.update(
+                        p,
+                        self.reg_file[p].update(
+                            r,
+                            RegValue {
+                                ..self.reg_file[p][r],
+                                val,
+                                op: Free,
+                            }
+                        )
+                    ),
+                op_q:
+                    self.op_q.update(
+                        p,
+                        self.op_q[p].update(
+                            idx,
+                            Entry {
+                                ..self.op_q[p][idx],
+                                req:
+                                    RegValue {
+                                        ..self.op_q[p][idx].req,
+                                        val,
+                                    },
+                                reg: None,
+                            }
+                        )
+                    ),
             }
         }
     }
@@ -92,14 +116,28 @@ impl State {
         let idx = self.index_of(p, r);
         Self {
             ..self,
-            reg_file: self.reg_file.update(p, self.reg_file[p].update(r, RegValue {
-                ..self.reg_file[p][r],
-                op: Free,
-            })),
-            op_q: self.op_q.update(p, self.op_q[p].update(idx, Entry {
-                ..self.op_q[p][idx],
-                reg: None,
-            })),
+            reg_file:
+                self.reg_file.update(
+                    p,
+                    self.reg_file[p].update(
+                        r,
+                        RegValue {
+                            ..self.reg_file[p][r],
+                            op: Free,
+                        }
+                    )
+                ),
+            op_q:
+                self.op_q.update(
+                    p,
+                    self.op_q[p].update(
+                        idx,
+                        Entry {
+                            ..self.op_q[p][idx],
+                            reg: None,
+                        }
+                    )
+                ),
         }
     }
 
@@ -116,7 +154,11 @@ impl State {
         } else {
             self.mem.update(head.req.adr, head.req.val)
         };
-        Self { ..self, mem, op_q: self.op_q.update(p, self.op_q[p].tail()) }
+        Self {
+            ..self,
+            mem,
+            op_q: self.op_q.update(p, self.op_q[p].tail()),
+        }
     }
 
     // Removing an answered read: only once the memory holds the value it returned.
@@ -128,38 +170,44 @@ impl State {
     }
 
     action next(self) -> State {
-        let requests = { RegValue { adr: a, val: v, op: o } for a: Adr, v: Val, o in {Rd, Wr} };
+        let requests = {RegValue { adr: a, val: v, op: o } for a: Adr, v: Val, o in {Rd, Wr}};
         any p: Proc {
-            any {
-                any r: Reg {
-                    any {
-                        any req in requests { self.issue_request(p, req, r) },
-                        self.respond_to_rd(p, r),
-                        self.respond_to_wr(p, r),
-                    }
+            any r: Reg {
+                any req in requests {
+                    self.issue_request(p, req, r)
                 },
-                self.internal(p),
-            }
+                self.respond_to_rd(p, r),
+                self.respond_to_wr(p, r),
+            },
+            self.internal(p),
         }
     }
 
     fn data_invariant(self) -> Bool {
-        all p: Proc, r: Reg {
+        all p: Proc,
+        r: Reg {
             let q = self.op_q[p];
-            let count = { i for i in 0..q.len() if q[i].reg == Some(r) }.len();
+            let count = {i for i in 0..q.len() if q[i].reg == Some(r)}.len();
             count == if self.reg_file[p][r].op == Free { 0 } else { 1 }
         }
     }
 
     fn constraint(self) -> Bool {
-        all p: Proc { self.op_q[p].len() <= MAX_Q_LEN }
+        all p: Proc {
+            self.op_q[p].len() <= MAX_Q_LEN
+        }
     }
 
     fn always_responds() -> Temporal {
-        all p: Proc, r: Reg {
+        all p: Proc,
+        r: Reg {
             leads_to(
-                |s: State| s.reg_file[p][r].op != Free,
-                |s: State| s.reg_file[p][r].op == Free,
+                fn(s: State) {
+                    s.reg_file[p][r].op != Free
+                },
+                fn(s: State) {
+                    s.reg_file[p][r].op == Free
+                },
             )
         }
     }
@@ -177,7 +225,12 @@ model mc {
     constraints = [State::constraint];
     properties = [State::always_responds];
     fairness = [
-        all p: Proc, r: Reg { weakly_fair(|s: State| s.respond(p, r)) },
-        all p: Proc { weakly_fair(|s: State| s.remove_op(p)) },
+        all p: Proc,
+        r: Reg {
+            weakly_fair(fn(s: State) { s.respond(p, r) })
+        },
+        all p: Proc {
+            weakly_fair(fn(s: State) { s.remove_op(p) })
+        },
     ];
 }

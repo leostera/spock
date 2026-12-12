@@ -131,12 +131,14 @@ fn well_typed_constructs_lower() {
                 any p: Proc { any { self.start(p), { require self.n > 5; self } } }
             }
             fn progress() -> Temporal {
-                all p: Proc { leads_to(|s: State| s.pc[p] != Idle, |s: State| s.pc[p] == Idle) }
+                all p: Proc {
+                    leads_to(fn(s: State) { s.pc[p] != Idle }, fn(s: State) { s.pc[p] == Idle })
+                }
             }
         }",
         "invariants = [State::bounded];
          properties = [State::progress];
-         fairness = [all p: Proc { weakly_fair(|s: State| s.start(p)) }, strongly_fair(State::step)];
+         fairness = [all p: Proc { weakly_fair(fn(s: State) { s.start(p) }) }, strongly_fair(State::step)];
          symmetry = [Proc];",
     );
     ok(
@@ -198,7 +200,7 @@ fn well_typed_constructs_lower() {
     ok(
         "impl State {
             fn somebody_busy() -> Temporal {
-                always(eventually(|s: State| exists p: Proc { s.pc[p] != Idle }))
+                always(eventually(fn(s: State) { exists p: Proc { s.pc[p] != Idle } }))
             }
         }",
         "properties = [State::somebody_busy];",
@@ -341,7 +343,7 @@ fn errors_say_what_is_wrong() {
     );
     assert_eq!(
         error(
-            "impl State { fn f() -> Temporal { all (p, q) in {(1, 2)} { always(|s: State| s.n < p + q) } } }",
+            "impl State { fn f() -> Temporal { all (p, q) in {(1, 2)} { always(fn(s: State) { s.n < p + q }) } } }",
             "properties = [State::f];"
         ),
         "a formula's binder is a name"
@@ -457,10 +459,17 @@ fn errors_say_what_is_wrong() {
     );
     assert_eq!(
         error(
-            "impl State { fn f() -> Temporal { eventually(|s: State| { s.n > 0 }) } }",
+            "impl State { fn f() -> Temporal { eventually(fn(s: State) { { s.n > 0 } }) } }",
             "properties = [State::f];"
         ),
         "expected `Bool`, found `Set<Bool>`: braces around one value make a set; group with parentheses"
+    );
+    assert_eq!(
+        error(
+            "impl State { fn f() -> Temporal { eventually(|s: State| s.n > 0) } }",
+            "properties = [State::f];"
+        ),
+        "`|...|` closure syntax was replaced by `fn(...) { ... }`; run `spock fmt` to migrate automatically"
     );
     assert_eq!(
         error("", "colour = 3;"),
@@ -564,7 +573,7 @@ fn a_step_predicate_needs_always_or_eventually_around_it() {
         "State::moves",
         "!State::moves",
         "State::moves ==> always(State::small)",
-        "all p: Proc { |s: State, t: State| s.pc[p] != t.pc[p] }",
+        "all p: Proc { fn(s: State, t: State) { s.pc[p] != t.pc[p] } }",
         "State::moving() && eventually(State::small)",
     ] {
         assert_eq!(error(&source(formula), "properties = [State::f];"), message, "{formula}");
@@ -576,7 +585,7 @@ fn a_step_predicate_needs_always_or_eventually_around_it() {
         "always(State::moves ==> eventually(State::small))",
         "leads_to(State::moves, State::small)",
         "always(eventually(State::moving()))",
-        "all p: Proc { always(eventually(|s: State, t: State| s.pc[p] != t.pc[p])) }",
+        "all p: Proc { always(eventually(fn(s: State, t: State) { s.pc[p] != t.pc[p] })) }",
     ] {
         ok(&source(formula), "properties = [State::f];");
     }
@@ -901,7 +910,7 @@ impl State {
     action next(self) -> State { Self { ..self, x: self.x + 1 } }
     fn small(self) -> Bool { self.x < 3 }
     fn grows(self, next: State) -> Bool { next.x >= self.x }
-    fn done() -> Temporal { eventually(|s: State| s.x == 5) }
+    fn done() -> Temporal { eventually(fn(s: State) { s.x == 5 }) }
 }
 model m {
     const OK = true;

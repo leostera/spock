@@ -1168,9 +1168,12 @@ impl<'a> Lowerer<'a> {
                 }
                 // Try resolving the parameter's expected type (or fn-parameter hints) from `inferred`.
                 let expr_ir = if let TypeExprKind::Fn { params: fp, ret: fr } = &param.ty.kind
-                    && let ast::ExprKind::Closure { params: cp, ret: cr, body: cb } =
+                    && let ast::ExprKind::Closure { style, params: cp, ret: cr, body: cb } =
                         &arg.value.kind
                 {
+                    if *style == ast::ClosureStyle::Pipe {
+                        return err(arg.value.span, super::PIPE_CLOSURE_ERR);
+                    }
                     let param_hints: Option<Vec<Ty>> = self
                         .in_unit(unit, |this| {
                             this.with_subst(inferred.clone(), |this| {

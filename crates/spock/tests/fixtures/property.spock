@@ -7,7 +7,7 @@ impl State {
         State { x }
     }
     action next(self) -> State { self }
-    fn starts_at_zero() -> Temporal { |s: State| s.x == 0 }
+    fn starts_at_zero() -> Temporal { fn(s: State) { s.x == 0 } }
 }
 
 model m {

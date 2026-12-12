@@ -8,8 +8,7 @@
 type Proc;
 
 const LEADER: Proc;
-
-const OTHERS: Set<Proc> = { p for p: Proc } - {LEADER};
+const OTHERS: Set<Proc> = {p for p: Proc} - {LEADER};
 
 // A fraction num / den, reduced, whose den is a power of two.
 struct Rational {
@@ -18,7 +17,6 @@ struct Rational {
 }
 
 const ZERO: Rational = Rational { num: 0, den: 1 };
-
 const ONE: Rational = Rational { num: 1, den: 1 };
 
 struct State {
@@ -52,7 +50,9 @@ fn half(p: Rational) -> Rational {
 }
 
 fn is_dyadic_rational(r: Rational) -> Bool {
-    exists i in 0..=r.den { pow2(i) == r.den }
+    exists i in 0..=r.den {
+        pow2(i) == r.den
+    }
 }
 
 fn pow2(i: Int) -> Int {
@@ -72,9 +72,9 @@ fn remove_at(s: Seq<Rational>, i: Int) -> Seq<Rational> {
 impl State {
     action init() -> State {
         State {
-            active: { p -> p == LEADER for p: Proc },
-            weight: { p -> if p == LEADER { ONE } else { ZERO } for p: Proc },
-            msgs: { p -> [] for p: Proc },
+            active: {p -> p == LEADER for p: Proc},
+            weight: {p -> if p == LEADER { ONE } else { ZERO } for p: Proc},
+            msgs: {p -> [] for p: Proc},
         }
     }
 
@@ -115,7 +115,10 @@ impl State {
 
     action idle_ldr(self) -> State {
         require self.active[LEADER];
-        Self { ..self, active: self.active.update(LEADER, false) }
+        Self {
+            ..self,
+            active: self.active.update(LEADER, false),
+        }
     }
 
     action rcv_ldr(self) -> State {
@@ -130,10 +133,10 @@ impl State {
 
     action next(self) -> State {
         any {
-            any p: Proc { self.send_msg(p) },
-            any p in OTHERS {
-                any { self.rcv_msg(p), self.idle(p) }
+            any p: Proc {
+                self.send_msg(p)
             },
+            any p in OTHERS { self.rcv_msg(p), self.idle(p) },
             self.rcv_ldr(),
             self.idle_ldr(),
         }
@@ -144,7 +147,9 @@ impl State {
         if procs.is_empty() {
             ZERO
         } else {
-            let p = choose p in procs { true };
+            let p = choose p in procs {
+                true
+            };
             add(add(self.weight[p], sum_seq(self.msgs[p], 0)), self.total(procs - {p}))
         }
     }
@@ -153,12 +158,17 @@ impl State {
     fn type_ok(self) -> Bool {
         all p: Proc {
             is_dyadic_rational(self.weight[p])
-                && all m in self.msgs[p].elements() { is_dyadic_rational(m) }
-        } && self.total({ p for p: Proc }) == ONE
+            && all m in self.msgs[p].elements() {
+                is_dyadic_rational(m)
+            }
+        }
+        && self.total({p for p: Proc}) == ONE
     }
 
     fn state_constraint(self) -> Bool {
-        all p: Proc { self.weight[p].den <= 8 }
+        all p: Proc {
+            self.weight[p].den <= 8
+        }
     }
 
     fn termination_detected(self) -> Bool {
@@ -166,7 +176,9 @@ impl State {
     }
 
     fn terminated(self) -> Bool {
-        all p: Proc { !self.active[p] && self.msgs[p].is_empty() }
+        all p: Proc {
+            !self.active[p] && self.msgs[p].is_empty()
+        }
     }
 
     fn safe() -> Temporal {
@@ -185,12 +197,19 @@ model five {
     next = State::next;
     invariants = [State::type_ok];
     constraints = [State::state_constraint];
-    properties = [State::safe, State::live];
+    properties = [
+        State::safe,
+        State::live,
+    ];
     fairness = [
         weakly_fair(State::rcv_ldr),
         weakly_fair(State::idle_ldr),
-        all p in OTHERS { weakly_fair(|s: State| s.rcv_msg(p)) },
-        all p in OTHERS { weakly_fair(|s: State| s.idle(p)) },
+        all p in OTHERS {
+            weakly_fair(fn(s: State) { s.rcv_msg(p) })
+        },
+        all p in OTHERS {
+            weakly_fair(fn(s: State) { s.idle(p) })
+        },
     ];
     deadlock = false;
 }

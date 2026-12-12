@@ -706,7 +706,7 @@ fn consider_expr(expr: &Expr, offset: u32, found: &mut Option<Hit>) {
             consider_expr(set, offset, found);
             consider_block(outcome, offset, found);
         }
-        ast::ExprKind::Closure { params, ret, body } => {
+        ast::ExprKind::Closure { params, ret, body, .. } => {
             for param in params {
                 if let Some(ty) = &param.ty {
                     consider_type(ty, offset, found);

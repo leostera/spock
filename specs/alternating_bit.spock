@@ -6,11 +6,12 @@
 
 type Data;
 
-use ab_correctness { type Data = Data; }
+use ab_correctness {
+    type Data = Data;
+}
 
 // The longest queues the search explores.
 const MSG_Q_LEN: Int;
-
 const ACK_Q_LEN: Int;
 
 type Bit = 0..=1;
@@ -30,7 +31,9 @@ struct State {
 
 impl State {
     action init() -> State {
-        any s_bit in 0..=1, sent: Data, rcvd: Data {
+        any s_bit in 0..=1,
+        sent: Data,
+        rcvd: Data {
             State { msg_q: [], ack_q: [], s_bit, s_ack: s_bit, r_bit: s_bit, sent, rcvd }
         }
     }
@@ -38,46 +41,74 @@ impl State {
     action snd_new_value(self, d: Data) -> State {
         require self.s_ack == self.s_bit;
         let s_bit = 1 - self.s_bit;
-        Self { ..self, sent: d, s_bit, msg_q: self.msg_q.push((s_bit, d)) }
+        Self {
+            ..self,
+            sent: d,
+            s_bit,
+            msg_q: self.msg_q.push((s_bit, d)),
+        }
     }
 
     action re_snd_msg(self) -> State {
         require self.s_ack != self.s_bit;
-        Self { ..self, msg_q: self.msg_q.push((self.s_bit, self.sent)) }
+        Self {
+            ..self,
+            msg_q: self.msg_q.push((self.s_bit, self.sent)),
+        }
     }
 
     action rcv_msg(self) -> State {
         require !self.msg_q.is_empty();
         let (bit, d) = self.msg_q.head();
-        Self { ..self, msg_q: self.msg_q.tail(), r_bit: bit, rcvd: d }
+        Self {
+            ..self,
+            msg_q: self.msg_q.tail(),
+            r_bit: bit,
+            rcvd: d,
+        }
     }
 
     action snd_ack(self) -> State {
-        Self { ..self, ack_q: self.ack_q.push(self.r_bit) }
+        Self {
+            ..self,
+            ack_q: self.ack_q.push(self.r_bit),
+        }
     }
 
     action rcv_ack(self) -> State {
         require !self.ack_q.is_empty();
-        Self { ..self, ack_q: self.ack_q.tail(), s_ack: self.ack_q.head() }
+        Self {
+            ..self,
+            ack_q: self.ack_q.tail(),
+            s_ack: self.ack_q.head(),
+        }
     }
 
     action lose_msg(self) -> State {
         any i in 0..self.msg_q.len() {
             let q = self.msg_q;
-            Self { ..self, msg_q: q.slice(0, i) ++ q.slice(i + 1, q.len()) }
+            Self {
+                ..self,
+                msg_q: q.slice(0, i) ++ q.slice(i + 1, q.len()),
+            }
         }
     }
 
     action lose_ack(self) -> State {
         any i in 0..self.ack_q.len() {
             let q = self.ack_q;
-            Self { ..self, ack_q: q.slice(0, i) ++ q.slice(i + 1, q.len()) }
+            Self {
+                ..self,
+                ack_q: q.slice(0, i) ++ q.slice(i + 1, q.len()),
+            }
         }
     }
 
     action next(self) -> State {
         any {
-            any d: Data { self.snd_new_value(d) },
+            any d: Data {
+                self.snd_new_value(d)
+            },
             self.re_snd_msg(),
             self.rcv_msg(),
             self.snd_ack(),
@@ -94,7 +125,14 @@ impl State {
     // A value sent while unacknowledged is eventually received.
     fn sent_leads_to_rcvd() -> Temporal {
         all d: Data {
-            leads_to(|s: State| s.sent == d && s.s_bit != s.s_ack, |s: State| s.rcvd == d)
+            leads_to(
+                fn(s: State) {
+                    s.sent == d && s.s_bit != s.s_ack
+                },
+                fn(s: State) {
+                    s.rcvd == d
+                }
+            )
         }
     }
 

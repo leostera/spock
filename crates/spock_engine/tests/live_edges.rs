@@ -65,13 +65,13 @@ impl State {
     }
     action spin(self) -> State { require self.way == 2; Self { ..self, n: 1 - self.n } }
     action next(self) -> State { any { self.one(), self.two(), self.chain(), self.spin() } }
-    fn finishes() -> Temporal { eventually(|s: State| s.done) }
+    fn finishes() -> Temporal { eventually(fn(s: State) { s.done }) }
 }
 model m {
     init = State::init;
     next = State::next;
     properties = [State::finishes];
-    fairness = [weakly_fair(|s: State| s.next())];
+    fairness = [weakly_fair(fn(s: State) { s.next() })];
     deadlock = false;
 }";
 

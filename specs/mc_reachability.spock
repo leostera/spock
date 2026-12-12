@@ -11,10 +11,8 @@ const N: Int;
 type Vertex = 1..=N;
 
 const INITIALS: Set<Vertex>;
-
 // Each vertex's successors: TLA+'s G.actions.
 const ACTIONS: Map<Vertex, Set<Vertex>>;
-
 const VIOLATIONS: Set<Vertex>;
 
 // A successor to process: its level, the successor and the vertex it succeeds.
@@ -36,7 +34,11 @@ fn successors_of(v: Vertex) -> Set<Vertex> {
 
 // The vertex the search reached v from.
 fn predecessor(tree: Set<(Vertex, Vertex)>, v: Vertex) -> Vertex {
-    (choose pair in tree { pair.1 == v }).0
+    (
+        choose pair in tree {
+            pair.1 == v
+        }
+    ).0
 }
 
 impl State {
@@ -76,8 +78,8 @@ impl State {
             Self {
                 ..self,
                 frontier: self.frontier - {v},
-                successors: { (self.level[v] + 1, t, v) for t in succs },
-                tree: self.tree | { (v, t) for t in succs },
+                successors: {(self.level[v] + 1, t, v) for t in succs},
+                tree: self.tree | {(v, t) for t in succs},
                 done: deadlock,
                 counterexample: if deadlock { [v] } else { self.counterexample },
             }
@@ -106,7 +108,10 @@ impl State {
         require self.done && !self.counterexample.is_empty();
         let first = self.counterexample.head();
         require !(first in INITIALS);
-        Self { ..self, counterexample: [predecessor(self.tree, first)] ++ self.counterexample }
+        Self {
+            ..self,
+            counterexample: [predecessor(self.tree, first)] ++ self.counterexample,
+        }
     }
 
     action terminating(self) -> State {
@@ -119,18 +124,18 @@ impl State {
     }
 
     fn termination() -> Temporal {
-        eventually(|s: State| s.done || (s.frontier.is_empty() && s.successors.is_empty()))
+        eventually(fn(s: State) { s.done || (s.frontier.is_empty() && s.successors.is_empty()) })
     }
 
     // With violations, a counterexample from an initial vertex to a violating one.
     fn found_a_counterexample(self) -> Bool {
         let cx = self.counterexample;
         VIOLATIONS.is_empty()
-            || !cx.is_empty() && cx[cx.len() - 1] in VIOLATIONS && cx[0] in INITIALS
+        || !cx.is_empty() && cx[cx.len() - 1] in VIOLATIONS && cx[0] in INITIALS
     }
 
     fn live() -> Temporal {
-        eventually(always(|s: State| s.found_a_counterexample()))
+        eventually(always(fn(s: State) { s.found_a_counterexample() }))
     }
 }
 
@@ -145,20 +150,61 @@ model graph_7 {
     const N = 50;
     const INITIALS = {1};
     const ACTIONS = {
-        1 -> {8, 35}, 2 -> {15, 46, 22, 23, 50}, 3 -> {20, 26, 34}, 4 -> {5, 18, 28, 37, 43},
-        5 -> {18, 28}, 6 -> {44}, 7 -> {14, 29}, 8 -> {42, 45}, 9 -> {20, 49},
-        10 -> {10, 12, 31, 47}, 11 -> {1, 8, 29, 30, 35, 42}, 12 -> {22, 31},
-        13 -> {10, 12, 22, 27}, 14 -> {23, 24, 48}, 15 -> {9, 22, 49}, 16 -> {9, 35, 50},
-        17 -> {10}, 18 -> {21, 25, 39}, 19 -> {7, 29, 33, 43}, 20 -> {16, 41}, 21 -> {},
-        22 -> {4, 36, 39, 47}, 23 -> {7}, 24 -> {12, 22, 23}, 25 -> {5, 6, 39, 44}, 26 -> {3, 35},
-        27 -> {10, 13, 17}, 28 -> {6, 25, 33, 32, 43}, 29 -> {23, 30, 40, 45}, 30 -> {23, 50},
-        31 -> {24, 38}, 32 -> {19, 33}, 33 -> {6, 7, 14, 38, 48}, 34 -> {3, 9, 20},
-        35 -> {3, 20, 41}, 36 -> {10, 38, 47}, 37 -> {21, 43}, 38 -> {6, 10, 36, 48},
-        39 -> {36, 38, 39}, 40 -> {19, 43}, 41 -> {16}, 42 -> {29, 45}, 43 -> {32}, 44 -> {38, 39},
-        45 -> {40}, 46 -> {9, 15, 16, 50}, 47 -> {17}, 48 -> {24, 31}, 49 -> {13, 22, 34},
-        50 -> {35, 23, 50}
+        1 -> {8, 35},
+        2 -> {15, 46, 22, 23, 50},
+        3 -> {20, 26, 34},
+        4 -> {5, 18, 28, 37, 43},
+        5 -> {18, 28},
+        6 -> {44},
+        7 -> {14, 29},
+        8 -> {42, 45},
+        9 -> {20, 49},
+        10 -> {10, 12, 31, 47},
+        11 -> {1, 8, 29, 30, 35, 42},
+        12 -> {22, 31},
+        13 -> {10, 12, 22, 27},
+        14 -> {23, 24, 48},
+        15 -> {9, 22, 49},
+        16 -> {9, 35, 50},
+        17 -> {10},
+        18 -> {21, 25, 39},
+        19 -> {7, 29, 33, 43},
+        20 -> {16, 41},
+        21 -> {},
+        22 -> {4, 36, 39, 47},
+        23 -> {7},
+        24 -> {12, 22, 23},
+        25 -> {5, 6, 39, 44},
+        26 -> {3, 35},
+        27 -> {10, 13, 17},
+        28 -> {6, 25, 33, 32, 43},
+        29 -> {23, 30, 40, 45},
+        30 -> {23, 50},
+        31 -> {24, 38},
+        32 -> {19, 33},
+        33 -> {6, 7, 14, 38, 48},
+        34 -> {3, 9, 20},
+        35 -> {3, 20, 41},
+        36 -> {10, 38, 47},
+        37 -> {21, 43},
+        38 -> {6, 10, 36, 48},
+        39 -> {36, 38, 39},
+        40 -> {19, 43},
+        41 -> {16},
+        42 -> {29, 45},
+        43 -> {32},
+        44 -> {38, 39},
+        45 -> {40},
+        46 -> {9, 15, 16, 50},
+        47 -> {17},
+        48 -> {24, 31},
+        49 -> {13, 22, 34},
+        50 -> {35, 23, 50},
     };
     const VIOLATIONS = {50};
     spec = main;
-    properties = [State::termination, State::live];
+    properties = [
+        State::termination,
+        State::live,
+    ];
 }

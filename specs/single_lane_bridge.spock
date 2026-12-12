@@ -5,20 +5,13 @@
 type Car;
 
 const CARS_RIGHT: Set<Car>;
-
 const CARS_LEFT: Set<Car>;
-
 // The positions of the road, and those on the bridge.
 const POSITIONS: Set<Int>;
-
 const BRIDGE: Set<Int>;
-
 const START_POS: Int = POSITIONS.min();
-
 const END_POS: Int = POSITIONS.max();
-
 const START_BRIDGE: Int = BRIDGE.min();
-
 const END_BRIDGE: Int = BRIDGE.max();
 
 // The three ASSUMEs: no car goes both ways, there is a car, and the bridge lies strictly
@@ -45,7 +38,9 @@ fn seq_from_set(s: Set<Car>) -> Seq<Car> {
     if s.is_empty() {
         []
     } else {
-        let x = choose x in s { true };
+        let x = choose x in s {
+            true
+        };
         [x] ++ seq_from_set(s - {x})
     }
 }
@@ -61,16 +56,17 @@ fn l_move(pos: Int) -> Int {
 impl State {
     action init() -> State {
         // TLA+'s CarsBeforeBridge: no car, unless the road ends next to the bridge.
-        let before = { c for c in CARS_RIGHT if END_POS - END_BRIDGE == 1 }
-            | { c for c in CARS_LEFT if START_BRIDGE - START_POS == 1 };
+        let before = {c for c in CARS_RIGHT if END_POS - END_BRIDGE == 1} | {
+            c for c in CARS_LEFT if START_BRIDGE - START_POS == 1
+        };
         State {
-            location: { c -> if c in CARS_RIGHT { END_POS } else { START_POS } for c: Car },
+            location: {c -> if c in CARS_RIGHT { END_POS } else { START_POS } for c: Car},
             waiting_before_bridge: seq_from_set(before),
         }
     }
 
     fn cars_in_bridge(self) -> Set<Car> {
-        { c for c: Car if self.location[c] in BRIDGE }
+        {c for c: Car if self.location[c] in BRIDGE}
     }
 
     fn next_location(self, car: Car) -> Int {
@@ -79,19 +75,30 @@ impl State {
 
     fn change_location(self, car: Car) -> State {
         let next = self.next_location(car);
-        let waits = car in CARS_RIGHT && next == END_BRIDGE + 1
-            || car in CARS_LEFT && next == START_BRIDGE - 1;
+        let waits = car in CARS_RIGHT
+        && next == END_BRIDGE + 1
+        || car in CARS_LEFT && next == START_BRIDGE - 1;
         let waiting = if waits {
             self.waiting_before_bridge.push(car)
         } else {
             self.waiting_before_bridge
         };
-        Self { ..self, waiting_before_bridge: waiting, location: self.location.update(car, next) }
+        Self {
+            ..self,
+            waiting_before_bridge: waiting,
+            location: self.location.update(car, next),
+        }
     }
 
     fn have_same_direction(self, car: Car) -> Bool {
-        car in CARS_RIGHT && all c in self.cars_in_bridge() { c in CARS_RIGHT }
-            || car in CARS_LEFT && all c in self.cars_in_bridge() { c in CARS_LEFT }
+        car in CARS_RIGHT
+        && all c in self.cars_in_bridge() {
+            c in CARS_RIGHT
+        }
+        || car in CARS_LEFT
+        && all c in self.cars_in_bridge() {
+            c in CARS_LEFT
+        }
     }
 
     action move_outside_bridge(self, car: Car) -> State {
@@ -101,7 +108,9 @@ impl State {
 
     action move_inside_bridge(self, car: Car) -> State {
         require car in self.cars_in_bridge();
-        require all c: Car { self.location[c] != self.next_location(car) };
+        require all c: Car {
+            self.location[c] != self.next_location(car)
+        };
         self.change_location(car)
     }
 
@@ -126,7 +135,9 @@ impl State {
                 require waiting.len() != 0;
                 let car = waiting.head();
                 require !(car in self.cars_in_bridge()) && self.have_same_direction(car);
-                require all c: Car { self.location[c] != self.next_location(car) };
+                require all c: Car {
+                    self.location[c] != self.next_location(car)
+                };
                 self.entered()
             },
         }
@@ -134,29 +145,47 @@ impl State {
 
     action next(self) -> State {
         any car: Car {
-            any { self.enter_bridge(), self.move_outside_bridge(car), self.move_inside_bridge(car) }
+            self.enter_bridge(),
+            self.move_outside_bridge(car),
+            self.move_inside_bridge(car),
         }
     }
 
     fn invariants(self) -> Bool {
-        all a: Car, b: Car {
+        all a: Car,
+        b: Car {
             self.location[a] in BRIDGE && self.location[a] == self.location[b] ==> a == b
         }
-            && self.cars_in_bridge().len() < BRIDGE.len() + 1
-            && all r in CARS_RIGHT, l in CARS_LEFT {
-                !(self.location[r] in BRIDGE && self.location[l] in BRIDGE)
-            }
+        && self.cars_in_bridge().len() < BRIDGE.len() + 1
+        && all r in CARS_RIGHT,
+        l in CARS_LEFT {
+            !(self.location[r] in BRIDGE && self.location[l] in BRIDGE)
+        }
     }
 
     fn cars_in_bridge_exit_bridge() -> Temporal {
         all car: Car {
-            leads_to(|s: State| s.location[car] in BRIDGE, |s: State| !(s.location[car] in BRIDGE))
+            leads_to(
+                fn(s: State) {
+                    s.location[car] in BRIDGE
+                },
+                fn(s: State) {
+                    !(s.location[car] in BRIDGE)
+                }
+            )
         }
     }
 
     fn cars_enter_bridge() -> Temporal {
         all car: Car {
-            leads_to(|s: State| !(s.location[car] in BRIDGE), |s: State| s.location[car] in BRIDGE)
+            leads_to(
+                fn(s: State) {
+                    !(s.location[car] in BRIDGE)
+                },
+                fn(s: State) {
+                    s.location[car] in BRIDGE
+                }
+            )
         }
     }
 }
@@ -169,12 +198,23 @@ model two_each_way {
     const POSITIONS = 1..=8;
     init = State::init;
     next = State::next;
-    assumptions = [one_way_each, some_car, bridge_inside];
+    assumptions = [
+        one_way_each,
+        some_car,
+        bridge_inside,
+    ];
     invariants = [State::invariants];
-    properties = [State::cars_in_bridge_exit_bridge, State::cars_enter_bridge];
+    properties = [
+        State::cars_in_bridge_exit_bridge,
+        State::cars_enter_bridge,
+    ];
     fairness = [
-        all car: Car { weakly_fair(|s: State| s.move_outside_bridge(car)) },
-        all car: Car { weakly_fair(|s: State| s.move_inside_bridge(car)) },
+        all car: Car {
+            weakly_fair(fn(s: State) { s.move_outside_bridge(car) })
+        },
+        all car: Car {
+            weakly_fair(fn(s: State) { s.move_inside_bridge(car) })
+        },
         weakly_fair(State::enter_bridge),
     ];
 }

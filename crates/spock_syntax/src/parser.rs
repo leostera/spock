@@ -1632,7 +1632,12 @@ impl Parser {
         let body = self.expr()?;
         Ok(Expr {
             span: start.to(body.span),
-            kind: ExprKind::Closure { params, ret: None, body: Box::new(body) },
+            kind: ExprKind::Closure {
+                style: ClosureStyle::Pipe,
+                params,
+                ret: None,
+                body: Box::new(body),
+            },
         })
     }
 
@@ -1641,7 +1646,12 @@ impl Parser {
         let body = self.expr()?;
         Ok(Expr {
             span: start.to(body.span),
-            kind: ExprKind::Closure { params: Vec::new(), ret: None, body: Box::new(body) },
+            kind: ExprKind::Closure {
+                style: ClosureStyle::Pipe,
+                params: Vec::new(),
+                ret: None,
+                body: Box::new(body),
+            },
         })
     }
 
@@ -1656,6 +1666,7 @@ impl Parser {
         Ok(Expr {
             span: start.to(end),
             kind: ExprKind::Closure {
+                style: ClosureStyle::Fn,
                 params,
                 ret,
                 body: Box::new(Expr { kind: ExprKind::Block(block), span: end }),

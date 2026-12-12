@@ -1,12 +1,25 @@
 // A clock of three hours whose liveness properties fail: without fairness it may stop at the
 // first hour, and with it, it doesn't stop at the third.
-struct State { hr: Int }
+struct State {
+    hr: Int,
+}
 
 impl State {
-    action init() -> State { State { hr: 1 } }
-    action next(self) -> State { State { hr: if self.hr != 3 { self.hr + 1 } else { 1 } } }
-    fn ticks() -> Temporal { always(eventually(|s: State, next: State| next.hr != s.hr)) }
-    fn stops_at_three() -> Temporal { eventually(always(|s: State| s.hr == 3)) }
+    action init() -> State {
+        State { hr: 1 }
+    }
+
+    action next(self) -> State {
+        State { hr: if self.hr != 3 { self.hr + 1 } else { 1 } }
+    }
+
+    fn ticks() -> Temporal {
+        always(eventually(fn(s: State, next: State) { next.hr != s.hr }))
+    }
+
+    fn stops_at_three() -> Temporal {
+        eventually(always(fn(s: State) { s.hr == 3 }))
+    }
 }
 
 model unfair {
@@ -19,5 +32,8 @@ model fair {
     init = State::init;
     next = State::next;
     fairness = [weakly_fair(State::next)];
-    properties = [State::ticks, State::stops_at_three];
+    properties = [
+        State::ticks,
+        State::stops_at_three,
+    ];
 }

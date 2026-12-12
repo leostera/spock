@@ -1,8 +1,9 @@
 use crate::{
     Diagnostic, Span,
     ast::{
-        AnyBody, Arm, Binder, Block, Domain, Expr, ExprKind, File, FnItem, Given, Item, ModelEntry,
-        Pattern, PatternKind, Payload, Stmt, TypeDef, TypeExpr, TypeExprKind, UnaryOp,
+        AnyBody, Arm, Binder, Block, ClosureStyle, Domain, Expr, ExprKind, File, FnItem, Given,
+        Item, ModelEntry, Pattern, PatternKind, Payload, Stmt, TypeDef, TypeExpr, TypeExprKind,
+        UnaryOp,
     },
     lexer::{Keyword, Punct, Tok, Token},
 };
@@ -64,6 +65,17 @@ pub(super) struct Layout {
     pub record_parens: Vec<[usize; 2]>,
     /// Choices that only wrap the arms of a bound `any`, as `any x: X { any { a, b } }`.
     pub redundant_choices: Vec<RedundantChoice>,
+    /// Legacy `|...| body` / `|| body` closures rewritten to `fn(...) { body }` by `spock fmt`.
+    pub pipe_closures: Vec<PipeClosure>,
+}
+
+/// Token locations for a legacy `|params| body` or `|| body` closure to migrate to `fn(...) { ... }`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PipeClosure {
+    pub open: usize,
+    pub close: Option<usize>,
+    pub body_is_block: bool,
+    pub body_end: u32,
 }
 
 /// The tokens of an inner `any { .. }` that is the whole body of a bound `any`, with two arms
@@ -114,6 +126,7 @@ impl Layout {
                 tokens: vec![TokenLayout::default(); n],
                 redundant_choices: Vec::new(),
                 record_parens: Vec::new(),
+                pipe_closures: Vec::new(),
             },
             work: file.items.iter().map(Visit::Item).collect(),
             inner_if: Vec::new(),
@@ -680,8 +693,8 @@ impl<'a> Annotator<'a> {
                 self.work.push(Visit::Expr(set));
                 self.work.push(Visit::Block(outcome));
             }
-            ExprKind::Closure { params, ret, body } => {
-                self.closure(e.span, params, ret.as_ref(), body)?
+            ExprKind::Closure { style, params, ret, body } => {
+                self.closure(e.span, *style, params, ret.as_ref(), body)?
             }
             ExprKind::Try(inner) => self.work.push(Visit::Expr(inner)),
         }
@@ -843,20 +856,38 @@ impl<'a> Annotator<'a> {
     fn closure(
         &mut self,
         span: Span,
+        style: ClosureStyle,
         params: &'a [crate::ast::ClosureParam],
         ret: Option<&'a TypeExpr>,
         body: &'a Expr,
     ) -> Result<(), Diagnostic> {
-        if let Ok(open) = self.punct(Span { lo: span.lo, hi: body.span.lo }, Punct::Pipe) {
-            let close = self
-                .in_span(Span { lo: self.tokens[open].span.hi, hi: body.span.lo })
-                .rev()
-                .find_map(|t| (t.token.tok == Tok::Punct(Punct::Pipe)).then_some(t.index))
-                .ok_or_else(|| {
-                    Diagnostic::new(span, "formatter could not locate closure parameters")
-                })?;
-            self.layout.tokens[open].closure = Some(ClosurePipe::Open);
-            self.layout.tokens[close].closure = Some(ClosurePipe::Close);
+        if style == ClosureStyle::Pipe {
+            let body_is_block = matches!(body.kind, ExprKind::Block(_));
+            if let Ok(open) = self.punct(Span { lo: span.lo, hi: body.span.lo }, Punct::Pipe) {
+                let close = self
+                    .in_span(Span { lo: self.tokens[open].span.hi, hi: body.span.lo })
+                    .rev()
+                    .find_map(|t| (t.token.tok == Tok::Punct(Punct::Pipe)).then_some(t.index))
+                    .ok_or_else(|| {
+                        Diagnostic::new(span, "formatter could not locate closure parameters")
+                    })?;
+                self.layout.tokens[open].closure = Some(ClosurePipe::Open);
+                self.layout.tokens[close].closure = Some(ClosurePipe::Close);
+                self.layout.pipe_closures.push(PipeClosure {
+                    open,
+                    close: Some(close),
+                    body_is_block,
+                    body_end: body.span.hi,
+                });
+            } else if let Ok(open) = self.punct(Span { lo: span.lo, hi: body.span.lo }, Punct::OrOr)
+            {
+                self.layout.pipe_closures.push(PipeClosure {
+                    open,
+                    close: None,
+                    body_is_block,
+                    body_end: body.span.hi,
+                });
+            }
         }
         for p in params {
             self.work.push(Visit::Pattern(&p.pattern));
@@ -866,6 +897,9 @@ impl<'a> Annotator<'a> {
         }
         if let Some(ret) = ret {
             self.work.push(Visit::Type(ret));
+        }
+        if matches!(body.kind, ExprKind::Block(_)) {
+            self.soft_blocks.push(body.span.lo);
         }
         self.work.push(Visit::Expr(body));
         Ok(())

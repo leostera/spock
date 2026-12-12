@@ -87,7 +87,7 @@ impl Case {
                 (0..16).filter(|i| mask & (1 << i) != 0).map(|i| i.to_string()).collect();
             format!("{{{}}}", members.join(", "))
         }
-        let query = "possibly_fair(|s: State| s.x in GOAL)";
+        let query = "possibly_fair(fn(s: State) { s.x in GOAL })";
         let query =
             self.bound.map_or_else(|| query.to_owned(), |k| format!("within({k}) {{ {query} }}"));
         format!(
@@ -107,7 +107,7 @@ impl Case {
             model m {{
                 init = State::init; next = State::next; deadlock = false;
                 const NEXT = {}; const WEAK = {}; const STRONG = {}; const INITIAL = {}; const GOAL = {};
-                fairness = [weakly_fair(|s: State| s.take(WEAK)), strongly_fair(|s: State| s.take(STRONG))];
+                fairness = [weakly_fair(fn(s: State) {{ s.take(WEAK) }}), strongly_fair(fn(s: State) {{ s.take(STRONG) }})];
                 properties = [State::query];
             }}"#,
             set(self.next),

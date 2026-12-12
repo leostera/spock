@@ -25,7 +25,7 @@ struct State {
 
 impl State {
     action init() -> State {
-        State { log: [], executed: { n -> 0 for n: Node } }
+        State { log: [], executed: {n -> 0 for n: Node} }
     }
 
     action write_tx(self, n: Node, tx: Transaction) -> State {
@@ -39,23 +39,26 @@ impl State {
 
     action execute_tx(self, n: Node) -> State {
         require self.executed[n] < self.log.len();
-        Self { ..self, executed: self.executed.update(n, self.executed[n] + 1) }
+        Self {
+            ..self,
+            executed: self.executed.update(n, self.executed[n] + 1),
+        }
     }
 
     action next(self) -> State {
         any n: Node {
-            any {
-                any tx: Transaction { self.write_tx(n, tx) },
-                self.execute_tx(n),
-            }
+            any tx: Transaction {
+                self.write_tx(n, tx)
+            },
+            self.execute_tx(n),
         }
     }
 
     action reduction(self) -> State {
-        let m = { self.executed[n] for n: Node }.min();
+        let m = {self.executed[n] for n: Node}.min();
         State {
             log: self.log.slice(m, self.log.len()),
-            executed: { n -> self.executed[n] - m for n: Node },
+            executed: {n -> self.executed[n] - m for n: Node},
         }
     }
 
@@ -74,33 +77,35 @@ impl State {
     // MCReplicatedLog's ReductionNext: a step, or a step and then a reduction.
     action reduction_next(self) -> State {
         any n: Node {
-            any {
-                self.execute_tx(n),
-                self.execute_tx_and_reduction(n),
-                any tx: Transaction {
-                    any {
-                        self.write_tx(n, tx),
-                        self.write_tx_and_reduction(n, tx),
-                    }
-                },
-            }
+            self.execute_tx(n),
+            self.execute_tx_and_reduction(n),
+            any tx: Transaction { self.write_tx(n, tx), self.write_tx_and_reduction(n, tx), },
         }
     }
 
     fn type_ok(self) -> Bool {
-        all n: Node { self.executed[n] >= 0 }
+        all n: Node {
+            self.executed[n] >= 0
+        }
     }
 
     fn safety(self) -> Bool {
-        all n: Node { self.executed[n] <= self.log.len() }
+        all n: Node {
+            self.executed[n] <= self.log.len()
+        }
     }
 
     fn constraint(self) -> Bool {
-        self.log.len() < 5 && all n: Node { self.log.len() - self.executed[n] < 5 }
+        self.log.len() < 5
+        && all n: Node {
+            self.log.len() - self.executed[n] < 5
+        }
     }
 
     fn executed_all(self) -> Bool {
-        all n: Node { self.executed[n] == self.log.len() }
+        all n: Node {
+            self.executed[n] == self.log.len()
+        }
     }
 
     // Repeatedly, every node has executed the whole log.
@@ -111,15 +116,16 @@ impl State {
     // For each node and transaction, from some point on every step is that write or changes
     // nothing: [WriteTx(n, tx)]_vars.
     fn only_writes_eventually() -> Temporal {
-        all n: Node, tx: Transaction {
-            eventually(always(|s: State, t: State| t == s || steps_to(s.write_tx(n, tx), t)))
+        all n: Node,
+        tx: Transaction {
+            eventually(always(fn(s: State, t: State) { t == s || steps_to(s.write_tx(n, tx), t) }))
         }
     }
 
     // For each node, from some point on every step is its execution or changes nothing.
     fn only_executions_eventually() -> Temporal {
         all n: Node {
-            eventually(always(|s: State, t: State| t == s || steps_to(s.execute_tx(n), t)))
+            eventually(always(fn(s: State, t: State) { t == s || steps_to(s.execute_tx(n), t) }))
         }
     }
 
@@ -142,14 +148,23 @@ spec main {
 spec writes_fair {
     init = State::init;
     next = State::reduction_next;
-    fairness = [all n: Node, tx: Transaction { weakly_fair(|s: State| s.write_tx(n, tx)) }];
+    fairness = [
+        all n: Node,
+        tx: Transaction {
+            weakly_fair(fn(s: State) { s.write_tx(n, tx) })
+        },
+    ];
 }
 
 // Each node's execution is weakly fair.
 spec executions_fair {
     init = State::init;
     next = State::reduction_next;
-    fairness = [all n: Node { weakly_fair(|s: State| s.execute_tx(n)) }];
+    fairness = [
+        all n: Node {
+            weakly_fair(fn(s: State) { s.execute_tx(n) })
+        },
+    ];
 }
 
 // The next-state relation is weakly fair.
@@ -164,7 +179,10 @@ model mc {
     type Node = {n1, n2, n3};
     type Transaction = {tx1, tx2};
     spec = writes_fair;
-    invariants = [State::type_ok, State::safety];
+    invariants = [
+        State::type_ok,
+        State::safety,
+    ];
     constraints = [State::constraint];
     properties = [State::convergence_if_only_writes];
 }
@@ -174,7 +192,10 @@ model exec_fair {
     type Node = {n1, n2, n3};
     type Transaction = {tx1, tx2};
     spec = executions_fair;
-    invariants = [State::type_ok, State::safety];
+    invariants = [
+        State::type_ok,
+        State::safety,
+    ];
     constraints = [State::constraint];
     properties = [State::convergence_if_only_executions];
 }
@@ -184,7 +205,10 @@ model stuttering {
     type Node = {n1, n2, n3};
     type Transaction = {tx1, tx2};
     spec = main;
-    invariants = [State::type_ok, State::safety];
+    invariants = [
+        State::type_ok,
+        State::safety,
+    ];
     constraints = [State::constraint];
     properties = [State::convergence];
 }
@@ -194,7 +218,10 @@ model insufficiently_fair_a {
     type Node = {n1, n2, n3};
     type Transaction = {tx1, tx2};
     spec = next_fair;
-    invariants = [State::type_ok, State::safety];
+    invariants = [
+        State::type_ok,
+        State::safety,
+    ];
     constraints = [State::constraint];
     properties = [State::convergence];
 }
@@ -204,7 +231,10 @@ model insufficiently_fair_b {
     type Node = {n1, n2, n3};
     type Transaction = {tx1, tx2};
     spec = writes_fair;
-    invariants = [State::type_ok, State::safety];
+    invariants = [
+        State::type_ok,
+        State::safety,
+    ];
     constraints = [State::constraint];
     properties = [State::convergence];
 }
@@ -214,7 +244,10 @@ model insufficiently_fair_c {
     type Node = {n1, n2, n3};
     type Transaction = {tx1, tx2};
     spec = executions_fair;
-    invariants = [State::type_ok, State::safety];
+    invariants = [
+        State::type_ok,
+        State::safety,
+    ];
     constraints = [State::constraint];
     properties = [State::convergence];
 }
@@ -224,7 +257,10 @@ model effectively_false_a {
     type Node = {n1, n2, n3};
     type Transaction = {tx1, tx2};
     spec = executions_fair;
-    invariants = [State::type_ok, State::safety];
+    invariants = [
+        State::type_ok,
+        State::safety,
+    ];
     constraints = [State::constraint];
     properties = [State::convergence_if_only_writes];
 }
@@ -234,7 +270,10 @@ model effectively_false_b {
     type Node = {n1, n2, n3};
     type Transaction = {tx1, tx2};
     spec = writes_fair;
-    invariants = [State::type_ok, State::safety];
+    invariants = [
+        State::type_ok,
+        State::safety,
+    ];
     constraints = [State::constraint];
     properties = [State::convergence_if_only_executions];
 }

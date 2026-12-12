@@ -1491,38 +1491,65 @@ fn a_step_property_runs_on_every_parent_even_to_a_seen_successor() {
 fn safety_parts_of_properties_and_check_order_match_model_checking() {
     let program = load(
         r#"
-        struct State { x: 0..=2 }
-        impl State {
-            action init() -> State { State { x: 0 } }
-            action step(self) -> State { State { x: self.x + 1 } }
-            action next(self) -> State { self.step() }
-            fn le_one(self) -> Bool { self.x <= 1 }
-            fn no_jump(self, next: State) -> Bool { next.x <= 1 }
-            fn starts_positive() -> Temporal { |s: State| s.x > 0 }
-            fn always_small() -> Temporal { always(|s: State| s.x <= 1) }
-        }
-        model init_prop {
-            init = State::init;
-            next = State::next;
-            properties = [State::starts_positive];
-        }
-        model always_prop {
-            init = State::init;
-            next = State::next;
-            properties = [State::always_small];
-        }
-        model inv_before_step {
-            init = State::init;
-            next = State::next;
-            invariants = [State::le_one];
-            step_properties = [State::no_jump];
-        }
-        model type_before_inv {
-            init = State::init;
-            next = State::next;
-            invariants = [State::le_one];
-        }
-        "#,
+struct State {
+    x: 0..=2,
+}
+
+impl State {
+    action init() -> State {
+        State { x: 0 }
+    }
+
+    action step(self) -> State {
+        State { x: self.x + 1 }
+    }
+
+    action next(self) -> State {
+        self.step()
+    }
+
+    fn le_one(self) -> Bool {
+        self.x <= 1
+    }
+
+    fn no_jump(self, next: State) -> Bool {
+        next.x <= 1
+    }
+
+    fn starts_positive() -> Temporal {
+        fn(s: State) { s.x > 0 }
+    }
+
+    fn always_small() -> Temporal {
+        always(fn(s: State) { s.x <= 1 })
+    }
+}
+
+model init_prop {
+    init = State::init;
+    next = State::next;
+    properties = [State::starts_positive];
+}
+
+model always_prop {
+    init = State::init;
+    next = State::next;
+    properties = [State::always_small];
+}
+
+model inv_before_step {
+    init = State::init;
+    next = State::next;
+    invariants = [State::le_one];
+    step_properties = [State::no_jump];
+}
+
+model type_before_inv {
+    init = State::init;
+    next = State::next;
+    invariants = [State::le_one];
+}
+"#,
         "init_prop",
     );
     let r = check(&program, r#"{"state":{"x":0}}"#);
@@ -1533,19 +1560,34 @@ fn safety_parts_of_properties_and_check_order_match_model_checking() {
 
     let always_prog = load(
         r#"
-        struct State { x: 0..=2 }
-        impl State {
-            action init() -> State { State { x: 0 } }
-            action step(self) -> State { State { x: self.x + 1 } }
-            action next(self) -> State { self.step() }
-            fn always_small() -> Temporal { always(|s: State| s.x <= 1) }
-        }
-        model m {
-            init = State::init;
-            next = State::next;
-            properties = [State::always_small];
-        }
-        "#,
+struct State {
+    x: 0..=2,
+}
+
+impl State {
+    action init() -> State {
+        State { x: 0 }
+    }
+
+    action step(self) -> State {
+        State { x: self.x + 1 }
+    }
+
+    action next(self) -> State {
+        self.step()
+    }
+
+    fn always_small() -> Temporal {
+        always(fn(s: State) { s.x <= 1 })
+    }
+}
+
+model m {
+    init = State::init;
+    next = State::next;
+    properties = [State::always_small];
+}
+"#,
         "m",
     );
     let r = check(

@@ -5,9 +5,7 @@
 // checks ErrorTemporal, a property that doesn't hold: without fairness, `now` can stop at 4.
 
 const RHO: Int;
-
 const MAX_REAL: Int;
-
 const SECONDS_PER_HOUR: Int;
 
 type Real = 0..=MAX_REAL;
@@ -30,12 +28,19 @@ fn next_hour(hr: Int) -> Int {
 
 impl State {
     action init() -> State {
-        any hr in 1..=12, now: Real { State { hr, now, t: 0 } }
+        any hr in 1..=12,
+        now: Real {
+            State { hr, now, t: 0 }
+        }
     }
 
     action tick(self) -> State {
         require self.t >= SECONDS_PER_HOUR - RHO;
-        Self { ..self, hr: next_hour(self.hr), t: 0 }
+        Self {
+            ..self,
+            hr: next_hour(self.hr),
+            t: 0,
+        }
     }
 
     // Time passes, or nothing changes, as long as the clock isn't late.
@@ -43,15 +48,24 @@ impl State {
         require now >= self.now;
         let t = self.t + (now - self.now);
         require t <= SECONDS_PER_HOUR + RHO;
-        Self { ..self, now, t }
+        Self {
+            ..self,
+            now,
+            t,
+        }
     }
 
     action next(self) -> State {
-        any { self.tick(), any now: Real { self.advance(now) } }
+        any {
+            self.tick(),
+            any now: Real {
+                self.advance(now)
+            },
+        }
     }
 
     fn error_temporal() -> Temporal {
-        always((|s: State| s.now != 4) ==> eventually(always(|s: State| s.now != 4)))
+        always((fn(s: State) { s.now != 4 }) ==> eventually(always(fn(s: State) { s.now != 4 })))
     }
 }
 

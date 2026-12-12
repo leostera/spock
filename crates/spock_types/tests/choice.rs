@@ -32,7 +32,7 @@ impl State {
 
     fn nobody_stuck(self) -> Bool { !(exists p: Proc { self.pc[p] == Busy && self.n > 2 }) }
 
-    fn someone_ends() -> Temporal { exists p: Proc { eventually(|s: State| s.pc[p] == Done) } }
+    fn someone_ends() -> Temporal { exists p: Proc { eventually(fn(s: State) { s.pc[p] == Done }) } }
 }
 
 model m {
@@ -41,7 +41,7 @@ model m {
     next = State::next;
     invariants = [State::nobody_stuck];
     properties = [State::someone_ends];
-    fairness = [weakly_fair(|s: State| any p: Proc { s.start(p), s.finish(p) })];
+    fairness = [weakly_fair(fn(s: State) { any p: Proc { s.start(p), s.finish(p) } })];
 }
 ";
 

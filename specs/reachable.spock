@@ -9,10 +9,11 @@
 type Node;
 
 const ROOT: Node;
-
 const SUCC: Map<Node, Set<Node>>;
 
-type Pc = | A | Done
+type Pc =
+    | A
+    | Done
 
 struct State {
     marked: Set<Node>,
@@ -23,7 +24,7 @@ struct State {
 
 // The nodes reachable from s, s included.
 fn reachable_from(s: Set<Node>) -> Set<Node> {
-    let next = s | { SUCC[n] for n in s }.flatten();
+    let next = s | {SUCC[n] for n in s}.flatten();
     if next == s { s } else { reachable_from(next) }
 }
 
@@ -37,13 +38,23 @@ impl State {
         if !self.vroot.is_empty() {
             any v in self.vroot {
                 if !(v in self.marked) {
-                    Self { ..self, marked: self.marked | {v}, vroot: self.vroot | SUCC[v] }
+                    Self {
+                        ..self,
+                        marked: self.marked | {v},
+                        vroot: self.vroot | SUCC[v],
+                    }
                 } else {
-                    Self { ..self, vroot: self.vroot - {v} }
+                    Self {
+                        ..self,
+                        vroot: self.vroot - {v},
+                    }
                 }
             }
         } else {
-            Self { ..self, pc: Done }
+            Self {
+                ..self,
+                pc: Done,
+            }
         }
     }
 
@@ -54,10 +65,7 @@ impl State {
     }
 
     action next(self) -> State {
-        any {
-            self.a(),
-            self.terminating(),
-        }
+        any { self.a(), self.terminating(), }
     }
 
     fn type_ok(self) -> Bool {
@@ -65,7 +73,10 @@ impl State {
     }
 
     fn inv1(self) -> Bool {
-        self.type_ok() && all n in self.marked { SUCC[n] <= self.marked | self.vroot }
+        self.type_ok()
+        && all n in self.marked {
+            SUCC[n] <= self.marked | self.vroot
+        }
     }
 
     fn inv2(self) -> Bool {
@@ -81,7 +92,7 @@ impl State {
     }
 
     fn termination() -> Temporal {
-        eventually(|s: State| s.pc == Done)
+        eventually(fn(s: State) { s.pc == Done })
     }
 }
 
@@ -97,7 +108,7 @@ model mc {
     const ROOT = n1;
     // ConnectedToSomeButNotAll: the first function with two successors each that TLC's
     // CHOOSE finds.
-    const SUCC = { n1 -> {n1, n2}, n2 -> {n1, n2}, n3 -> {n1, n2}, n4 -> {n1, n2} };
+    const SUCC = {n1 -> {n1, n2}, n2 -> {n1, n2}, n3 -> {n1, n2}, n4 -> {n1, n2}};
     spec = main;
     invariants = [
         State::type_ok,

@@ -10,16 +10,23 @@ type Node;
 type Proc;
 
 const ROOT: Node;
-
 const SUCC: Map<Node, Set<Node>>;
 
-use reachable { type Node = Node; const ROOT = ROOT; const SUCC = SUCC; }
+use reachable {
+    type Node = Node;
+    const ROOT = ROOT;
+    const SUCC = SUCC;
+}
 
-type Pc = | A | B | C | Done
+type Pc =
+    | A
+    | B
+    | C
+    | Done
 
 // ProcsAssump: a process at least. RootAssump is ROOT's type.
 fn procs_assump() -> Bool {
-    !{ p for p: Proc }.is_empty()
+    !{p for p: Proc}.is_empty()
 }
 
 struct State {
@@ -37,22 +44,27 @@ impl State {
         State {
             marked: {},
             vroot: {ROOT},
-            pc: { p -> A for p: Proc },
-            u: { p -> ROOT for p: Proc },
-            to_vroot: { p -> {} for p: Proc },
+            pc: {p -> A for p: Proc},
+            u: {p -> ROOT for p: Proc},
+            to_vroot: {p -> {} for p: Proc},
         }
     }
 
     action a(self, p: Proc) -> State {
         require self.pc[p] == A;
         if !self.vroot.is_empty() {
-            any v in self.vroot { Self {
-                ..self,
-                u: self.u.update(p, v),
-                pc: self.pc.update(p, B),
-            } }
+            any v in self.vroot {
+                Self {
+                    ..self,
+                    u: self.u.update(p, v),
+                    pc: self.pc.update(p, B),
+                }
+            }
         } else {
-            Self { ..self, pc: self.pc.update(p, Done) }
+            Self {
+                ..self,
+                pc: self.pc.update(p, Done),
+            }
         }
     }
 
@@ -67,7 +79,11 @@ impl State {
                 pc: self.pc.update(p, C),
             }
         } else {
-            Self { ..self, vroot: self.vroot - {v}, pc: self.pc.update(p, A) }
+            Self {
+                ..self,
+                vroot: self.vroot - {v},
+                pc: self.pc.update(p, A),
+            }
         }
     }
 
@@ -82,27 +98,30 @@ impl State {
                 }
             }
         } else {
-            Self { ..self, pc: self.pc.update(p, A) }
+            Self {
+                ..self,
+                pc: self.pc.update(p, A),
+            }
         }
     }
 
     action process(self, p: Proc) -> State {
-        any {
-            self.a(p),
-            self.b(p),
-            self.c(p),
-        }
+        any { self.a(p), self.b(p), self.c(p), }
     }
 
     // Every process is done: PlusCal's stuttering step, so that the end isn't a deadlock.
     action terminating(self) -> State {
-        require all p: Proc { self.pc[p] == Done };
+        require all p: Proc {
+            self.pc[p] == Done
+        };
         self
     }
 
     action next(self) -> State {
         any {
-            any p: Proc { self.process(p) },
+            any p: Proc {
+                self.process(p)
+            },
             self.terminating(),
         }
     }
@@ -112,19 +131,22 @@ impl State {
     fn as_reachable(self) -> reachable::State {
         reachable::State {
             marked: self.marked,
-            vroot: self.vroot | { self.to_vroot[p] for p: Proc }.flatten(),
-            pc: if all q: Proc { self.pc[q] == Done } {
-                reachable::Pc::Done
-            } else {
-                reachable::Pc::A
-            },
+            vroot: self.vroot | {self.to_vroot[p] for p: Proc}.flatten(),
+            pc:
+                if all q: Proc {
+                    self.pc[q] == Done
+                } {
+                    reachable::Pc::Done
+                } else {
+                    reachable::Pc::A
+                },
         }
     }
 
     fn inv(self) -> Bool {
         all q: Proc {
             (self.pc[q] in {A, B, Done} ==> self.to_vroot[q].is_empty())
-                && (self.pc[q] == B ==> self.u[q] in self.vroot | self.marked)
+            && (self.pc[q] == B ==> self.u[q] in self.vroot | self.marked)
         }
     }
 }
@@ -135,11 +157,15 @@ model mc {
     const ROOT = n1;
     // ConnectedToSomeButNotAll: the first function with two successors each that TLC's
     // CHOOSE finds.
-    const SUCC = { n1 -> {n1, n2}, n2 -> {n1, n2}, n3 -> {n1, n2}, n4 -> {n1, n2} };
+    const SUCC = {n1 -> {n1, n2}, n2 -> {n1, n2}, n3 -> {n1, n2}, n4 -> {n1, n2}};
     init = State::init;
     next = State::next;
     assumptions = [procs_assump];
     invariants = [State::inv];
-    fairness = [all p: Proc { weakly_fair(|s: State| s.process(p)) }];
+    fairness = [
+        all p: Proc {
+            weakly_fair(fn(s: State) { s.process(p) })
+        },
+    ];
     refines = [reachable::main via State::as_reachable];
 }

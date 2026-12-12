@@ -8,18 +8,17 @@ type Prisoner;
 
 // Whether the light's first state is unknown.
 const LIGHT_UNKNOWN: Bool;
-
-const PRISONERS: Int = { p for p: Prisoner }.len();
-
+const PRISONERS: Int = {p for p: Prisoner}.len();
 const SIGNAL_LIMIT: Int = if LIGHT_UNKNOWN { 2 } else { 1 };
-
 const VICTORY_THRESHOLD: Int = if LIGHT_UNKNOWN { PRISONERS * 2 - 1 } else { PRISONERS };
+const DESIGNATED_COUNTER: Prisoner = choose p: Prisoner {
+    true
+};
+const NORMAL_PRISONERS: Set<Prisoner> = {p for p: Prisoner} - {DESIGNATED_COUNTER};
 
-const DESIGNATED_COUNTER: Prisoner = choose p: Prisoner { true };
-
-const NORMAL_PRISONERS: Set<Prisoner> = { p for p: Prisoner } - {DESIGNATED_COUNTER};
-
-type Light = | Off | On
+type Light =
+    | Off
+    | On
 
 struct State {
     count: 1..=VICTORY_THRESHOLD + 1,
@@ -36,7 +35,7 @@ impl State {
             State {
                 count: 1,
                 announced: false,
-                signalled: { p -> 0 for p in NORMAL_PRISONERS },
+                signalled: {p -> 0 for p in NORMAL_PRISONERS},
                 light,
                 has_visited: {},
             }
@@ -46,17 +45,28 @@ impl State {
     action counter_action(self, p: Prisoner) -> State {
         require p == DESIGNATED_COUNTER;
         let s = if self.light == On {
-            Self { ..self, light: Off, count: self.count + 1 }
+            Self {
+                ..self,
+                light: Off,
+                count: self.count + 1,
+            }
         } else {
             self
         };
-        Self { ..s, announced: s.count >= VICTORY_THRESHOLD }
+        Self {
+            ..s,
+            announced: s.count >= VICTORY_THRESHOLD,
+        }
     }
 
     action standard_action(self, p: Prisoner) -> State {
         require p in NORMAL_PRISONERS;
         if self.light == Off && self.signalled[p] < SIGNAL_LIMIT {
-            Self { ..self, light: On, signalled: self.signalled.update(p, self.signalled[p] + 1) }
+            Self {
+                ..self,
+                light: On,
+                signalled: self.signalled.update(p, self.signalled[p] + 1),
+            }
         } else {
             self
         }
@@ -68,19 +78,24 @@ impl State {
 
     action warden_action(self, p: Prisoner) -> State {
         let s = self.turn(p);
-        Self { ..s, has_visited: s.has_visited | {p} }
+        Self {
+            ..s,
+            has_visited: s.has_visited | {p},
+        }
     }
 
     action next(self) -> State {
-        any p: Prisoner { self.warden_action(p) }
+        any p: Prisoner {
+            self.warden_action(p)
+        }
     }
 
     fn terminating() -> Temporal {
-        eventually(|s: State| s.announced)
+        eventually(fn(s: State) { s.announced })
     }
 
     fn victory_ok(self) -> Bool {
-        self.announced ==> self.has_visited == { p for p: Prisoner }
+        self.announced ==> self.has_visited == {p for p: Prisoner}
     }
 }
 
@@ -91,7 +106,11 @@ model three {
     next = State::next;
     invariants = [State::victory_ok];
     properties = [State::terminating];
-    fairness = [all p: Prisoner { weakly_fair(|s: State| s.warden_action(p)) }];
+    fairness = [
+        all p: Prisoner {
+            weakly_fair(fn(s: State) { s.warden_action(p) })
+        },
+    ];
 }
 
 model three_light_unknown {
@@ -101,7 +120,11 @@ model three_light_unknown {
     next = State::next;
     invariants = [State::victory_ok];
     properties = [State::terminating];
-    fairness = [all p: Prisoner { weakly_fair(|s: State| s.warden_action(p)) }];
+    fairness = [
+        all p: Prisoner {
+            weakly_fair(fn(s: State) { s.warden_action(p) })
+        },
+    ];
 }
 
 model solo {
@@ -111,7 +134,11 @@ model solo {
     next = State::next;
     invariants = [State::victory_ok];
     properties = [State::terminating];
-    fairness = [all p: Prisoner { weakly_fair(|s: State| s.warden_action(p)) }];
+    fairness = [
+        all p: Prisoner {
+            weakly_fair(fn(s: State) { s.warden_action(p) })
+        },
+    ];
 }
 
 model solo_light_unknown {
@@ -121,5 +148,9 @@ model solo_light_unknown {
     next = State::next;
     invariants = [State::victory_ok];
     properties = [State::terminating];
-    fairness = [all p: Prisoner { weakly_fair(|s: State| s.warden_action(p)) }];
+    fairness = [
+        all p: Prisoner {
+            weakly_fair(fn(s: State) { s.warden_action(p) })
+        },
+    ];
 }

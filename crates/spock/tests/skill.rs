@@ -88,7 +88,7 @@ fn each_command_in_the_skill_prints_what_it_shows() {
         .expect("the example spec");
     // The two changes the skill describes.
     let bug = without(jobs, "        require self.status[w] == Idle;\n");
-    let unfair = without(jobs, "    fairness = [weakly_fair(|s: State| s.next())];\n");
+    let unfair = without(jobs, "    fairness = [weakly_fair(fn(s: State) { s.next() })];\n");
     let [run] = blocks("json")[..] else { panic!("one JSON block, the trace") };
     for (name, text) in [
         ("jobs.spock", jobs),

@@ -8,7 +8,7 @@ const N: Int;
 
 type Node = 0..N;
 
-const NODES: Set<Node> = { n for n: Node };
+const NODES: Set<Node> = {n for n: Node};
 
 // NAssumption: at least one node.
 fn n_assumption() -> Bool {
@@ -24,30 +24,44 @@ struct State {
 
 impl State {
     fn terminated(self) -> Bool {
-        all n: Node { !self.active[n] && self.pending[n] == 0 }
+        all n: Node {
+            !self.active[n] && self.pending[n] == 0
+        }
     }
 
     action init() -> State {
         any active in maps(NODES, {false, true}) {
-            let s = State { active, pending: { n -> 0 for n: Node }, termination_detected: false };
+            let s = State { active, pending: {n -> 0 for n: Node}, termination_detected: false };
             any termination_detected in {false, s.terminated()} {
-                Self { ..s, termination_detected }
+                Self {
+                    ..s,
+                    termination_detected,
+                }
             }
         }
     }
 
     action terminate(self, i: Node) -> State {
         require self.active[i];
-        let s = Self { ..self, active: self.active.update(i, false) };
+        let s = Self {
+            ..self,
+            active: self.active.update(i, false),
+        };
         any termination_detected in {self.termination_detected, s.terminated()} {
-            Self { ..s, termination_detected }
+            Self {
+                ..s,
+                termination_detected,
+            }
         }
     }
 
     // Node i sends node j a message.
     action send_msg(self, i: Node, j: Node) -> State {
         require self.active[i];
-        Self { ..self, pending: self.pending.update(j, self.pending[j] + 1) }
+        Self {
+            ..self,
+            pending: self.pending.update(j, self.pending[j] + 1),
+        }
     }
 
     action rcv_msg(self, i: Node) -> State {
@@ -61,25 +75,33 @@ impl State {
 
     action detect_termination(self) -> State {
         require self.terminated();
-        Self { ..self, termination_detected: true }
+        Self {
+            ..self,
+            termination_detected: true,
+        }
     }
 
     action next(self) -> State {
         any {
-            any i: Node {
-                any { self.rcv_msg(i), self.terminate(i) }
+            any i: Node { self.rcv_msg(i), self.terminate(i) },
+            any i: Node,
+            j: Node {
+                self.send_msg(i, j)
             },
-            any i: Node, j: Node { self.send_msg(i, j) },
             self.detect_termination(),
         }
     }
 
     fn type_ok(self) -> Bool {
-        all n: Node { self.pending[n] >= 0 }
+        all n: Node {
+            self.pending[n] >= 0
+        }
     }
 
     fn state_constraint(self) -> Bool {
-        all n: Node { self.pending[n] <= 3 }
+        all n: Node {
+            self.pending[n] <= 3
+        }
     }
 
     fn safe(self) -> Bool {
@@ -91,7 +113,7 @@ impl State {
     }
 
     fn live() -> Temporal {
-        leads_to(State::terminated, |s: State| s.termination_detected)
+        leads_to(State::terminated, fn(s: State) { s.termination_detected })
     }
 }
 
@@ -106,7 +128,13 @@ model four {
     const N = 4;
     spec = main;
     assumptions = [n_assumption];
-    invariants = [State::type_ok, State::safe];
+    invariants = [
+        State::type_ok,
+        State::safe,
+    ];
     constraints = [State::state_constraint];
-    properties = [State::quiescence, State::live];
+    properties = [
+        State::quiescence,
+        State::live,
+    ];
 }

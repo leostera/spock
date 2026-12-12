@@ -5,10 +5,11 @@
 // every sequence of 1 to 4 values from 1 to 3.
 
 const VALUES: Set<Int>;
-
 const MAX_SEQ_LEN: Int;
 
-type Pc = | A | Done
+type Pc =
+    | A
+    | Done
 
 // MCQuicksort's ASSUME: MAX_SEQ_LEN is natural. ValAssump is the values' type.
 fn max_seq_len_is_natural() -> Bool {
@@ -26,10 +27,10 @@ struct State {
 // MCQuicksort's LimitedSeq without << >>: the sequences of values of length 1 to n.
 fn seqs(n: Int) -> Set<Seq<Int>> {
     if n == 1 {
-        { [v] for v in VALUES }
+        {[v] for v in VALUES}
     } else {
         let shorter = seqs(n - 1);
-        shorter | { s.push(v) for s in shorter, v in VALUES }
+        shorter | {s.push(v) for s in shorter, v in VALUES}
     }
 }
 
@@ -38,10 +39,7 @@ fn perms_of(s: Seq<Int>) -> Set<Seq<Int>> {
     if s.is_empty() {
         {[]}
     } else {
-        {
-            [s[i]] ++ t
-            for i in 0..s.len(), t in perms_of(s.slice(0, i) ++ s.slice(i + 1, s.len()))
-        }
+        {[s[i]] ++ t for i in 0..s.len(), t in perms_of(s.slice(0, i) ++ s.slice(i + 1, s.len()))}
     }
 }
 
@@ -49,22 +47,35 @@ fn perms_of(s: Seq<Int>) -> Set<Seq<Int>> {
 // value at or before the pivot p above a value after it.
 fn partitions(i: Set<Int>, p: Int, s: Seq<Int>) -> Set<Seq<Int>> {
     {
-        t
-        for t in perms_of(s)
-        if all k in 1..=s.len() { k in i || t[k - 1] == s[k - 1] }
-            && all k in i { exists j in i { t[k - 1] == s[j - 1] } }
-            && all k in i, j in i { k <= p && p < j ==> t[k - 1] <= t[j - 1] }
+        t for t in perms_of(s) if all k in 1..=s.len() {
+            k in i || t[k - 1] == s[k - 1]
+        }
+        && all k in i {
+            exists j in i {
+                t[k - 1] == s[j - 1]
+            }
+        }
+        && all k in i,
+        j in i {
+            k <= p && p < j ==> t[k - 1] <= t[j - 1]
+        }
     }
 }
 
 // Whether s is in Seq(Values) \ {<< >>}, with MCQuicksort's LimitedSeq as Seq.
 fn nonempty_of_values(s: Seq<Int>) -> Bool {
-    1 <= s.len() && s.len() <= MAX_SEQ_LEN && all x in s.elements() { x in VALUES }
+    1 <= s.len()
+    && s.len() <= MAX_SEQ_LEN
+    && all x in s.elements() {
+        x in VALUES
+    }
 }
 
 impl State {
     action init() -> State {
-        any seq in seqs(MAX_SEQ_LEN) { State { pc: A, seq, seq0: seq, u: {1..=seq.len()} } }
+        any seq in seqs(MAX_SEQ_LEN) {
+            State { pc: A, seq, seq0: seq, u: {1..=seq.len()} }
+        }
     }
 
     action a(self) -> State {
@@ -72,19 +83,29 @@ impl State {
         if !self.u.is_empty() {
             any i in self.u {
                 if i.len() == 1 {
-                    Self { ..self, u: self.u - {i} }
+                    Self {
+                        ..self,
+                        u: self.u - {i},
+                    }
                 } else {
                     any p in i.min()..i.max() {
                         let i1 = i.min()..=p;
                         let i2 = p + 1..=i.max();
                         any newseq in partitions(i, p, self.seq) {
-                            Self { ..self, seq: newseq, u: (self.u - {i}) | {i1, i2} }
+                            Self {
+                                ..self,
+                                seq: newseq,
+                                u: (self.u - {i}) | {i1, i2},
+                            }
                         }
                     }
                 }
             }
         } else {
-            Self { ..self, pc: Done }
+            Self {
+                ..self,
+                pc: Done,
+            }
         }
     }
 
@@ -98,7 +119,8 @@ impl State {
     }
 
     fn sorted(self) -> Bool {
-        all p in 1..=self.seq.len(), q in 1..=self.seq.len() {
+        all p in 1..=self.seq.len(),
+        q in 1..=self.seq.len() {
             p < q ==> self.seq[p - 1] <= self.seq[q - 1]
         }
     }
@@ -110,41 +132,59 @@ impl State {
     // The intervals to sort, and each position outside them on its own.
     fn uv(self) -> Set<Set<Int>> {
         let covered = self.u.flatten();
-        self.u | { {i} for i in 1..=self.seq.len() if !(i in covered) }
+        self.u | {{i} for i in 1..=self.seq.len() if !(i in covered)}
     }
 
     // TLA+'s membership in DomainPartitions: disjoint intervals that cover the positions.
     fn is_domain_partition(self, dp: Set<Set<Int>>) -> Bool {
         let n = self.seq0.len();
-        all i in dp { i <= 1..=n }
-            && dp.flatten() == 1..=n
-            && all i in dp { exists mn in 1..=n, mx in 1..=n { i == mn..=mx } }
-            && all i in dp, j in dp { i != j ==> (i & j).is_empty() }
+        all i in dp {
+            i <= 1..=n
+        }
+        && dp.flatten() == 1..=n
+        && all i in dp {
+            exists mn in 1..=n,
+            mx in 1..=n {
+                i == mn..=mx
+            }
+        }
+        && all i in dp,
+        j in dp {
+            i != j ==> (i & j).is_empty()
+        }
     }
 
     fn rel_sorted(self, i: Set<Int>, j: Set<Int>) -> Bool {
-        all x in i, y in j { x < y ==> self.seq[x - 1] <= self.seq[y - 1] }
+        all x in i,
+        y in j {
+            x < y ==> self.seq[x - 1] <= self.seq[y - 1]
+        }
     }
 
     fn type_ok(self) -> Bool {
         nonempty_of_values(self.seq)
-            && nonempty_of_values(self.seq0)
-            && all i in self.u { !i.is_empty() && i <= 1..=self.seq0.len() }
+        && nonempty_of_values(self.seq0)
+        && all i in self.u {
+            !i.is_empty() && i <= 1..=self.seq0.len()
+        }
     }
 
     // The inductive invariant of the proof.
     fn inv(self) -> Bool {
         let uv = self.uv();
         self.type_ok()
-            && (self.pc == Done ==> self.u.is_empty())
-            && self.is_domain_partition(uv)
-            && self.seq in perms_of(self.seq0)
-            && uv.flatten() == 1..=self.seq0.len()
-            && all i in uv, j in uv { i != j ==> self.rel_sorted(i, j) }
+        && (self.pc == Done ==> self.u.is_empty())
+        && self.is_domain_partition(uv)
+        && self.seq in perms_of(self.seq0)
+        && uv.flatten() == 1..=self.seq0.len()
+        && all i in uv,
+        j in uv {
+            i != j ==> self.rel_sorted(i, j)
+        }
     }
 
     fn termination() -> Temporal {
-        eventually(|s: State| s.pc == Done)
+        eventually(fn(s: State) { s.pc == Done })
     }
 }
 
@@ -154,7 +194,11 @@ model three_values {
     init = State::init;
     next = State::next;
     assumptions = [max_seq_len_is_natural];
-    invariants = [State::p_correct, State::type_ok, State::inv];
+    invariants = [
+        State::p_correct,
+        State::type_ok,
+        State::inv,
+    ];
     properties = [State::termination];
     fairness = [weakly_fair(State::next)];
 }

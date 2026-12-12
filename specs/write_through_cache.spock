@@ -17,7 +17,11 @@ type Val;
 // The longest the queue to main memory gets.
 const Q_LEN: Int;
 
-use internal_memory { type Proc = Proc; type Adr = Adr; type Val = Val; }
+use internal_memory {
+    type Proc = Proc;
+    type Adr = Adr;
+    type Val = Val;
+}
 
 // The requests and buffers are the internal memory's.
 type Request = internal_memory::Request;
@@ -46,7 +50,7 @@ struct State {
 }
 
 fn requests() -> Set<Request> {
-    { Rd { adr } for adr: Adr } | { Wr { adr, val } for adr: Adr, val: Val }
+    {Rd { adr } for adr: Adr} | {Wr { adr, val } for adr: Adr, val: Val}
 }
 
 // Memory with the writes in a queue done, in order.
@@ -64,14 +68,16 @@ fn written(mem: Map<Adr, Val>, q: Seq<(Proc, Request)>) -> Map<Adr, Val> {
 impl State {
     // MCInitMemInt is the interface holding a processor and NoVal.
     action init() -> State {
-        let wmem = one_of(maps({ a for a: Adr }, { v for v: Val }));
-        let p = choose p: Proc { true };
+        let wmem = one_of(maps({a for a: Adr}, {v for v: Val}));
+        let p = choose p: Proc {
+            true
+        };
         State {
             mem_int: (p, NoVal),
             wmem,
-            ctl: { p -> Rdy for p: Proc },
-            buf: { p -> NoVal for p: Proc },
-            cache: { p -> { a -> None for a: Adr } for p: Proc },
+            ctl: {p -> Rdy for p: Proc},
+            buf: {p -> NoVal for p: Proc},
+            cache: {p -> {a -> None for a: Adr} for p: Proc},
             mem_q: [],
         }
     }
@@ -95,7 +101,11 @@ impl State {
 
     action rsp(self, p: Proc) -> State {
         require self.ctl[p] == Done;
-        Self { ..self, mem_int: (p, self.buf[p]), ctl: self.ctl.update(p, Rdy) }
+        Self {
+            ..self,
+            mem_int: (p, self.buf[p]),
+            ctl: self.ctl.update(p, Rdy),
+        }
     }
 
     // A busy or waiting processor's buffer holds its request.
@@ -103,14 +113,22 @@ impl State {
         require self.ctl[p] == Busy;
         require let Req(Rd { adr }) = self.buf[p];
         require self.cache[p][adr] == None && self.mem_q.len() < Q_LEN;
-        Self { ..self, mem_q: self.mem_q.push((p, Rd { adr })), ctl: self.ctl.update(p, Waiting) }
+        Self {
+            ..self,
+            mem_q: self.mem_q.push((p, Rd { adr })),
+            ctl: self.ctl.update(p, Waiting),
+        }
     }
 
     action do_rd(self, p: Proc) -> State {
         require self.ctl[p] == Busy || self.ctl[p] == Waiting;
         require let Req(Rd { adr }) = self.buf[p];
         require let Some(v) = self.cache[p][adr];
-        Self { ..self, buf: self.buf.update(p, Value(v)), ctl: self.ctl.update(p, Done) }
+        Self {
+            ..self,
+            buf: self.buf.update(p, Value(v)),
+            ctl: self.ctl.update(p, Done),
+        }
     }
 
     action do_wr(self, p: Proc) -> State {
@@ -122,8 +140,7 @@ impl State {
                 self.cache[q].update(adr, Some(val))
             } else {
                 self.cache[q]
-            }
-            for q: Proc
+            } for q: Proc
         };
         Self {
             ..self,
@@ -137,7 +154,11 @@ impl State {
     action mem_q_wr(self) -> State {
         require !self.mem_q.is_empty();
         require let Wr { adr, val } = self.mem_q.head().1;
-        Self { ..self, wmem: self.wmem.update(adr, val), mem_q: self.mem_q.tail() }
+        Self {
+            ..self,
+            wmem: self.wmem.update(adr, val),
+            mem_q: self.mem_q.tail(),
+        }
     }
 
     action mem_q_rd(self) -> State {
@@ -153,20 +174,23 @@ impl State {
     // A waiting processor's buffer holds the read it waits for.
     action evict(self, p: Proc, a: Adr) -> State {
         require self.ctl[p] == Waiting ==> self.buf[p] != Req(Rd { adr: a });
-        Self { ..self, cache: self.cache.update(p, self.cache[p].update(a, None)) }
+        Self {
+            ..self,
+            cache: self.cache.update(p, self.cache[p].update(a, None)),
+        }
     }
 
     action next(self) -> State {
         any {
             any p: Proc {
-                any {
-                    self.req(p),
-                    self.rsp(p),
-                    self.rd_miss(p),
-                    self.do_rd(p),
-                    self.do_wr(p),
-                    any a: Adr { self.evict(p, a) },
-                }
+                self.req(p),
+                self.rsp(p),
+                self.rd_miss(p),
+                self.do_rd(p),
+                self.do_wr(p),
+                any a: Adr {
+                    self.evict(p, a)
+                },
             },
             self.mem_q_wr(),
             self.mem_q_rd(),
@@ -184,12 +208,12 @@ impl State {
     // LiveWriteThroughCache's QCond: the queue is full or holds a read.
     fn q_cond(self) -> Bool {
         self.mem_q.len() == Q_LEN
-            || exists (q, r) in self.mem_q.elements() {
-                match r {
-                    Rd { adr } => true,
-                    Wr { adr, val } => false,
-                }
+        || exists (q, r) in self.mem_q.elements() {
+            match r {
+                Rd { adr } => true,
+                Wr { adr, val } => false,
             }
+        }
     }
 
     action mem_q_wr_if_q_cond(self) -> State {
@@ -206,13 +230,15 @@ impl State {
         internal_memory::State {
             mem_int: self.mem_int,
             mem: self.vmem(),
-            ctl: { p -> as_internal_ctl(self.ctl[p]) for p: Proc },
+            ctl: {p -> as_internal_ctl(self.ctl[p]) for p: Proc},
             buf: self.buf,
         }
     }
 
     fn coherence(self) -> Bool {
-        all p: Proc, q: Proc, a: Adr {
+        all p: Proc,
+        q: Proc,
+        a: Adr {
             let (x, y) = (self.cache[p][a], self.cache[q][a]);
             x != None && y != None ==> x == y
         }
@@ -249,8 +275,12 @@ model live {
     next = State::next;
     assumptions = [q_len_is_positive];
     fairness = [
-        all p: Proc { weakly_fair(|s: State| s.rsp_or_do_rd(p)) },
-        all p: Proc { strongly_fair(|s: State| s.rd_miss_or_do_wr(p)) },
+        all p: Proc {
+            weakly_fair(fn(s: State) { s.rsp_or_do_rd(p) })
+        },
+        all p: Proc {
+            strongly_fair(fn(s: State) { s.rd_miss_or_do_wr(p) })
+        },
         weakly_fair(State::serve_mem_q),
     ];
     refines = [

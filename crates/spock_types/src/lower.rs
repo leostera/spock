@@ -13,6 +13,8 @@ use spock_syntax::{
 
 type R<T> = Result<T, Diagnostic>;
 
+pub(super) const PIPE_CLOSURE_ERR: &str = "`|...|` closure syntax was replaced by `fn(...) { ... }`; run `spock fmt` to migrate automatically";
+
 fn err<T>(span: Span, message: impl Into<String>) -> R<T> {
     Err(Diagnostic::new(span, message))
 }
@@ -3106,7 +3108,10 @@ impl<'a> Lowerer<'a> {
             ExprKind::Within { .. } => {
                 err(span, "within(k) bounds a temporal property, not a value")
             }
-            ExprKind::Closure { params, ret, body } => {
+            ExprKind::Closure { style, params, ret, body } => {
+                if *style == ast::ClosureStyle::Pipe {
+                    return err(span, PIPE_CLOSURE_ERR);
+                }
                 self.lower_closure_expr(b, params, ret.as_ref(), body, want, span)
             }
             ExprKind::Try(_) => {
@@ -6964,7 +6969,10 @@ impl<'a> Lowerer<'a> {
             ExprKind::Block(block) if block.stmts.is_empty() => {
                 self.temporal_in(b, &block.tail, state, depth, around, changes)
             }
-            ExprKind::Closure { params, body, .. } => {
+            ExprKind::Closure { style, params, body, .. } => {
+                if *style == ast::ClosureStyle::Pipe {
+                    return err(e.span, PIPE_CLOSURE_ERR);
+                }
                 if params.len() == 2 {
                     step_predicate(e.span, around)?;
                 }
@@ -7185,24 +7193,30 @@ impl<'a> Lowerer<'a> {
                             );
                         }
                     },
-                    ExprKind::Closure { params, body, .. } => {
+                    ExprKind::Closure { style, params, body, .. } => {
+                        if *style == ast::ClosureStyle::Pipe {
+                            return err(action_arg.span, PIPE_CLOSURE_ERR);
+                        }
                         self.lift_action(b, params, body, state)?
                     }
                     _ => {
                         return err(
                             action_arg.span,
-                            "a fairness takes an action: `State::next` or `|s: State| s.step(p)`",
+                            "a fairness takes an action: `State::next` or `fn(s: State) { s.step(p) }`",
                         );
                     }
                 };
                 let changes = match changes_arg {
                     Some(arg) => {
-                        let ExprKind::Closure { params, body, .. } = &arg.kind else {
+                        let ExprKind::Closure { style, params, body, .. } = &arg.kind else {
                             return err(
                                 arg.span,
-                                "changes takes a closure: `|s: State| (s.x, s.y)`",
+                                "changes takes a closure: `fn(s: State) { (s.x, s.y) }`",
                             );
                         };
+                        if *style == ast::ClosureStyle::Pipe {
+                            return err(arg.span, PIPE_CLOSURE_ERR);
+                        }
                         if params.len() != 1 {
                             return err(arg.span, "changes takes one state");
                         }

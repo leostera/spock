@@ -10,7 +10,10 @@ type Client;
 
 type Resource;
 
-use scheduling_allocator { type Client = Client; type Resource = Resource; }
+use scheduling_allocator {
+    type Client = Client;
+    type Resource = Resource;
+}
 
 // A message between client clt and the allocator, about resources rsrc.
 struct Msg {
@@ -35,21 +38,17 @@ struct State {
 
 // The resources of the messages of client c.
 fn in_transit(msgs: Set<Msg>, c: Client) -> Set<Set<Resource>> {
-    { m.rsrc for m in msgs if m.clt == c }
+    {m.rsrc for m in msgs if m.clt == c}
 }
 
 // Every order of the elements of s.
 fn perm_seqs(s: Set<Client>) -> Set<Seq<Client>> {
-    if s.is_empty() {
-        {[]}
-    } else {
-        { sq.push(x) for x in s, sq in perm_seqs(s - {x}) }
-    }
+    if s.is_empty() { {[]} } else { {sq.push(x) for x in s, sq in perm_seqs(s - {x})} }
 }
 
 impl State {
     fn available(self) -> Set<Resource> {
-        { r for r: Resource } - { self.alloc[c] for c: Client }.flatten()
+        {r for r: Resource} - {self.alloc[c] for c: Client}.flatten()
     }
 
     fn scheduled(self) -> Set<Client> {
@@ -57,16 +56,16 @@ impl State {
     }
 
     fn to_schedule(self) -> Set<Client> {
-        { c for c: Client if !self.unsat[c].is_empty() && !(c in self.scheduled()) }
+        {c for c: Client if !self.unsat[c].is_empty() && !(c in self.scheduled())}
     }
 
     action init() -> State {
         State {
-            unsat: { c -> {} for c: Client },
-            alloc: { c -> {} for c: Client },
+            unsat: {c -> {} for c: Client},
+            alloc: {c -> {} for c: Client},
             sched: [],
-            requests: { c -> {} for c: Client },
-            holding: { c -> {} for c: Client },
+            requests: {c -> {} for c: Client},
+            holding: {c -> {} for c: Client},
             request_msgs: {},
             allocate_msgs: {},
             return_msgs: {},
@@ -99,7 +98,9 @@ impl State {
         require !s.is_empty() && s <= self.available() & self.unsat[c];
         any i in 0..self.sched.len() {
             require self.sched[i] == c;
-            require all j in 0..i { (self.unsat[self.sched[j]] & s).is_empty() };
+            require all j in 0..i {
+                (self.unsat[self.sched[j]] & s).is_empty()
+            };
             let sched = if s == self.unsat[c] {
                 self.sched.slice(0, i) ++ self.sched.slice(i + 1, self.sched.len())
             } else {
@@ -148,17 +149,27 @@ impl State {
     action schedule(self) -> State {
         let to_schedule = self.to_schedule();
         require !to_schedule.is_empty();
-        any sq in perm_seqs(to_schedule) { Self { ..self, sched: self.sched ++ sq } }
+        any sq in perm_seqs(to_schedule) {
+            Self {
+                ..self,
+                sched: self.sched ++ sq,
+            }
+        }
     }
 
     action next(self) -> State {
         any {
-            any c: Client, s: Set<Resource> {
-                any { self.request(c, s), self.allocate(c, s), self.release(c, s) }
+            any c: Client,
+            s: Set<Resource> { self.request(c, s), self.allocate(c, s), self.release(c, s) },
+            any m in self.request_msgs {
+                self.r_req(m)
             },
-            any m in self.request_msgs { self.r_req(m) },
-            any m in self.allocate_msgs { self.r_alloc(m) },
-            any m in self.return_msgs { self.r_ret(m) },
+            any m in self.allocate_msgs {
+                self.r_alloc(m)
+            },
+            any m in self.return_msgs {
+                self.r_ret(m)
+            },
             self.schedule(),
         }
     }
@@ -170,39 +181,46 @@ impl State {
     }
 
     fn resource_mutex(self) -> Bool {
-        all c1: Client, c2: Client {
+        all c1: Client,
+        c2: Client {
             !(self.holding[c1] & self.holding[c2]).is_empty() ==> c1 == c2
         }
     }
 
     fn prev_resources(self, i: Int) -> Set<Resource> {
-        self.available()
-            | { self.unsat[self.sched[j]] | self.alloc[self.sched[j]] for j in 0..i }.flatten()
-            | { self.alloc[c] for c: Client if !(c in self.scheduled()) }.flatten()
+        self.available() | {
+            self.unsat[self.sched[j]] | self.alloc[self.sched[j]] for j in 0..i
+        }.flatten() | {self.alloc[c] for c: Client if !(c in self.scheduled())}.flatten()
     }
 
     // SchedulingAllocator's AllocatorInvariant.
     fn allocator_invariant(self) -> Bool {
         let n = self.sched.len();
-        all i in 0..n { !self.unsat[self.sched[i]].is_empty() }
-            && all c in self.to_schedule() { !self.unsat[c].is_empty() }
-            && all i in 0..n, j in 0..i {
-                (self.alloc[self.sched[i]] & self.unsat[self.sched[j]]).is_empty()
-            }
-            && all i in 0..n { self.unsat[self.sched[i]] <= self.prev_resources(i) }
+        all i in 0..n {
+            !self.unsat[self.sched[i]].is_empty()
+        }
+        && all c in self.to_schedule() {
+            !self.unsat[c].is_empty()
+        }
+        && all i in 0..n,
+        j in 0..i {
+            (self.alloc[self.sched[i]] & self.unsat[self.sched[j]]).is_empty()
+        }
+        && all i in 0..n {
+            self.unsat[self.sched[i]] <= self.prev_resources(i)
+        }
     }
 
     fn invariant(self) -> Bool {
         self.allocator_invariant()
-            && all c: Client {
-                let requested = in_transit(self.request_msgs, c);
-                let allocated = in_transit(self.allocate_msgs, c);
-                let returned = in_transit(self.return_msgs, c);
-                requested.len() <= 1
-                    && self.requests[c]
-                        == self.unsat[c] | requested.flatten() | allocated.flatten()
-                    && self.alloc[c] == self.holding[c] | allocated.flatten() | returned.flatten()
-            }
+        && all c: Client {
+            let requested = in_transit(self.request_msgs, c);
+            let allocated = in_transit(self.allocate_msgs, c);
+            let returned = in_transit(self.return_msgs, c);
+            requested.len() <= 1
+            && self.requests[c] == self.unsat[c] | requested.flatten() | allocated.flatten()
+            && self.alloc[c] == self.holding[c] | allocated.flatten() | returned.flatten()
+        }
     }
 
     // AllocatorImplementation's Sched: the scheduling allocator's state is the allocator's.
@@ -212,17 +230,30 @@ impl State {
 
     fn liveness() -> Fairness {
         [
-            all c: Client { weakly_fair(|s: State| s.release_all(c)) },
-            all c: Client { weakly_fair(|s: State| any r: Set<Resource> { s.allocate(c, r) }) },
+            all c: Client {
+                weakly_fair(fn(s: State) { s.release_all(c) })
+            },
+            all c: Client {
+                weakly_fair(
+                    fn(s: State) {
+                        any r: Set<Resource> {
+                            s.allocate(c, r)
+                        }
+                    }
+                )
+            },
             weakly_fair(State::schedule),
-            all c: Client, r: Set<Resource> {
-                weakly_fair(|s: State| s.r_req(Msg { clt: c, rsrc: r }))
+            all c: Client,
+            r: Set<Resource> {
+                weakly_fair(fn(s: State) { s.r_req(Msg { clt: c, rsrc: r }) })
             },
-            all c: Client, r: Set<Resource> {
-                weakly_fair(|s: State| s.r_alloc(Msg { clt: c, rsrc: r }))
+            all c: Client,
+            r: Set<Resource> {
+                weakly_fair(fn(s: State) { s.r_alloc(Msg { clt: c, rsrc: r }) })
             },
-            all c: Client, r: Set<Resource> {
-                weakly_fair(|s: State| s.r_ret(Msg { clt: c, rsrc: r }))
+            all c: Client,
+            r: Set<Resource> {
+                weakly_fair(fn(s: State) { s.r_ret(Msg { clt: c, rsrc: r }) })
             },
         ]
     }
@@ -233,7 +264,10 @@ model three_clients {
     type Resource = {r1, r2};
     init = State::init;
     next = State::next;
-    invariants = [State::resource_mutex, State::invariant];
+    invariants = [
+        State::resource_mutex,
+        State::invariant,
+    ];
     fairness = State::liveness;
     refines = [scheduling_allocator::main via State::as_scheduling];
 }

@@ -7,7 +7,7 @@ type Value;
 
 // ValueNonempty: there is a value.
 fn value_nonempty() -> Bool {
-    !{ v for v: Value }.is_empty()
+    !{v for v: Value}.is_empty()
 }
 
 struct State {
@@ -22,7 +22,7 @@ impl State {
     // Paxos/MCConsensus's ISpec starts in every state where the invariant holds, so TLC
     // checks that it is inductive.
     action init_inv() -> State {
-        any chosen in { v for v: Value }.subsets() {
+        any chosen in {v for v: Value}.subsets() {
             let s = State { chosen };
             require s.inv();
             s
@@ -31,7 +31,9 @@ impl State {
 
     action next(self) -> State {
         require self.chosen.is_empty();
-        any v: Value { State { chosen: {v} } }
+        any v: Value {
+            State { chosen: {v} }
+        }
     }
 
     fn inv(self) -> Bool {
@@ -39,7 +41,7 @@ impl State {
     }
 
     fn success() -> Temporal {
-        eventually(|s: State| !s.chosen.is_empty())
+        eventually(fn(s: State) { !s.chosen.is_empty() })
     }
 }
 

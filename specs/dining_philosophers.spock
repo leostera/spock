@@ -21,11 +21,13 @@ fn n_is_pos_nat() -> Bool {
 }
 
 fn forks_distinct() -> Bool {
-    all p: P { right_fork(p) != left_fork(p) }
+    all p: P {
+        right_fork(p) != left_fork(p)
+    }
 }
 
 fn forks_covered() -> Bool {
-    { right_fork(p) for p: P } == { p for p: P }
+    {right_fork(p) for p: P} == {p for p: P}
 }
 
 struct State {
@@ -37,7 +39,7 @@ struct State {
 
 impl State {
     action init() -> State {
-        State { philosophers: { p -> {} for p: P }, forks: { f for f: P } }
+        State { philosophers: {p -> {} for p: P}, forks: {f for f: P} }
     }
 
     action take_left(self, p: P) -> State {
@@ -70,9 +72,7 @@ impl State {
     }
 
     action next(self) -> State {
-        any p: P {
-            any { self.take_left(p), self.take_right(p), self.release(p) }
-        }
+        any p: P { self.take_left(p), self.take_right(p), self.release(p) }
     }
 
     fn eating(self, p: P) -> Bool {
@@ -84,17 +84,33 @@ impl State {
     }
 
     fn no_livelock() -> Temporal {
-        always(eventually(|s: State| exists p: P { s.eating(p) }))
+        always(
+            eventually(
+                fn(s: State) {
+                    exists p: P {
+                        s.eating(p)
+                    }
+                }
+            )
+        )
     }
 
     fn no_starvation() -> Temporal {
-        all p: P { always(eventually(|s: State| s.eating(p))) }
+        all p: P {
+            always(eventually(fn(s: State) { s.eating(p) }))
+        }
     }
 
     fn fairness() -> Fairness {
-        [all p: P {
-            strongly_fair(|s: State| any { s.take_left(p), s.take_right(p), s.release(p) })
-        }]
+        [
+            all p: P {
+                strongly_fair(
+                    fn(s: State) {
+                        any { s.take_left(p), s.take_right(p), s.release(p) }
+                    }
+                )
+            },
+        ]
     }
 }
 
@@ -102,9 +118,16 @@ model five {
     const N = 5;
     init = State::init;
     next = State::next;
-    assumptions = [n_is_pos_nat, forks_distinct, forks_covered];
+    assumptions = [
+        n_is_pos_nat,
+        forks_distinct,
+        forks_covered,
+    ];
     invariants = [State::no_deadlock];
-    properties = [State::no_livelock, State::no_starvation];
+    properties = [
+        State::no_livelock,
+        State::no_starvation,
+    ];
     fairness = State::fairness;
 }
 
@@ -113,5 +136,9 @@ model anim {
     const N = 5;
     init = State::init;
     next = State::next;
-    assumptions = [n_is_pos_nat, forks_distinct, forks_covered];
+    assumptions = [
+        n_is_pos_nat,
+        forks_distinct,
+        forks_covered,
+    ];
 }

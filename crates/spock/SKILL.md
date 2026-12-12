@@ -115,7 +115,7 @@ impl State {
     }
 
     fn all_done() -> Temporal {
-        eventually(|s: State| s.done.len() == JOBS)
+        eventually(fn(s: State) { s.done.len() == JOBS })
     }
 }
 
@@ -136,7 +136,7 @@ model finishes {
     init = State::init;
     next = State::next;
     properties = [State::all_done];
-    fairness = [weakly_fair(|s: State| s.next())];
+    fairness = [weakly_fair(fn(s: State) { s.next() })];
     deadlock = false;
 }
 ```
@@ -342,14 +342,14 @@ fn safe(self) -> Bool { .. }                      // an invariant
 fn grows(self, next: State) -> Bool { .. }        // a step property, of every step
 fn progress() -> Temporal {                       // a temporal property
     all p: Proc {
-        leads_to(|s: State| s.pc[p] == Wait, |s: State| s.pc[p] == Critical)
+        leads_to(fn(s: State) { s.pc[p] == Wait }, fn(s: State) { s.pc[p] == Critical })
     }
 }
 ```
 
 Temporal formulas are built with `always(..)`, `eventually(..)`, `leads_to(a, b)`, `!`, `&&`,
-`||` and `==>`, over closures of a state, `|s: State| ..`. A closure of a step,
-`|s: State, next: State| ..`, needs `always` or `eventually` around it.
+`||` and `==>`, over closures of a state, `fn(s: State) { .. }`. A closure of a step,
+`fn(s: State, next: State) { .. }`, needs `always` or `eventually` around it.
 
 For questions about alternative futures, a branching-time property is checked at **every
 initial state** on the complete graph. `possibly(P)` means some path reaches `P`;
@@ -390,7 +390,7 @@ A model picks the values to check with and what must hold. A file may have sever
 | `invariants = [State::safe];` | functions of a state that must hold in every state reached |
 | `step_properties = [State::grows];` | functions of a step that must hold of every step |
 | `properties = [State::all_done];` | temporal properties |
-| `fairness = [weakly_fair(\|s: State\| s.next())];` | which actions must eventually take a step |
+| `fairness = [weakly_fair(fn(s: State) { s.next() })];` | which actions must eventually take a step |
 | `assumptions = [enough_jobs];` | `fn() -> Bool` of the constants, checked first |
 | `constraints = [State::bounded];` | states outside one are checked, but not explored |
 | `step_constraints = [State::fair_step];` | a step outside one is checked, but the state it reaches isn't explored |
@@ -407,7 +407,7 @@ A model picks the values to check with and what must hold. A file may have sever
 - **Fairness.** `weakly_fair(a)` is TLA+'s `WF`: an action that stays enabled eventually
   takes a step. `strongly_fair(a)` is `SF`: an action enabled again and again eventually
   takes one. For each process, write
-  `fairness = [all p: Proc { weakly_fair(|s: State| s.step(p)) }];`.
+  `fairness = [all p: Proc { weakly_fair(fn(s: State) { s.step(p) }) }];`.
 - **Deadlock and terminal states.** Deadlock is checked by default: a reachable state with
   no step is a violation. Set `terminal = State::is_done;` when valid terminal states may
   stop (without writing a manual `action done` stutter) while unexpected deadlocks must
@@ -614,8 +614,9 @@ and engine, depend on `spock_trace` with `default-features = false`.
   the check may miss states, as in TLC.
 - **Untyped empty values.** `{}`, `[]` and `None` need a place that gives their type. Write
   `let e: Set<Int> = {};`, or put them in a field, a parameter or a result.
-- **Braces around one value make a set.** `|s: State| { s.x > 0 }` is a set of one `Bool`.
-  Write `|s: State| s.x > 0`, and group with parentheses. In a `match` arm, braces start a
+- **Braces around one value make a set.** `let x = { s.x > 0 };` is a set of one `Bool`
+  (outside `fn(...) { ... }`, `if`, `match`, `all`/`exists`, and `any` blocks). Group expressions
+  with parentheses. In a `match` arm, braces start a
   block, so a set there is `({ .. })`.
 - **Sequences index from 0,** and there is no sequence comprehension. Subset is `<=`.
 - **Atoms belong to models.** A spec can't name a model's atoms, such as `w1`, but a model's

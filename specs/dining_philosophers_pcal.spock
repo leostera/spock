@@ -13,7 +13,10 @@ struct Fork {
     clean: Bool,
 }
 
-type Pc = | Loop | Eat | Think
+type Pc =
+    | Loop
+    | Eat
+    | Think
 
 // DiningPhilosophersPCal's ASSUME: one philosopher at least.
 fn np_is_positive() -> Bool {
@@ -49,9 +52,9 @@ fn share_fork(p: Int, q: Int) -> Bool {
 impl State {
     action init() -> State {
         State {
-            forks: { f -> Fork { holder: if f == 2 { 1 } else { f }, clean: false } for f: Phil },
-            pc: { p -> Loop for p: Phil },
-            hungry: { p -> true for p: Phil },
+            forks: {f -> Fork { holder: if f == 2 { 1 } else { f }, clean: false } for f: Phil},
+            pc: {p -> Loop for p: Phil},
+            hungry: {p -> true for p: Phil},
         }
     }
 
@@ -71,12 +74,20 @@ impl State {
             self.forks
         };
         let pc = if !self.hungry[p] { Think } else if self.can_eat(p) { Eat } else { Loop };
-        Self { ..self, forks, pc: self.pc.update(p, pc) }
+        Self {
+            ..self,
+            forks,
+            pc: self.pc.update(p, pc),
+        }
     }
 
     action think(self, p: Phil) -> State {
         require self.pc[p] == Think;
-        Self { ..self, hungry: self.hungry.update(p, true), pc: self.pc.update(p, Loop) }
+        Self {
+            ..self,
+            hungry: self.hungry.update(p, true),
+            pc: self.pc.update(p, Loop),
+        }
     }
 
     action eat(self, p: Phil) -> State {
@@ -84,9 +95,20 @@ impl State {
         Self {
             ..self,
             hungry: self.hungry.update(p, false),
-            forks: self.forks
-                .update(left_fork(p), Fork { ..self.forks[left_fork(p)], clean: false })
-                .update(right_fork(p), Fork { ..self.forks[right_fork(p)], clean: false }),
+            forks:
+                self.forks.update(
+                    left_fork(p),
+                    Fork {
+                        ..self.forks[left_fork(p)],
+                        clean: false,
+                    }
+                ).update(
+                    right_fork(p),
+                    Fork {
+                        ..self.forks[right_fork(p)],
+                        clean: false,
+                    }
+                ),
             pc: self.pc.update(p, Loop),
         }
     }
@@ -96,17 +118,22 @@ impl State {
     }
 
     action next(self) -> State {
-        any p: Phil { self.philosopher(p) }
+        any p: Phil {
+            self.philosopher(p)
+        }
     }
 
     fn exclusive_access(self) -> Bool {
-        all p: Phil, q: Phil {
+        all p: Phil,
+        q: Phil {
             p != q && share_fork(p, q) ==> !(self.pc[p] == Eat && self.pc[q] == Eat)
         }
     }
 
     fn nobody_starves() -> Temporal {
-        all p: Phil { always(eventually(|s: State| !s.hungry[p])) }
+        all p: Phil {
+            always(eventually(fn(s: State) { !s.hungry[p] }))
+        }
     }
 }
 
@@ -117,5 +144,9 @@ model five {
     assumptions = [np_is_positive];
     invariants = [State::exclusive_access];
     properties = [State::nobody_starves];
-    fairness = [all p: Phil { weakly_fair(|s: State| s.philosopher(p)) }];
+    fairness = [
+        all p: Phil {
+            weakly_fair(fn(s: State) { s.philosopher(p) })
+        },
+    ];
 }

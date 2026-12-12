@@ -9,7 +9,9 @@ struct State {
 
 impl State {
     action init() -> State {
-        any hr in 1..=12 { State { hr } }
+        any hr in 1..=12 {
+            State { hr }
+        }
     }
 
     action next(self) -> State {
@@ -28,12 +30,14 @@ impl State {
 
     // LiveHourClock's AlwaysTick: infinitely many steps are HCnxt steps that change hr.
     fn always_tick() -> Temporal {
-        always(eventually(|s: State, next: State| s.hc_nxt(next) && next.hr != s.hr))
+        always(eventually(fn(s: State, next: State) { s.hc_nxt(next) && next.hr != s.hr }))
     }
 
     // LiveHourClock's AllTimes: the clock shows every hour infinitely often.
     fn all_times() -> Temporal {
-        all n in 1..=12 { always(eventually(|s: State| s.hr == n)) }
+        all n in 1..=12 {
+            always(eventually(fn(s: State) { s.hr == n }))
+        }
     }
 }
 
@@ -54,5 +58,8 @@ model live {
     init = State::init;
     next = State::next;
     fairness = [weakly_fair(State::next)];
-    properties = [State::always_tick, State::all_times];
+    properties = [
+        State::always_tick,
+        State::all_times,
+    ];
 }

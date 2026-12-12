@@ -4,14 +4,21 @@
 // that it refines clean.tla (cleanSpec). TypeOK is the declared types and `type_ok`.
 
 const DNA: Int;
-
 const PRIMER: Int;
 
-use pcr_clean { const DNA = DNA; const PRIMER = PRIMER; }
+use pcr_clean {
+    const DNA = DNA;
+    const PRIMER = PRIMER;
+}
 
 type Tee = pcr_clean::Tee;
 
-type Stage = | Init | Ready | Annealed | Extended | Denatured
+type Stage =
+    | Init
+    | Ready
+    | Annealed
+    | Extended
+    | Denatured
 
 struct State {
     tee: Tee,
@@ -33,15 +40,7 @@ fn min(i: Int, j: Int) -> Int {
 
 impl State {
     action init() -> State {
-        State {
-            tee: Hot,
-            primer: PRIMER,
-            dna: DNA,
-            template: 0,
-            hybrid: 0,
-            stage: Init,
-            cycle: 0,
-        }
+        State { tee: Hot, primer: PRIMER, dna: DNA, template: 0, hybrid: 0, stage: Init, cycle: 0, }
     }
 
     action heat(self) -> State {
@@ -61,7 +60,11 @@ impl State {
     action cool(self) -> State {
         require self.tee == TooHot;
         require self.stage == Denatured;
-        Self { ..self, tee: Hot, stage: Ready }
+        Self {
+            ..self,
+            tee: Hot,
+            stage: Ready,
+        }
     }
 
     action anneal(self) -> State {
@@ -98,14 +101,14 @@ impl State {
 
     fn type_ok(self) -> Bool {
         self.primer >= 0
-            && self.dna >= 0
-            && self.template >= 0
-            && self.hybrid >= 0
-            && self.cycle >= 0
+        && self.dna >= 0
+        && self.template >= 0
+        && self.hybrid >= 0
+        && self.cycle >= 0
     }
 
     fn primer_depleted() -> Temporal {
-        eventually(|s: State| s.primer == 0)
+        eventually(fn(s: State) { s.primer == 0 })
     }
 
     // cleanInstance: clean.tla's variables of the same names, without the stage and cycle.

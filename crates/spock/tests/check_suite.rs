@@ -76,7 +76,7 @@ impl State {
     fn bounded(self) -> Bool { self.x <= 3 }
 
     fn reaches_three() -> Temporal {
-        eventually(|s: State| s.x == 3)
+        eventually(fn(s: State) { s.x == 3 })
     }
 }
 

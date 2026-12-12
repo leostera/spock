@@ -5,10 +5,12 @@
 // stages.tla (stagesSpec). TypeOK is the declared types and `type_ok`.
 
 const DNA: Int;
-
 const PRIMER: Int;
 
-use pcr_stages { const DNA = DNA; const PRIMER = PRIMER; }
+use pcr_stages {
+    const DNA = DNA;
+    const PRIMER = PRIMER;
+}
 
 type Tee = pcr_stages::Tee;
 
@@ -90,10 +92,8 @@ impl State {
                 + self.short_hybrid
                 + self.short_long_double
                 + self.tiny_short_double,
-            tiny_template: self.tiny_template
-                + self.tiny_hybrid
-                + self.tiny_short_double
-                + 2 * self.product,
+            tiny_template:
+                self.tiny_template + self.tiny_hybrid + self.tiny_short_double + 2 * self.product,
             stage: Denatured,
         }
     }
@@ -101,7 +101,11 @@ impl State {
     action cool(self) -> State {
         require self.tee == TooHot;
         require self.stage == Denatured;
-        Self { ..self, tee: Hot, stage: Ready }
+        Self {
+            ..self,
+            tee: Hot,
+            stage: Ready,
+        }
     }
 
     // k primers anneal, to l long, s short and t tiny templates.
@@ -109,10 +113,9 @@ impl State {
         require self.tee == Hot;
         require self.stage == Ready;
         any k in 1..=min(self.primer, self.templates()),
-            l in 0..=self.long_template,
-            s in 0..=self.short_template,
-            t in 0..=self.tiny_template
-        {
+        l in 0..=self.long_template,
+        s in 0..=self.short_template,
+        t in 0..=self.tiny_template {
             require l + s + t == k;
             Self {
                 ..self,
@@ -152,17 +155,17 @@ impl State {
 
     fn type_ok(self) -> Bool {
         self.primer >= 0
-            && self.cycle >= 0
-            && self.long_template >= 0
-            && self.short_template >= 0
-            && self.tiny_template >= 0
-            && self.long_hybrid >= 0
-            && self.short_hybrid >= 0
-            && self.tiny_hybrid >= 0
-            && self.long_long_double >= 0
-            && self.short_long_double >= 0
-            && self.tiny_short_double >= 0
-            && self.product >= 0
+        && self.cycle >= 0
+        && self.long_template >= 0
+        && self.short_template >= 0
+        && self.tiny_template >= 0
+        && self.long_hybrid >= 0
+        && self.short_hybrid >= 0
+        && self.tiny_hybrid >= 0
+        && self.long_long_double >= 0
+        && self.short_long_double >= 0
+        && self.tiny_short_double >= 0
+        && self.product >= 0
     }
 
     fn third_cycle_product(self) -> Bool {
@@ -170,7 +173,7 @@ impl State {
     }
 
     fn primer_depleted() -> Temporal {
-        eventually(|s: State| s.primer == 0)
+        eventually(fn(s: State) { s.primer == 0 })
     }
 
     // stagesInstance: stages.tla counts strands of every length together.
@@ -195,7 +198,10 @@ model five {
     const PRIMER = 5;
     init = State::init;
     next = State::next;
-    invariants = [State::type_ok, State::third_cycle_product];
+    invariants = [
+        State::type_ok,
+        State::third_cycle_product,
+    ];
     properties = [State::primer_depleted];
     fairness = [
         weakly_fair(State::anneal),

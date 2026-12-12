@@ -456,15 +456,20 @@ impl<'a> Lowerer<'a> {
     ) -> R<(ir::Expr, Ty)> {
         let span = arg.span;
         let lowered = match &arg.kind {
-            ast::ExprKind::Closure { params, ret, body } => self.lower_closure_expr_hints(
-                b,
-                params,
-                ret.as_ref(),
-                body,
-                Some(param_tys),
-                ret_hint,
-                span,
-            )?,
+            ast::ExprKind::Closure { style, params, ret, body } => {
+                if *style == ast::ClosureStyle::Pipe {
+                    return err(span, super::PIPE_CLOSURE_ERR);
+                }
+                self.lower_closure_expr_hints(
+                    b,
+                    params,
+                    ret.as_ref(),
+                    body,
+                    Some(param_tys),
+                    ret_hint,
+                    span,
+                )?
+            }
             ast::ExprKind::Path(path) => {
                 // First check locals (could hold a `fn(...) -> ...` value).
                 if let [name] = path.segments.as_slice()

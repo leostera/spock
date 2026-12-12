@@ -16,11 +16,15 @@ type Adr;
 type Val;
 
 const MAX_Q_LEN: Int;
-
 // MCInitMem: every address starts with the value CHOOSE picks.
-const INIT_VAL: Val = choose v: Val { true };
+const INIT_VAL: Val = choose v: Val {
+    true
+};
 
-type Op = | Rd | Wr | Free
+type Op =
+    | Rd
+    | Wr
+    | Free
 
 // A register's value: a request, or a free register's last value.
 struct RegValue {
@@ -37,7 +41,9 @@ type Order = Set<(OpId, OpId)>;
 
 // Where a read's value came from: a write, the operation at that place in its processor's
 // queue, or the initial memory.
-type Source = | InitWr | Write(Proc, Int)
+type Source =
+    | InitWr
+    | Write(Proc, Int)
 
 // An operation in a processor's queue. None is TLA+'s Done, an answered operation, and an
 // answered read has its source.
@@ -60,25 +66,25 @@ fn permutations(ids: Set<OpId>) -> Set<Seq<OpId>> {
     if ids.is_empty() {
         {[]}
     } else {
-        { { [o] ++ rest for rest in permutations(ids - {o}) } for o in ids }.flatten()
+        {{[o] ++ rest for rest in permutations(ids - {o})} for o in ids}.flatten()
     }
 }
 
 fn order_of(ops: Seq<OpId>) -> Order {
-    { (ops[i], ops[j]) for i in 0..ops.len(), j in 0..ops.len() if i < j }
+    {(ops[i], ops[j]) for i in 0..ops.len(), j in 0..ops.len() if i < j}
 }
 
 impl State {
     action init() -> State {
-        let free = { RegValue { adr: a, val: v, op: Free } for a: Adr, v: Val };
-        let files = maps({ p for p: Proc }, maps({ r for r: Reg }, free));
+        let free = {RegValue { adr: a, val: v, op: Free } for a: Adr, v: Val};
+        let files = maps({p for p: Proc}, maps({r for r: Reg}, free));
         any reg_file in files {
-            State { reg_file, op_q: { p -> [] for p: Proc }, op_order: {} }
+            State { reg_file, op_q: {p -> [] for p: Proc}, op_order: {} }
         }
     }
 
     fn op_ids(self) -> Set<OpId> {
-        { { (p, i) for i in 0..self.op_q[p].len() } for p: Proc }.flatten()
+        {{(p, i) for i in 0..self.op_q[p].len()} for p: Proc}.flatten()
     }
 
     fn entry(self, o: OpId) -> Entry {
@@ -88,12 +94,12 @@ impl State {
 
     // The writes to an address.
     fn writes_to(self, adr: Adr) -> Set<OpId> {
-        { o for o in self.op_ids() if self.entry(o).req.op == Wr && self.entry(o).req.adr == adr }
+        {o for o in self.op_ids() if self.entry(o).req.op == Wr && self.entry(o).req.adr == adr}
     }
 
     // Where read o may take its value from.
     fn good_source(self, o: OpId) -> Set<Source> {
-        {InitWr} | { Write(p, i) for (p, i) in self.writes_to(self.entry(o).req.adr) }
+        {InitWr} | {Write(p, i) for (p, i) in self.writes_to(self.entry(o).req.adr)}
     }
 
     fn source_val(self, src: Source) -> Val {
@@ -106,7 +112,8 @@ impl State {
     // No write to the read's address comes between its source and it in r.
     fn read_explained(self, r: Order, o: OpId, src: Source) -> Bool {
         !exists w in self.writes_to(self.entry(o).req.adr) {
-            (w, o) in r && match src {
+            (w, o) in r
+            && match src {
                 InitWr => true,
                 Write(p, i) => ((p, i), w) in r,
             }
@@ -119,22 +126,28 @@ impl State {
         exists ops in permutations(ids) {
             let r = order_of(ops);
             self.op_order <= r
-                && all oi in ids, oj in ids { oi.0 == oj.0 && oi.1 < oj.1 ==> (oi, oj) in r }
-                && all o in ids {
-                    match self.entry(o).source {
-                        None => true,
-                        Some(src) => self.read_explained(r, o, src),
-                    }
+            && all oi in ids,
+            oj in ids {
+                oi.0 == oj.0 && oi.1 < oj.1 ==> (oi, oj) in r
+            }
+            && all o in ids {
+                match self.entry(o).source {
+                    None => true,
+                    Some(src) => self.read_explained(r, o, src),
                 }
+            }
         }
     }
 
     // UpdateOpOrder: the memory commits to more of the order, which stays serializable.
     action update_op_order(self) -> State {
         let ids = self.op_ids();
-        let pairs = { (oi, oj) for oi in ids, oj in ids };
+        let pairs = {(oi, oj) for oi in ids, oj in ids};
         any more in (pairs - self.op_order).subsets() {
-            let s = Self { ..self, op_order: self.op_order | more };
+            let s = Self {
+                ..self,
+                op_order: self.op_order | more,
+            };
             require s.serializable();
             s
         }
@@ -152,7 +165,9 @@ impl State {
 
     // The place of register r's operation in p's queue.
     fn index_of(self, p: Proc, r: Reg) -> Int {
-        choose i in 0..self.op_q[p].len() { self.op_q[p][i].reg == Some(r) }
+        choose i in 0..self.op_q[p].len() {
+            self.op_q[p][i].reg == Some(r)
+        }
     }
 
     action respond_to_wr(self, p: Proc, r: Reg) -> State {
@@ -160,14 +175,28 @@ impl State {
         let idx = self.index_of(p, r);
         let s = Self {
             ..self,
-            reg_file: self.reg_file.update(p, self.reg_file[p].update(r, RegValue {
-                ..self.reg_file[p][r],
-                op: Free,
-            })),
-            op_q: self.op_q.update(p, self.op_q[p].update(idx, Entry {
-                ..self.op_q[p][idx],
-                reg: None,
-            })),
+            reg_file:
+                self.reg_file.update(
+                    p,
+                    self.reg_file[p].update(
+                        r,
+                        RegValue {
+                            ..self.reg_file[p][r],
+                            op: Free,
+                        }
+                    )
+                ),
+            op_q:
+                self.op_q.update(
+                    p,
+                    self.op_q[p].update(
+                        idx,
+                        Entry {
+                            ..self.op_q[p][idx],
+                            reg: None,
+                        }
+                    )
+                ),
         };
         s.update_op_order()
     }
@@ -180,15 +209,34 @@ impl State {
             let val = self.source_val(src);
             let s = Self {
                 ..self,
-                reg_file: self.reg_file.update(p, self.reg_file[p].update(r, RegValue {
-                    ..self.reg_file[p][r],
-                    val,
-                    op: Free,
-                })),
-                op_q: self.op_q.update(p, self.op_q[p].update(
-                    idx,
-                    Entry { req: RegValue { ..req, val }, reg: None, source: Some(src) },
-                )),
+                reg_file:
+                    self.reg_file.update(
+                        p,
+                        self.reg_file[p].update(
+                            r,
+                            RegValue {
+                                ..self.reg_file[p][r],
+                                val,
+                                op: Free,
+                            }
+                        )
+                    ),
+                op_q:
+                    self.op_q.update(
+                        p,
+                        self.op_q[p].update(
+                            idx,
+                            Entry {
+                                req:
+                                    RegValue {
+                                        ..req,
+                                        val,
+                                    },
+                                reg: None,
+                                source: Some(src),
+                            },
+                        )
+                    ),
             };
             s.update_op_order()
         }
@@ -199,14 +247,15 @@ impl State {
     }
 
     action next(self) -> State {
-        let requests = { RegValue { adr: a, val: v, op: o } for a: Adr, v: Val, o in {Rd, Wr} };
+        let requests = {RegValue { adr: a, val: v, op: o } for a: Adr, v: Val, o in {Rd, Wr}};
         any {
-            any p: Proc, r: Reg {
-                any {
-                    any req in requests { self.issue_request(p, req, r) },
-                    self.respond_to_rd(p, r),
-                    self.respond_to_wr(p, r),
-                }
+            any p: Proc,
+            r: Reg {
+                any req in requests {
+                    self.issue_request(p, req, r)
+                },
+                self.respond_to_rd(p, r),
+                self.respond_to_wr(p, r),
             },
             self.internal(),
         }
@@ -235,42 +284,58 @@ impl State {
 
     fn data_invariant(self) -> Bool {
         let ids = self.op_ids();
-        all (oi, oj) in self.op_order { oi in ids && oj in ids }
-            && all o in ids {
-                let e = self.entry(o);
-                self.op_val(e)
-                    && match e.source {
-                        None => true,
-                        Some(src) => {
-                            src in self.good_source(o) && e.req.val == self.source_val(src)
-                        }
-                    }
-                    && match e.reg {
-                        None => true,
-                        Some(r) => e.req == self.reg_file[o.0][r],
-                    }
+        all (oi, oj) in self.op_order {
+            oi in ids && oj in ids
+        }
+        && all o in ids {
+            let e = self.entry(o);
+            self.op_val(e)
+            && match e.source {
+                None => true,
+                Some(src) => {
+                    src in self.good_source(o) && e.req.val == self.source_val(src)
+                }
             }
-            && all p: Proc, r: Reg {
-                let q = self.op_q[p];
-                let count = { i for i in 0..q.len() if q[i].reg == Some(r) }.len();
-                count == if self.reg_file[p][r].op == Free { 0 } else { 1 }
+            && match e.reg {
+                None => true,
+                Some(r) => e.req == self.reg_file[o.0][r],
             }
+        }
+        && all p: Proc,
+        r: Reg {
+            let q = self.op_q[p];
+            let count = {i for i in 0..q.len() if q[i].reg == Some(r)}.len();
+            count == if self.reg_file[p][r].op == Free { 0 } else { 1 }
+        }
     }
 
     fn constraint(self) -> Bool {
-        all p: Proc { self.op_q[p].len() <= MAX_Q_LEN }
+        all p: Proc {
+            self.op_q[p].len() <= MAX_Q_LEN
+        }
     }
 
     fn always_responds() -> Temporal {
-        all p: Proc, r: Reg {
+        all p: Proc,
+        r: Reg {
             leads_to(
-                |s: State| s.reg_file[p][r].op != Free,
-                |s: State| s.reg_file[p][r].op == Free,
+                fn(s: State) {
+                    s.reg_file[p][r].op != Free
+                },
+                fn(s: State) {
+                    s.reg_file[p][r].op == Free
+                },
             )
-        } && all p: Proc, i in 0..MAX_Q_LEN {
+        }
+        && all p: Proc,
+        i in 0..MAX_Q_LEN {
             leads_to(
-                |s: State| (p, i) in s.op_ids(),
-                |s: State| (p, i) in s.op_ids() && s.op_q[p][i].reg == None,
+                fn(s: State) {
+                    (p, i) in s.op_ids()
+                },
+                fn(s: State) {
+                    (p, i) in s.op_ids() && s.op_q[p][i].reg == None
+                },
             )
         }
     }
@@ -288,9 +353,15 @@ model mc {
     constraints = [State::constraint];
     properties = [State::always_responds];
     fairness = [
-        all p: Proc, r: Reg { weakly_fair(|s: State| s.respond(p, r)) },
-        all p: Proc, i in 0..MAX_Q_LEN, q: Proc, j in 0..MAX_Q_LEN {
-            weakly_fair(|s: State| s.order((p, i), (q, j)))
+        all p: Proc,
+        r: Reg {
+            weakly_fair(fn(s: State) { s.respond(p, r) })
+        },
+        all p: Proc,
+        i in 0..MAX_Q_LEN,
+        q: Proc,
+        j in 0..MAX_Q_LEN {
+            weakly_fair(fn(s: State) { s.order((p, i), (q, j)) })
         },
     ];
 }

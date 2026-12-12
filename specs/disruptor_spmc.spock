@@ -9,13 +9,14 @@ type Writer;
 type Reader;
 
 const SIZE: Int;
-
 const MAX_PUBLISHED: Int;
 
 type Index = 0..SIZE;
 
 // A thread accesses a slot, or advances to the next one.
-type Phase = | Access | Advance
+type Phase =
+    | Access
+    | Advance
 
 struct RingBuffer {
     // None is TLA+'s NULL.
@@ -28,11 +29,11 @@ struct RingBuffer {
 // ExactlyOneWriter, AtLeastOneReader, SizeIsPositive and MaxPublishedIsPositive. That
 // writers and readers are finite and disjoint are their types.
 fn exactly_one_writer() -> Bool {
-    { w for w: Writer }.len() == 1
+    {w for w: Writer}.len() == 1
 }
 
 fn at_least_one_reader() -> Bool {
-    !{ r for r: Reader }.is_empty()
+    !{r for r: Reader}.is_empty()
 }
 
 fn size_is_positive() -> Bool {
@@ -57,21 +58,22 @@ struct State {
 impl State {
     action init() -> State {
         State {
-            ringbuffer: RingBuffer {
-                slots: { i -> None for i: Index },
-                readers: { i -> {} for i: Index },
-                writers: { i -> {} for i: Index },
-            },
+            ringbuffer:
+                RingBuffer {
+                    slots: {i -> None for i: Index},
+                    readers: {i -> {} for i: Index},
+                    writers: {i -> {} for i: Index},
+                },
             published: -1,
-            read: { r -> -1 for r: Reader },
-            consumed: { r -> [] for r: Reader },
-            writer_pc: { w -> Advance for w: Writer },
-            reader_pc: { r -> Advance for r: Reader },
+            read: {r -> -1 for r: Reader},
+            consumed: {r -> [] for r: Reader},
+            writer_pc: {w -> Advance for w: Writer},
+            reader_pc: {r -> Advance for r: Reader},
         }
     }
 
     fn min_read_sequence(self) -> Int {
-        { self.read[r] for r: Reader }.min()
+        {self.read[r] for r: Reader}.min()
     }
 
     action begin_write(self, w: Writer) -> State {
@@ -82,14 +84,16 @@ impl State {
         Self {
             ..self,
             writer_pc: self.writer_pc.update(w, Access),
-            ringbuffer: RingBuffer {
-                ..self.ringbuffer,
-                writers: self.ringbuffer.writers.update(
-                    index,
-                    self.ringbuffer.writers[index] | {w},
-                ),
-                slots: self.ringbuffer.slots.update(index, Some(next)),
-            },
+            ringbuffer:
+                RingBuffer {
+                    ..self.ringbuffer,
+                    writers:
+                        self.ringbuffer.writers.update(
+                            index,
+                            self.ringbuffer.writers[index] | {w},
+                        ),
+                    slots: self.ringbuffer.slots.update(index, Some(next)),
+                },
         }
     }
 
@@ -100,13 +104,15 @@ impl State {
         Self {
             ..self,
             writer_pc: self.writer_pc.update(w, Advance),
-            ringbuffer: RingBuffer {
-                ..self.ringbuffer,
-                writers: self.ringbuffer.writers.update(
-                    index,
-                    self.ringbuffer.writers[index] - {w},
-                ),
-            },
+            ringbuffer:
+                RingBuffer {
+                    ..self.ringbuffer,
+                    writers:
+                        self.ringbuffer.writers.update(
+                            index,
+                            self.ringbuffer.writers[index] - {w},
+                        ),
+                },
             published: next,
         }
     }
@@ -119,13 +125,15 @@ impl State {
         Self {
             ..self,
             reader_pc: self.reader_pc.update(r, Access),
-            ringbuffer: RingBuffer {
-                ..self.ringbuffer,
-                readers: self.ringbuffer.readers.update(
-                    index,
-                    self.ringbuffer.readers[index] | {r},
-                ),
-            },
+            ringbuffer:
+                RingBuffer {
+                    ..self.ringbuffer,
+                    readers:
+                        self.ringbuffer.readers.update(
+                            index,
+                            self.ringbuffer.readers[index] | {r},
+                        ),
+                },
             consumed: self.consumed.update(r, self.consumed[r].push(self.ringbuffer.slots[index])),
         }
     }
@@ -137,23 +145,33 @@ impl State {
         Self {
             ..self,
             reader_pc: self.reader_pc.update(r, Advance),
-            ringbuffer: RingBuffer {
-                ..self.ringbuffer,
-                readers: self.ringbuffer.readers.update(
-                    index,
-                    self.ringbuffer.readers[index] - {r},
-                ),
-            },
+            ringbuffer:
+                RingBuffer {
+                    ..self.ringbuffer,
+                    readers:
+                        self.ringbuffer.readers.update(
+                            index,
+                            self.ringbuffer.readers[index] - {r},
+                        ),
+                },
             read: self.read.update(r, next),
         }
     }
 
     action next(self) -> State {
         any {
-            any w: Writer { self.begin_write(w) },
-            any w: Writer { self.end_write(w) },
-            any r: Reader { self.begin_read(r) },
-            any r: Reader { self.end_read(r) },
+            any w: Writer {
+                self.begin_write(w)
+            },
+            any w: Writer {
+                self.end_write(w)
+            },
+            any r: Reader {
+                self.begin_read(r)
+            },
+            any r: Reader {
+                self.end_read(r)
+            },
         }
     }
 
@@ -173,7 +191,7 @@ impl State {
     fn no_data_races(self) -> Bool {
         all i: Index {
             (self.ringbuffer.readers[i].is_empty() || self.ringbuffer.writers[i].is_empty())
-                && self.ringbuffer.writers[i].len() <= 1
+            && self.ringbuffer.writers[i].len() <= 1
         }
     }
 
@@ -183,14 +201,16 @@ impl State {
 
     // Consumer r has read sequence number i, if it was published.
     fn has_read(self, r: Reader, i: Int) -> Bool {
-        0 <= i && i <= self.published
-            ==> self.consumed[r].len() >= i + 1 && self.consumed[r][i] == Some(i)
+        0 <= i
+        && i <= self.published
+        ==> self.consumed[r].len() >= i + 1 && self.consumed[r][i] == Some(i)
     }
 
     // Eventually, consumers have read every published value.
     fn liveliness() -> Temporal {
-        all r: Reader, i in 0..MAX_PUBLISHED {
-            eventually(always(|s: State| s.has_read(r, i)))
+        all r: Reader,
+        i in 0..MAX_PUBLISHED {
+            eventually(always(fn(s: State) { s.has_read(r, i) }))
         }
     }
 }
@@ -208,12 +228,19 @@ model spmc {
         size_is_positive,
         max_published_is_positive,
     ];
-    invariants = [State::type_ok, State::no_data_races];
+    invariants = [
+        State::type_ok,
+        State::no_data_races,
+    ];
     constraints = [State::state_constraint];
     properties = [State::liveliness];
     fairness = [
-        all r: Reader { weakly_fair(|s: State| s.begin_read(r)) },
-        all r: Reader { weakly_fair(|s: State| s.end_read(r)) },
+        all r: Reader {
+            weakly_fair(fn(s: State) { s.begin_read(r) })
+        },
+        all r: Reader {
+            weakly_fair(fn(s: State) { s.end_read(r) })
+        },
     ];
     deadlock = false;
 }

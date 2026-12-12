@@ -2,6 +2,7 @@
 // them. A port of tlaplus/Examples specifications/allocator/SimpleAllocator.tla.
 
 type Client;
+
 type Resource;
 
 struct State {
@@ -11,16 +12,19 @@ struct State {
 
 impl State {
     fn available(self) -> Set<Resource> {
-        { r for r: Resource } - { self.alloc[c] for c: Client }.flatten()
+        {r for r: Resource} - {self.alloc[c] for c: Client}.flatten()
     }
 
     action init() -> State {
-        State { unsat: { c -> {} for c: Client }, alloc: { c -> {} for c: Client } }
+        State { unsat: {c -> {} for c: Client}, alloc: {c -> {} for c: Client} }
     }
 
     action request(self, c: Client, s: Set<Resource>) -> State {
         require self.unsat[c].is_empty() && self.alloc[c].is_empty() && !s.is_empty();
-        Self { ..self, unsat: self.unsat.update(c, s) }
+        Self {
+            ..self,
+            unsat: self.unsat.update(c, s),
+        }
     }
 
     action allocate(self, c: Client, s: Set<Resource>) -> State {
@@ -34,39 +38,57 @@ impl State {
 
     action release(self, c: Client, s: Set<Resource>) -> State {
         require !s.is_empty() && s <= self.alloc[c];
-        Self { ..self, alloc: self.alloc.update(c, self.alloc[c] - s) }
-    }
-
-    action next(self) -> State {
-        any c: Client, s: Set<Resource> {
-            any { self.request(c, s), self.allocate(c, s), self.release(c, s) }
+        Self {
+            ..self,
+            alloc: self.alloc.update(c, self.alloc[c] - s),
         }
     }
 
+    action next(self) -> State {
+        any c: Client,
+        s: Set<Resource> { self.request(c, s), self.allocate(c, s), self.release(c, s) }
+    }
+
     fn resource_mutex(self) -> Bool {
-        all c1: Client, c2: Client { c1 != c2 ==> (self.alloc[c1] & self.alloc[c2]).is_empty() }
+        all c1: Client,
+        c2: Client {
+            c1 != c2 ==> (self.alloc[c1] & self.alloc[c2]).is_empty()
+        }
     }
 
     fn clients_will_return() -> Temporal {
         all c: Client {
-            leads_to(|s: State| s.unsat[c].is_empty(), |s: State| s.alloc[c].is_empty())
+            leads_to(fn(s: State) { s.unsat[c].is_empty() }, fn(s: State) { s.alloc[c].is_empty() })
         }
     }
 
     fn clients_will_obtain() -> Temporal {
-        all c: Client, r: Resource {
-            leads_to(|s: State| r in s.unsat[c], |s: State| r in s.alloc[c])
+        all c: Client,
+        r: Resource {
+            leads_to(fn(s: State) { r in s.unsat[c] }, fn(s: State) { r in s.alloc[c] })
         }
     }
 
     fn inf_often_satisfied() -> Temporal {
-        all c: Client { always(eventually(|s: State| s.unsat[c].is_empty())) }
+        all c: Client {
+            always(eventually(fn(s: State) { s.unsat[c].is_empty() }))
+        }
     }
 
     fn fairness() -> Fairness {
         [
-            all c: Client { weakly_fair(|s: State| s.release(c, s.alloc[c])) },
-            all c: Client { strongly_fair(|s: State| any r: Set<Resource> { s.allocate(c, r) }) },
+            all c: Client {
+                weakly_fair(fn(s: State) { s.release(c, s.alloc[c]) })
+            },
+            all c: Client {
+                strongly_fair(
+                    fn(s: State) {
+                        any r: Set<Resource> {
+                            s.allocate(c, r)
+                        }
+                    }
+                )
+            },
         ]
     }
 }

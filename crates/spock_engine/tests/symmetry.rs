@@ -210,7 +210,7 @@ fn a_constant_that_a_renaming_changes_is_an_error() {
 fn liveness_under_symmetry_is_an_error() {
     let body = format!(
         "{}
-        fn someone_enters() -> Temporal {{ eventually(|s: State| !s.nobody_critical()) }}
+        fn someone_enters() -> Temporal {{ eventually(fn(s: State) {{ !s.nobody_critical() }}) }}
     }}",
         MUTEX.trim_end().strip_suffix('}').expect("the impl's brace")
     );
@@ -232,7 +232,7 @@ fn a_false_assumption_comes_before_what_the_symmetry_refuses() {
         fn everyone_leads() -> Bool {{ all p: Proc {{ p == LEADER }} }}
         fn someone_leads() -> Bool {{ exists p: Proc {{ p == LEADER }} }}
         {}
-        fn someone_enters() -> Temporal {{ eventually(|s: State| !s.nobody_critical()) }}
+        fn someone_enters() -> Temporal {{ eventually(fn(s: State) {{ !s.nobody_critical() }}) }}
     }}",
         MUTEX.trim_end().strip_suffix('}').expect("the impl's brace")
     );
@@ -310,7 +310,7 @@ const CHOICE: &str = "type Proc;
             }
         }
         // A property about the first state only, which the meeting fails.
-        fn starts_before_the_meeting() -> Temporal { |s: State| s.phase < 2 }
+        fn starts_before_the_meeting() -> Temporal { fn(s: State) { s.phase < 2 } }
     }";
 
 /// Checks `program` with 1 to 12 workers, a few times each, so that workers race to find

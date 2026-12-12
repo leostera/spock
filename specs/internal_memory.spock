@@ -34,19 +34,21 @@ struct State {
 }
 
 fn requests() -> Set<Request> {
-    { Rd { adr } for adr: Adr } | { Wr { adr, val } for adr: Adr, val: Val }
+    {Rd { adr } for adr: Adr} | {Wr { adr, val } for adr: Adr, val: Val}
 }
 
 impl State {
     // MCInitMemInt is the interface holding a processor and NoVal.
     action init() -> State {
-        let mem = one_of(maps({ a for a: Adr }, { v for v: Val }));
-        let p = choose p: Proc { true };
+        let mem = one_of(maps({a for a: Adr}, {v for v: Val}));
+        let p = choose p: Proc {
+            true
+        };
         State {
             mem_int: (p, NoVal),
             mem,
-            ctl: { p -> Rdy for p: Proc },
-            buf: { p -> NoVal for p: Proc },
+            ctl: {p -> Rdy for p: Proc},
+            buf: {p -> NoVal for p: Proc},
         }
     }
 
@@ -83,13 +85,15 @@ impl State {
 
     action rsp(self, p: Proc) -> State {
         require self.ctl[p] == Done;
-        Self { ..self, mem_int: (p, self.buf[p]), ctl: self.ctl.update(p, Rdy) }
+        Self {
+            ..self,
+            mem_int: (p, self.buf[p]),
+            ctl: self.ctl.update(p, Rdy),
+        }
     }
 
     action next(self) -> State {
-        any p: Proc {
-            any { self.req(p), self.do(p), self.rsp(p) }
-        }
+        any p: Proc { self.req(p), self.do(p), self.rsp(p) }
     }
 
     action do_or_rsp(self, p: Proc) -> State {
@@ -97,15 +101,21 @@ impl State {
     }
 
     fn liveness_property() -> Temporal {
-        all p: Proc { leads_to(|s: State| s.ctl[p] == Busy, |s: State| s.ctl[p] == Rdy) }
+        all p: Proc {
+            leads_to(fn(s: State) { s.ctl[p] == Busy }, fn(s: State) { s.ctl[p] == Rdy })
+        }
     }
 
     // Liveness: each processor's Do and Rsp are weakly fair, where LISpec's Liveness2 is the
     // weak fairness of the two together.
     fn liveness() -> Fairness {
         [
-            all p: Proc { weakly_fair(|s: State| s.do(p)) },
-            all p: Proc { weakly_fair(|s: State| s.rsp(p)) },
+            all p: Proc {
+                weakly_fair(fn(s: State) { s.do(p) })
+            },
+            all p: Proc {
+                weakly_fair(fn(s: State) { s.rsp(p) })
+            },
         ]
     }
 }
@@ -121,7 +131,11 @@ spec main {
 spec live {
     init = State::init;
     next = State::next;
-    fairness = [all p: Proc { weakly_fair(|s: State| s.do_or_rsp(p)) }];
+    fairness = [
+        all p: Proc {
+            weakly_fair(fn(s: State) { s.do_or_rsp(p) })
+        },
+    ];
 }
 
 // ISpec with Liveness as its fairness. write_through_cache.spock's live refines it too, to
@@ -146,5 +160,8 @@ model live {
     type Adr = {a1, a2, a3};
     type Val = {v1, v2};
     spec = live;
-    properties = [State::liveness_property, State::liveness];
+    properties = [
+        State::liveness_property,
+        State::liveness,
+    ];
 }

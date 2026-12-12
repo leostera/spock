@@ -7,7 +7,6 @@ type RM;
 
 // Whether a resource manager, and the transaction manager, may fail.
 const RM_MAY_FAIL: Bool;
-
 const TM_MAY_FAIL: Bool;
 
 type RMState =
@@ -55,21 +54,30 @@ struct State {
 impl State {
     action init() -> State {
         State {
-            rm_state: { r -> Working for r: RM },
+            rm_state: {r -> Working for r: RM},
             tm_state: Init,
-            rm_pc: { r -> RS for r: RM },
+            rm_pc: {r -> RS for r: RM},
             tm_pc: TS,
             btm_pc: BTS,
         }
     }
 
     fn can_commit(self) -> Bool {
-        all r: RM { self.rm_state[r] == Prepared } || exists r: RM { self.rm_state[r] == Committed }
+        all r: RM {
+            self.rm_state[r] == Prepared
+        }
+        || exists r: RM {
+            self.rm_state[r] == Committed
+        }
     }
 
     fn can_abort(self) -> Bool {
-        exists r: RM { self.rm_state[r] in {Aborted, Failed} }
-            && !exists r: RM { self.rm_state[r] == Committed }
+        exists r: RM {
+            self.rm_state[r] in {Aborted, Failed}
+        }
+        && !exists r: RM {
+            self.rm_state[r] == Committed
+        }
     }
 
     // A resource manager.
@@ -79,24 +87,42 @@ impl State {
             any {
                 {
                     require self.rm_state[r] == Working;
-                    Self { ..self, rm_state: self.rm_state.update(r, Prepared) }
+                    Self {
+                        ..self,
+                        rm_state: self.rm_state.update(r, Prepared),
+                    }
                 },
                 {
                     require self.tm_state == Commit;
-                    Self { ..self, rm_state: self.rm_state.update(r, Committed) }
+                    Self {
+                        ..self,
+                        rm_state: self.rm_state.update(r, Committed),
+                    }
                 },
                 {
                     require self.rm_state[r] == Working || self.tm_state == Abort;
-                    Self { ..self, rm_state: self.rm_state.update(r, Aborted) }
+                    Self {
+                        ..self,
+                        rm_state: self.rm_state.update(r, Aborted),
+                    }
                 },
-                if RM_MAY_FAIL && !exists q: RM { self.rm_state[q] == Failed } {
-                    Self { ..self, rm_state: self.rm_state.update(r, Failed) }
+                if RM_MAY_FAIL
+                && !exists q: RM {
+                    self.rm_state[q] == Failed
+                } {
+                    Self {
+                        ..self,
+                        rm_state: self.rm_state.update(r, Failed),
+                    }
                 } else {
                     self
                 },
             }
         } else {
-            Self { ..self, rm_pc: self.rm_pc.update(r, RmPc::Done) }
+            Self {
+                ..self,
+                rm_pc: self.rm_pc.update(r, RmPc::Done),
+            }
         }
     }
 
@@ -107,35 +133,57 @@ impl State {
         any {
             {
                 require self.can_commit();
-                Self { ..self, tm_pc: TC }
+                Self {
+                    ..self,
+                    tm_pc: TC,
+                }
             },
             {
                 require self.can_abort();
-                Self { ..self, tm_pc: TA }
+                Self {
+                    ..self,
+                    tm_pc: TA,
+                }
             },
         }
     }
 
     action tc(self) -> State {
         require self.tm_pc == TC;
-        Self { ..self, tm_state: Commit, tm_pc: F1 }
+        Self {
+            ..self,
+            tm_state: Commit,
+            tm_pc: F1,
+        }
     }
 
     action f1(self) -> State {
         require self.tm_pc == F1;
         let tm_state = if TM_MAY_FAIL { Hidden } else { self.tm_state };
-        Self { ..self, tm_state, tm_pc: TmPc::Done }
+        Self {
+            ..self,
+            tm_state,
+            tm_pc: TmPc::Done,
+        }
     }
 
     action ta(self) -> State {
         require self.tm_pc == TA;
-        Self { ..self, tm_state: Abort, tm_pc: F2 }
+        Self {
+            ..self,
+            tm_state: Abort,
+            tm_pc: F2,
+        }
     }
 
     action f2(self) -> State {
         require self.tm_pc == F2;
         let tm_state = if TM_MAY_FAIL { Hidden } else { self.tm_state };
-        Self { ..self, tm_state, tm_pc: TmPc::Done }
+        Self {
+            ..self,
+            tm_state,
+            tm_pc: TmPc::Done,
+        }
     }
 
     action t_manager(self) -> State {
@@ -149,23 +197,37 @@ impl State {
         any {
             {
                 require self.can_commit();
-                Self { ..self, btm_pc: BTC }
+                Self {
+                    ..self,
+                    btm_pc: BTC,
+                }
             },
             {
                 require self.can_abort();
-                Self { ..self, btm_pc: BTA }
+                Self {
+                    ..self,
+                    btm_pc: BTA,
+                }
             },
         }
     }
 
     action btc(self) -> State {
         require self.btm_pc == BTC;
-        Self { ..self, tm_state: Commit, btm_pc: BtmPc::Done }
+        Self {
+            ..self,
+            tm_state: Commit,
+            btm_pc: BtmPc::Done,
+        }
     }
 
     action bta(self) -> State {
         require self.btm_pc == BTA;
-        Self { ..self, tm_state: Abort, btm_pc: BtmPc::Done }
+        Self {
+            ..self,
+            tm_state: Abort,
+            btm_pc: BtmPc::Done,
+        }
     }
 
     action bt_manager(self) -> State {
@@ -173,7 +235,9 @@ impl State {
     }
 
     action terminating(self) -> State {
-        require all r: RM { self.rm_pc[r] == RmPc::Done };
+        require all r: RM {
+            self.rm_pc[r] == RmPc::Done
+        };
         require self.tm_pc == TmPc::Done && self.btm_pc == BtmPc::Done;
         self
     }
@@ -182,14 +246,19 @@ impl State {
         any {
             self.t_manager(),
             self.bt_manager(),
-            any r: RM { self.rs(r) },
+            any r: RM {
+                self.rs(r)
+            },
             self.terminating(),
         }
     }
 
     // No resource manager aborts while another commits.
     fn consistency(self) -> Bool {
-        all r1: RM, r2: RM { !(self.rm_state[r1] == Aborted && self.rm_state[r2] == Committed) }
+        all r1: RM,
+        r2: RM {
+            !(self.rm_state[r1] == Aborted && self.rm_state[r2] == Committed)
+        }
     }
 }
 
@@ -201,7 +270,9 @@ model three_rms {
     next = State::next;
     invariants = [State::consistency];
     fairness = [
-        all r: RM { weakly_fair(|s: State| s.rs(r)) },
+        all r: RM {
+            weakly_fair(fn(s: State) { s.rs(r) })
+        },
         weakly_fair(State::t_manager),
         weakly_fair(State::bt_manager),
     ];

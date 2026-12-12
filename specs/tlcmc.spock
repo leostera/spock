@@ -12,15 +12,11 @@ const N: Int;
 type Vertex = 1..=N;
 
 const INITIALS: Set<Vertex>;
-
 // Each vertex's successors: TLA+'s G.actions.
 const ACTIONS: Map<Vertex, Set<Vertex>>;
-
 const VIOLATIONS: Set<Vertex>;
-
 // The counterexamples the search may find.
 const COUNTEREXAMPLES: Set<Seq<Vertex>>;
-
 // Workers: the search takes any of the first K unexplored vertices.
 const K: Int;
 
@@ -31,7 +27,13 @@ use mc_reachability {
     const VIOLATIONS = VIOLATIONS;
 }
 
-type Pc = | Init | InitPost | Scsr | Each | Trc | Done
+type Pc =
+    | Init
+    | InitPost
+    | Scsr
+    | Each
+    | Trc
+    | Done
 
 struct State {
     pc: Pc,
@@ -54,7 +56,7 @@ fn permutations(vs: Set<Vertex>) -> Set<Seq<Vertex>> {
     if vs.is_empty() {
         {[]}
     } else {
-        { { [v] ++ rest for rest in permutations(vs - {v}) } for v in vs }.flatten()
+        {{[v] ++ rest for rest in permutations(vs - {v})} for v in vs}.flatten()
     }
 }
 
@@ -100,22 +102,39 @@ impl State {
                 level: self.level.update(v, 0),
                 i: self.i + 1,
             };
-            if v in VIOLATIONS { Self { ..s, counterexample: [v], pc: Trc } } else { s }
+            if v in VIOLATIONS {
+                Self {
+                    ..s,
+                    counterexample: [v],
+                    pc: Trc,
+                }
+            } else {
+                s
+            }
         } else {
-            Self { ..self, pc: InitPost }
+            Self {
+                ..self,
+                pc: InitPost,
+            }
         }
     }
 
     action init_post(self) -> State {
         require self.pc == InitPost;
-        Self { ..self, pc: Scsr }
+        Self {
+            ..self,
+            pc: Scsr,
+        }
     }
 
     // Takes the next vertex to explore; one without successors is a deadlock.
     action scsr(self) -> State {
         require self.pc == Scsr;
         if self.unexplored.is_empty() {
-            Self { ..self, pc: Done }
+            Self {
+                ..self,
+                pc: Done,
+            }
         } else {
             any idx in 0..min(K, self.unexplored.len()) {
                 let v = self.unexplored[idx];
@@ -126,9 +145,16 @@ impl State {
                     successors: successors_of(v) - self.explored,
                 };
                 if successors_of(v).is_empty() {
-                    Self { ..s, counterexample: [v], pc: Trc }
+                    Self {
+                        ..s,
+                        counterexample: [v],
+                        pc: Trc,
+                    }
                 } else {
-                    Self { ..s, pc: Each }
+                    Self {
+                        ..s,
+                        pc: Each,
+                    }
                 }
             }
         }
@@ -139,7 +165,10 @@ impl State {
         require self.pc == Each;
         require let Some(state) = self.state;
         if self.successors.is_empty() {
-            Self { ..self, pc: Scsr }
+            Self {
+                ..self,
+                pc: Scsr,
+            }
         } else {
             any succ in self.successors {
                 let s = Self {
@@ -151,7 +180,11 @@ impl State {
                     level: self.level.update(succ, self.level[state] + 1),
                 };
                 if succ in VIOLATIONS {
-                    Self { ..s, counterexample: [state, succ], pc: Trc }
+                    Self {
+                        ..s,
+                        counterexample: [state, succ],
+                        pc: Trc,
+                    }
                 } else {
                     s
                 }
@@ -164,9 +197,15 @@ impl State {
         require self.pc == Trc;
         let first = self.counterexample.head();
         if !(first in INITIALS) {
-            Self { ..self, counterexample: [predecessor(self.tree, first)] ++ self.counterexample }
+            Self {
+                ..self,
+                counterexample: [predecessor(self.tree, first)] ++ self.counterexample,
+            }
         } else {
-            Self { ..self, pc: Done }
+            Self {
+                ..self,
+                pc: Done,
+            }
         }
     }
 
@@ -193,29 +232,29 @@ impl State {
     // The counterexample, if there are violations, is a known one and, with one worker, a
     // shortest.
     fn found_a_counterexample(self) -> Bool {
-        let shortest = { cx.len() for cx in COUNTEREXAMPLES }.min();
+        let shortest = {cx.len() for cx in COUNTEREXAMPLES}.min();
         VIOLATIONS.is_empty()
-            || self.counterexample in COUNTEREXAMPLES
-                && (K == 1 ==> self.counterexample.len() == shortest)
+        || self.counterexample in COUNTEREXAMPLES
+        && (K == 1 ==> self.counterexample.len() == shortest)
     }
 
     fn termination() -> Temporal {
-        eventually(|s: State| s.pc == Done)
+        eventually(fn(s: State) { s.pc == Done })
     }
 
     fn live() -> Temporal {
-        eventually(always(|s: State| s.found_a_counterexample()))
+        eventually(always(fn(s: State) { s.found_a_counterexample() }))
     }
 
     fn fairness() -> Fairness {
-        [weakly_fair(|s: State| s.next())]
+        [weakly_fair(fn(s: State) { s.next() })]
     }
 
     // The edges to the successors still to process, from the vertex being explored. In an
     // arm, braces would start a block, so the sets are in parentheses.
     fn pending(self) -> Set<(Vertex, Vertex)> {
         match self.state {
-            Some(v) => ({ (v, s) for s in self.successors }),
+            Some(v) => ({(v, s) for s in self.successors}),
             None => ({}),
         }
     }
@@ -230,7 +269,7 @@ impl State {
             explored: self.explored,
             tree: self.tree.elements() | self.pending(),
             level: self.level,
-            successors: { (self.level[v] + 1, s, v) for (v, s) in self.pending() },
+            successors: {(self.level[v] + 1, s, v) for (v, s) in self.pending()},
             done: !self.counterexample.is_empty(),
             counterexample: self.counterexample,
         }
@@ -241,18 +280,56 @@ model graph_7 {
     const N = 50;
     const INITIALS = {1};
     const ACTIONS = {
-        1 -> {8, 35}, 2 -> {15, 46, 22, 23, 50}, 3 -> {20, 26, 34}, 4 -> {5, 18, 28, 37, 43},
-        5 -> {18, 28}, 6 -> {44}, 7 -> {14, 29}, 8 -> {42, 45}, 9 -> {20, 49},
-        10 -> {10, 12, 31, 47}, 11 -> {1, 8, 29, 30, 35, 42}, 12 -> {22, 31},
-        13 -> {10, 12, 22, 27}, 14 -> {23, 24, 48}, 15 -> {9, 22, 49}, 16 -> {9, 35, 50},
-        17 -> {10}, 18 -> {21, 25, 39}, 19 -> {7, 29, 33, 43}, 20 -> {16, 41}, 21 -> {},
-        22 -> {4, 36, 39, 47}, 23 -> {7}, 24 -> {12, 22, 23}, 25 -> {5, 6, 39, 44}, 26 -> {3, 35},
-        27 -> {10, 13, 17}, 28 -> {6, 25, 33, 32, 43}, 29 -> {23, 30, 40, 45}, 30 -> {23, 50},
-        31 -> {24, 38}, 32 -> {19, 33}, 33 -> {6, 7, 14, 38, 48}, 34 -> {3, 9, 20},
-        35 -> {3, 20, 41}, 36 -> {10, 38, 47}, 37 -> {21, 43}, 38 -> {6, 10, 36, 48},
-        39 -> {36, 38, 39}, 40 -> {19, 43}, 41 -> {16}, 42 -> {29, 45}, 43 -> {32}, 44 -> {38, 39},
-        45 -> {40}, 46 -> {9, 15, 16, 50}, 47 -> {17}, 48 -> {24, 31}, 49 -> {13, 22, 34},
-        50 -> {35, 23, 50}
+        1 -> {8, 35},
+        2 -> {15, 46, 22, 23, 50},
+        3 -> {20, 26, 34},
+        4 -> {5, 18, 28, 37, 43},
+        5 -> {18, 28},
+        6 -> {44},
+        7 -> {14, 29},
+        8 -> {42, 45},
+        9 -> {20, 49},
+        10 -> {10, 12, 31, 47},
+        11 -> {1, 8, 29, 30, 35, 42},
+        12 -> {22, 31},
+        13 -> {10, 12, 22, 27},
+        14 -> {23, 24, 48},
+        15 -> {9, 22, 49},
+        16 -> {9, 35, 50},
+        17 -> {10},
+        18 -> {21, 25, 39},
+        19 -> {7, 29, 33, 43},
+        20 -> {16, 41},
+        21 -> {},
+        22 -> {4, 36, 39, 47},
+        23 -> {7},
+        24 -> {12, 22, 23},
+        25 -> {5, 6, 39, 44},
+        26 -> {3, 35},
+        27 -> {10, 13, 17},
+        28 -> {6, 25, 33, 32, 43},
+        29 -> {23, 30, 40, 45},
+        30 -> {23, 50},
+        31 -> {24, 38},
+        32 -> {19, 33},
+        33 -> {6, 7, 14, 38, 48},
+        34 -> {3, 9, 20},
+        35 -> {3, 20, 41},
+        36 -> {10, 38, 47},
+        37 -> {21, 43},
+        38 -> {6, 10, 36, 48},
+        39 -> {36, 38, 39},
+        40 -> {19, 43},
+        41 -> {16},
+        42 -> {29, 45},
+        43 -> {32},
+        44 -> {38, 39},
+        45 -> {40},
+        46 -> {9, 15, 16, 50},
+        47 -> {17},
+        48 -> {24, 31},
+        49 -> {13, 22, 34},
+        50 -> {35, 23, 50},
     };
     const VIOLATIONS = {50};
     const COUNTEREXAMPLES = {
@@ -265,7 +342,10 @@ model graph_7 {
     init = State::init;
     next = State::next;
     invariants = [State::initials_explored];
-    properties = [State::termination, State::live];
+    properties = [
+        State::termination,
+        State::live,
+    ];
     fairness = State::fairness;
     refines = [mc_reachability::main via State::as_mcr];
 }

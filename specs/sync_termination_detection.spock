@@ -7,7 +7,7 @@ const N: Int;
 
 type Node = 0..N;
 
-const NODES: Set<Node> = { n for n: Node };
+const NODES: Set<Node> = {n for n: Node};
 
 // NAssumption: at least one node.
 fn n_assumption() -> Bool {
@@ -21,41 +21,63 @@ struct State {
 
 impl State {
     fn terminated(self) -> Bool {
-        all n: Node { !self.active[n] }
+        all n: Node {
+            !self.active[n]
+        }
     }
 
     action init() -> State {
         any active in maps(NODES, {false, true}) {
             let s = State { active, termination_detected: false };
             any termination_detected in {false, s.terminated()} {
-                Self { ..s, termination_detected }
+                Self {
+                    ..s,
+                    termination_detected,
+                }
             }
         }
     }
 
     action terminate(self, i: Node) -> State {
         require self.active[i];
-        let s = Self { ..self, active: self.active.update(i, false) };
+        let s = Self {
+            ..self,
+            active: self.active.update(i, false),
+        };
         any termination_detected in {self.termination_detected, s.terminated()} {
-            Self { ..s, termination_detected }
+            Self {
+                ..s,
+                termination_detected,
+            }
         }
     }
 
     // Node i wakes node j up.
     action wakeup(self, i: Node, j: Node) -> State {
         require self.active[i];
-        Self { ..self, active: self.active.update(j, true) }
+        Self {
+            ..self,
+            active: self.active.update(j, true),
+        }
     }
 
     action detect_termination(self) -> State {
         require self.terminated();
-        Self { ..self, termination_detected: true }
+        Self {
+            ..self,
+            termination_detected: true,
+        }
     }
 
     action next(self) -> State {
         any {
-            any i: Node { self.terminate(i) },
-            any i: Node, j: Node { self.wakeup(i, j) },
+            any i: Node {
+                self.terminate(i)
+            },
+            any i: Node,
+            j: Node {
+                self.wakeup(i, j)
+            },
             self.detect_termination(),
         }
     }
@@ -69,7 +91,7 @@ impl State {
     }
 
     fn liveness() -> Temporal {
-        leads_to(State::terminated, |s: State| s.termination_detected)
+        leads_to(State::terminated, fn(s: State) { s.termination_detected })
     }
 }
 
@@ -85,5 +107,8 @@ model seven {
     spec = main;
     assumptions = [n_assumption];
     invariants = [State::td_correct];
-    properties = [State::quiescence, State::liveness];
+    properties = [
+        State::quiescence,
+        State::liveness,
+    ];
 }

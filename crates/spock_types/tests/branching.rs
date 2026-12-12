@@ -86,7 +86,7 @@ fn reject_unsupported_clock_and_logic_combinations() {
 
 #[test]
 fn within_is_still_a_function_name_in_value_expressions() {
-    let src = spec("possibly(|s: State| if within(s.done) { true } else { false })");
+    let src = spec("possibly(fn(s: State) { if within(s.done) { true } else { false } })");
     let src = format!("fn within(b: Bool) -> Bool {{ b }}\n{src}");
     assert!(load("m.spock", &src, None).is_ok());
 }
