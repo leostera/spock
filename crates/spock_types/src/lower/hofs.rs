@@ -597,7 +597,9 @@ impl<'a> Lowerer<'a> {
                     return err(span, "`reachable` takes one starting node or set of nodes");
                 };
                 let set_a = self.intern(Type::Set(a));
-                let start_ir = self.expr(b, &arg.value, None)?;
+                let expected_start = matches!(&arg.value.kind, ast::ExprKind::Set(xs) if xs.is_empty())
+                    .then_some(set_a);
+                let start_ir = self.expr(b, &arg.value, expected_start)?;
                 let frontier = if self.compatible(start_ir.ty, set_a) {
                     self.coerce_expr(b, start_ir, set_a)
                 } else {

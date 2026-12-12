@@ -1072,27 +1072,59 @@ impl<'a> Lowerer<'a> {
         })
     }
 
-    /// Propagates `spec fn` usage across the function call graph and rejects any `action`
-    /// that calls a `spec fn` (directly or through helper `fn`s).
+    /// Propagates `spec fn` usage across the function call graph (including defunctionalized
+    /// closure and fn-ref arms) and rejects any `action` that calls or constructs one.
     pub(super) fn check_spec_fn_isolation(&self) -> R<()> {
         if self.spec_fns.is_empty() {
             return Ok(());
         }
         let mut reaches_spec = self.spec_fns.clone();
+        let mut spec_ctors: HashSet<(TypeId, u32)> = HashSet::new();
         loop {
             let mut changed = false;
             for (idx, f) in self.program.fns.iter().enumerate() {
                 let id = FnId(idx as u32);
+                if f.name.starts_with("__apply_") {
+                    if let ir::ExprKind::Match { arms, .. } = &f.body.kind {
+                        for (pat, arm_body) in arms {
+                            if let ir::Pattern::Ctor(tid, ci, _) = pat
+                                && !spec_ctors.contains(&(*tid, *ci))
+                            {
+                                let mut uses_spec = false;
+                                arm_body.visit(&mut |e| match e.kind {
+                                    ir::ExprKind::Call(callee, _)
+                                        if reaches_spec.contains(&callee) =>
+                                    {
+                                        uses_spec = true;
+                                    }
+                                    ir::ExprKind::Ctor(t, c, _)
+                                        if spec_ctors.contains(&(t, c)) =>
+                                    {
+                                        uses_spec = true;
+                                    }
+                                    _ => {}
+                                });
+                                if uses_spec {
+                                    spec_ctors.insert((*tid, *ci));
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
                 if reaches_spec.contains(&id) {
                     continue;
                 }
                 let mut calls_spec = false;
-                f.body.visit(&mut |e| {
-                    if let ir::ExprKind::Call(callee, _) = e.kind
-                        && reaches_spec.contains(&callee)
-                    {
+                f.body.visit(&mut |e| match e.kind {
+                    ir::ExprKind::Call(callee, _) if reaches_spec.contains(&callee) => {
                         calls_spec = true;
                     }
+                    ir::ExprKind::Ctor(t, c, _) if spec_ctors.contains(&(t, c)) => {
+                        calls_spec = true;
+                    }
+                    _ => {}
                 });
                 if calls_spec {
                     reaches_spec.insert(id);
@@ -1104,29 +1136,40 @@ impl<'a> Lowerer<'a> {
             }
         }
         for action in &self.program.actions {
-            let mut violation: Option<(ir::Span, FnId)> = None;
+            let mut violation: Option<(ir::Span, String)> = None;
             action.body.visit(
                 &mut |e| {
-                    if violation.is_none()
-                        && let ir::ExprKind::Call(callee, _) = e.kind
-                        && reaches_spec.contains(&callee)
-                    {
-                        violation = Some((e.span, callee));
+                    if violation.is_some() {
+                        return;
+                    }
+                    match e.kind {
+                        ir::ExprKind::Call(callee, _) if reaches_spec.contains(&callee) => {
+                            let fname = &self.program.fns[callee.index()].name;
+                            violation = Some((
+                                e.span,
+                                format!(
+                                    "`{fname}` uses a `spec fn` and cannot be called in action `{}`",
+                                    action.name
+                                ),
+                            ));
+                        }
+                        ir::ExprKind::Ctor(t, c, _) if spec_ctors.contains(&(t, c)) => {
+                            violation = Some((
+                                e.span,
+                                format!(
+                                    "a closure or function value that calls a `spec fn` cannot be used in action `{}`",
+                                    action.name
+                                ),
+                            ));
+                        }
+                        _ => {}
                     }
                 },
                 &mut |_| {},
             );
-            if let Some((span, callee)) = violation {
-                let fname = &self.program.fns[callee.index()].name;
+            if let Some((span, msg)) = violation {
                 let file = &self.program.files[span.file as usize];
-                return Err(Diagnostic::new(
-                    Span { lo: span.lo, hi: span.hi },
-                    format!(
-                        "`{fname}` uses a `spec fn` and cannot be called in action `{}`",
-                        action.name
-                    ),
-                )
-                .in_file(file));
+                return Err(Diagnostic::new(Span { lo: span.lo, hi: span.hi }, msg).in_file(file));
             }
         }
         Ok(())

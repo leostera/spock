@@ -327,3 +327,52 @@ model M {
     assert_eq!(report.outcome, Outcome::Ok);
     assert_eq!(report.distinct, 6);
 }
+
+#[test]
+fn match_guards_enforced_in_action_bodies() {
+    let src = r#"
+type E = Small(Int) | Big(Int)
+struct S { v: E }
+impl S {
+    action init() -> S { S { v: Small(0) } }
+    action step(self) -> S {
+        match self.v {
+            Small(n) if n < 2 => any {
+                S { v: Small(n + 1) },
+                { require n == 1; S { v: Big(10) } },
+            },
+            Small(n) | Big(n) if n == 2 => S { v: Big(10) },
+            _ => self,
+        }
+    }
+    fn ok(self) -> Bool {
+        match self.v {
+            Small(n) => n >= 0 && n <= 2,
+            Big(k) => k == 10,
+        }
+    }
+}
+model M { init = S::init; next = S::step; invariants = [S::ok]; }
+"#;
+    let report = check_ok(src, "M");
+    assert_eq!(report.distinct, 4);
+}
+
+#[test]
+fn action_match_with_only_guarded_arms_is_non_exhaustive() {
+    let src = r#"
+struct S { x: Int }
+impl S {
+    action init() -> S { S { x: 0 } }
+    action step(self) -> S {
+        match self.x {
+            n if n < 5 => S { x: n + 1 },
+            n if n >= 5 => self,
+        }
+    }
+}
+model M { init = S::init; next = S::step; }
+"#;
+    let err = type_error(src);
+    assert!(err.contains("doesn't cover"), "got {err}");
+}

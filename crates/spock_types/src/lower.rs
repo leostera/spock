@@ -1077,9 +1077,6 @@ impl<'a> Lowerer<'a> {
             });
             return Err(errors);
         }
-        self.check_spec_fn_isolation().map_err(one)?;
-        self.check_commit_rules().map_err(one)?;
-        self.check_ghost_noninterference().map_err(one)?;
         if self.model.is_some() {
             self.in_unit(0, |this| this.lower_model()).map_err(one)?;
             if !self.pending_mono_bodies.is_empty() {
@@ -1087,12 +1084,12 @@ impl<'a> Lowerer<'a> {
                 if !more.is_empty() {
                     return Err(more);
                 }
-                self.check_spec_fn_isolation().map_err(one)?;
-                self.check_commit_rules().map_err(one)?;
-                self.check_ghost_noninterference().map_err(one)?;
             }
         }
         self.finalize_fn_types();
+        self.check_spec_fn_isolation().map_err(one)?;
+        self.check_commit_rules().map_err(one)?;
+        self.check_ghost_noninterference().map_err(one)?;
         self.mark_recursion().map_err(one)?;
         self.populate_trait_metadata();
         Ok(())
@@ -5767,20 +5764,105 @@ impl<'a> Lowerer<'a> {
             ExprKind::If { .. } => self.if_step(b, e, state),
             ExprKind::Match { scrutinee, arms } => {
                 let scrutinee = self.expr(b, scrutinee, None)?;
-                let mut lowered = Vec::new();
+                let bool_ty = self.bool_ty();
+                let mut lowered: Vec<(ir::Pattern, Option<ir::Expr>, ir::Step)> = Vec::new();
                 for arm in arms {
                     b.enter();
                     let result = (|| {
                         let pattern = self.pattern(b, &arm.pattern, scrutinee.ty, &mut None)?;
+                        let guard = match &arm.guard {
+                            Some(g) => Some(self.expr(b, g, Some(bool_ty))?),
+                            None => None,
+                        };
                         let step = self.step_branch(b, &arm.body, state)?;
-                        Ok((pattern, step))
+                        Ok((pattern, guard, step))
                     })();
                     b.leave();
                     lowered.push(result?);
                 }
-                let patterns: Vec<&ir::Pattern> = lowered.iter().map(|(p, _)| p).collect();
-                self.exhaustive(scrutinee.ty, &patterns, e.span)?;
-                Ok(ir::Step::Match { scrutinee, arms: lowered })
+                let unguarded_patterns: Vec<&ir::Pattern> = lowered
+                    .iter()
+                    .filter(|(_, g, _)| g.is_none())
+                    .map(|(p, _, _)| p)
+                    .collect();
+                self.exhaustive(scrutinee.ty, &unguarded_patterns, e.span)?;
+                if !lowered.iter().any(|(_, g, _)| g.is_some()) {
+                    let plain: Vec<(ir::Pattern, ir::Step)> =
+                        lowered.into_iter().map(|(p, _, s)| (p, s)).collect();
+                    return Ok(ir::Step::Match { scrutinee, arms: plain });
+                }
+                let scr_ty = scrutinee.ty;
+                let scr_local = b.fresh("__match_scr", scr_ty, e.span);
+                let last_guarded = lowered
+                    .iter()
+                    .rposition(|(_, g, _)| g.is_some())
+                    .expect("at least one guarded arm");
+                let mut rest_arms = Vec::new();
+                let mut prefix_arms = Vec::new();
+                for (idx, (pat, guard, step)) in lowered.into_iter().enumerate() {
+                    if idx > last_guarded {
+                        rest_arms.push((pat, step));
+                    } else {
+                        prefix_arms.push((pat, guard, step));
+                    }
+                }
+                let scr_ref = self.mk(ir::ExprKind::Local(scr_local), scr_ty, e.span);
+                let mut acc = ir::Step::Match { scrutinee: scr_ref, arms: rest_arms };
+                for (pat, guard, step) in prefix_arms.into_iter().rev() {
+                    let scr_ref = self.mk(ir::ExprKind::Local(scr_local), scr_ty, e.span);
+                    acc = match guard {
+                        None => ir::Step::Match {
+                            scrutinee: scr_ref,
+                            arms: vec![(pat, step), (ir::Pattern::Wild, acc)],
+                        },
+                        Some(g) => {
+                            if matches!(pat, ir::Pattern::Wild | ir::Pattern::Bind(_)) {
+                                ir::Step::Match {
+                                    scrutinee: scr_ref,
+                                    arms: vec![(
+                                        pat,
+                                        ir::Step::If {
+                                            cond: g,
+                                            then: Box::new(step),
+                                            otherwise: Box::new(acc),
+                                        },
+                                    )],
+                                }
+                            } else {
+                                let false_expr =
+                                    self.mk(ir::ExprKind::Bool(false), bool_ty, e.span);
+                                let cond_match = self.mk(
+                                    ir::ExprKind::Match {
+                                        scrutinee: Box::new(scr_ref.clone()),
+                                        arms: vec![
+                                            (pat.clone(), g),
+                                            (ir::Pattern::Wild, false_expr),
+                                        ],
+                                    },
+                                    bool_ty,
+                                    e.span,
+                                );
+                                let ok_local = b.fresh("__guard_ok", bool_ty, e.span);
+                                let ok_ref =
+                                    self.mk(ir::ExprKind::Local(ok_local), bool_ty, e.span);
+                                let exec_step = ir::Step::Match {
+                                    scrutinee: scr_ref,
+                                    arms: vec![(pat, step), (ir::Pattern::Wild, ir::Step::Stop)],
+                                };
+                                ir::Step::Let {
+                                    local: ok_local,
+                                    value: cond_match,
+                                    then: Box::new(ir::Step::If {
+                                        cond: ok_ref,
+                                        then: Box::new(exec_step),
+                                        otherwise: Box::new(acc),
+                                    }),
+                                }
+                            }
+                        }
+                    };
+                }
+                Ok(ir::Step::Let { local: scr_local, value: scrutinee, then: Box::new(acc) })
             }
             ExprKind::Block(block) => self.step_block(b, block, state),
             _ => {

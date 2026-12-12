@@ -241,3 +241,56 @@ model m { init = State::init; next = State::next; invariants = [State::ok]; }
     let report = check_ok(src, "m");
     assert_eq!(report.distinct, 1);
 }
+
+#[test]
+fn spec_fn_isolation_blocks_closures_and_fn_refs_without_false_positives() {
+    let closure_bypass = r#"
+spec fn secret(x: Int) -> Int { x + 1 }
+struct S { x: Int }
+impl S {
+    action init() -> S { S { x: 0 } }
+    action step(self) -> S {
+        let f: fn(Int) -> Int = |n| secret(n);
+        S { x: f(self.x) }
+    }
+}
+model m { init = S::init; next = S::step; }
+"#;
+    let err = spock_types::load("hof.spock", closure_bypass, Some("m")).unwrap_err();
+    assert!(err.render("hof.spock", closure_bypass).contains("spec fn"));
+
+    let fn_ref_bypass = r#"
+spec fn secret(x: Int) -> Int { x + 1 }
+struct S { x: Int }
+impl S {
+    action init() -> S { S { x: 0 } }
+    action step(self) -> S {
+        let f: fn(Int) -> Int = secret;
+        S { x: f(self.x) }
+    }
+}
+model m { init = S::init; next = S::step; }
+"#;
+    let err = spock_types::load("hof.spock", fn_ref_bypass, Some("m")).unwrap_err();
+    assert!(err.render("hof.spock", fn_ref_bypass).contains("spec fn"));
+
+    let clean_plus_inv_spec = r#"
+spec fn secret(x: Int) -> Int { x + 10 }
+struct S { x: Int }
+impl S {
+    action init() -> S { S { x: 0 } }
+    action step(self) -> S {
+        require self.x < 2;
+        let f: fn(Int) -> Int = |n| n + 1;
+        S { x: f(self.x) }
+    }
+    fn ok(self) -> Bool {
+        let g: fn(Int) -> Int = |n| secret(n);
+        g(self.x) >= 10 && self.x <= 2
+    }
+}
+model m { init = S::init; next = S::step; invariants = [S::ok]; deadlock = false; }
+"#;
+    let report = check_ok(clean_plus_inv_spec, "m");
+    assert_eq!(report.distinct, 3);
+}

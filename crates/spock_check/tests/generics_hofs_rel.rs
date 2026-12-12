@@ -298,3 +298,50 @@ model M {
     let report = check_ok(src, "M");
     assert_eq!(report.distinct, 1);
 }
+
+#[test]
+fn polymorphic_recursion_hits_monomorphization_limit_cleanly() {
+    let poly_fn = r#"
+fn poly<T>(x: T, n: Int) -> Int {
+    if n <= 0 { 0 } else { poly((x, x), n - 1) }
+}
+struct S { x: Int }
+impl S {
+    action init() -> S { S { x: 0 } }
+    action step(self) -> S { S { x: poly(0, 2) } }
+}
+model M { init = S::init; next = S::step; }
+"#;
+    let err = spock_types::load("poly_fn.spock", poly_fn, Some("M")).unwrap_err();
+    assert!(err.render("poly_fn.spock", poly_fn).contains("monomorphization limit"));
+
+    let poly_type = r#"
+type Nest<T> = Leaf(T) | Wrap(Nest<(T, T)>)
+struct S { x: Nest<Int> }
+impl S {
+    action init() -> S { S { x: Leaf(0) } }
+    action step(self) -> S { self }
+}
+model M { init = S::init; next = S::step; }
+"#;
+    let err = spock_types::load("poly_ty.spock", poly_type, Some("M")).unwrap_err();
+    assert!(err.render("poly_ty.spock", poly_type).contains("monomorphization limit"));
+}
+
+#[test]
+fn relational_reachable_accepts_empty_set_literal() {
+    let src = r#"
+struct S { ok_flag: Bool }
+impl S {
+    action init() -> S { S { ok_flag: true } }
+    action step(self) -> S { self }
+    fn ok(self) -> Bool {
+        let g: Set<(Int, Int)> = {(1, 2)};
+        g.reachable({}) == {}
+    }
+}
+model M { init = S::init; next = S::step; invariants = [S::ok]; }
+"#;
+    let report = check_ok(src, "M");
+    assert_eq!(report.distinct, 1);
+}

@@ -15,6 +15,13 @@ use super::{
     traits::{TraitDef, TraitImpl, TraitMethodSig, trait_impl_key},
 };
 
+/// Upper bound on monomorphized instances of a single generic item (prevents infinite
+/// instantiation on polymorphic recursion).
+const MAX_MONO_INSTANCES: usize = 128;
+/// Upper bound on total type-tree nodes in a single generic instantiation's type arguments
+/// (catches exponential polymorphic recursion like `f((x, x))` before `mangle` blows up).
+const MAX_MONO_TYPE_NODES: usize = 256;
+
 /// A monomorphized method or free-function body queued for lowering after its signature is registered.
 pub(super) struct MonoBody<'a> {
     pub unit: usize,
@@ -72,6 +79,60 @@ impl<'a> Lowerer<'a> {
         self.instantiate_generic_type_tys(key, &arg_tys, span, item, unit)
     }
 
+    fn ty_node_count(&self, ty: Ty, remaining: &mut usize) {
+        if *remaining == 0 {
+            return;
+        }
+        *remaining -= 1;
+        match self.program.ty(ty) {
+            Type::Tuple(ts) => {
+                for &t in ts {
+                    self.ty_node_count(t, remaining);
+                }
+            }
+            Type::Set(t) | Type::Seq(t) => self.ty_node_count(*t, remaining),
+            Type::Map(k, v) => {
+                self.ty_node_count(*k, remaining);
+                self.ty_node_count(*v, remaining);
+            }
+
+            Type::Def(id) => {
+                // Count nested monomorphized type name length as a proxy for recursion depth.
+                let name_len = self.program.def(*id).name.len();
+                *remaining = remaining.saturating_sub(name_len / 16);
+            }
+            _ => {}
+        }
+    }
+
+    fn check_mono_limits(
+        &self,
+        display_name: &str,
+        key: &str,
+        arg_tys: &[Ty],
+        is_type: bool,
+        span: Span,
+    ) -> R<()> {
+        let count = if is_type {
+            self.mono_types.keys().filter(|(k, _)| k == key).count()
+        } else {
+            self.mono_fns.keys().filter(|(k, _)| k == key).count()
+        };
+        let mut remaining = MAX_MONO_TYPE_NODES;
+        for &t in arg_tys {
+            self.ty_node_count(t, &mut remaining);
+        }
+        if count >= MAX_MONO_INSTANCES || remaining == 0 {
+            return err(
+                span,
+                format!(
+                    "monomorphization limit exceeded for `{display_name}`; polymorphic recursion is not supported"
+                ),
+            );
+        }
+        Ok(())
+    }
+
     fn instantiate_generic_type_tys(
         &mut self,
         key: &str,
@@ -84,6 +145,7 @@ impl<'a> Lowerer<'a> {
         if let Some(&ty) = self.mono_types.get(&cache_key) {
             return Ok(ty);
         }
+        self.check_mono_limits(&item.name.text, key, arg_tys, true, span)?;
         if !self.mono_type_stack.insert(cache_key.clone()) {
             return err(span, format!("type {} is defined in terms of itself", item.name.text));
         }
@@ -197,6 +259,7 @@ impl<'a> Lowerer<'a> {
         if let Some(&ty) = self.mono_types.get(&cache_key) {
             return Ok(ty);
         }
+        self.check_mono_limits(&item.name.text, key, arg_tys, true, span)?;
         if !self.mono_type_stack.insert(cache_key.clone()) {
             return err(span, format!("struct {} contains itself", item.name.text));
         }
@@ -989,6 +1052,7 @@ impl<'a> Lowerer<'a> {
         {
             return Ok((id, params, ret));
         }
+        self.check_mono_limits(&item.name.text, key, arg_tys, false, span)?;
         let mangled = self.mangle(key, arg_tys);
         let subst: HashMap<String, Ty> = item
             .type_params

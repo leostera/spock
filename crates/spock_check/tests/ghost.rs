@@ -266,3 +266,136 @@ model M {
         other => panic!("expected trace Matches, got: {other:?}"),
     }
 }
+
+#[test]
+fn ghost_noninterference_blocks_closures_fn_refs_and_hofs() {
+    let closure_leak = r#"
+struct S { x: Int, #g: Int }
+impl S {
+    action init() -> S { S { x: 0, #g: 0 } }
+    action step(self) -> S {
+        let f: fn(Int) -> Int = |k| k + self.#g;
+        S { x: f(1), #g: self.#g + 1 }
+    }
+}
+model M { init = S::init; next = S::step; }
+"#;
+    assert!(type_error(closure_leak).contains("ghost"));
+
+    let stored_closure_leak = r#"
+struct S { f: fn(Int) -> Int, #g: Int }
+impl S {
+    action init() -> S { S { f: |k| k, #g: 0 } }
+    action step(self) -> S { S { f: |k| k + self.#g, #g: 1 } }
+}
+model M { init = S::init; next = S::step; }
+"#;
+    assert!(type_error(stored_closure_leak).contains("ghost"));
+
+    let fn_ref_leak = r#"
+struct S { x: Int, #g: Int }
+fn read_g(s: S) -> Int { s.#g }
+impl S {
+    action init() -> S { S { x: 0, #g: 0 } }
+    action step(self) -> S {
+        let f: fn(S) -> Int = read_g;
+        S { x: f(self), #g: self.#g + 1 }
+    }
+}
+model M { init = S::init; next = S::step; }
+"#;
+    assert!(type_error(fn_ref_leak).contains("ghost"));
+
+    let hof_map_leak = r#"
+struct S { xs: Set<Int>, #g: Int }
+impl S {
+    action init() -> S { S { xs: {}, #g: 0 } }
+    action step(self) -> S { S { xs: {0}.map(|k| k + self.#g), #g: 1 } }
+}
+model M { init = S::init; next = S::step; }
+"#;
+    assert!(type_error(hof_map_leak).contains("ghost"));
+}
+
+#[test]
+fn ghost_noninterference_blocks_set_map_choose_and_elements_on_ghost_structs() {
+    let set_dedup = r#"
+struct Inner { a: Int, #h: Int }
+struct S { x: Int, #g: Int }
+impl S {
+    action init() -> S { S { x: 0, #g: 0 } }
+    action step(self) -> S {
+        let s = { Inner { a: 0, #h: 0 }, Inner { a: 0, #h: self.#g } };
+        S { x: s.len(), #g: self.#g + 1 }
+    }
+}
+model M { init = S::init; next = S::step; }
+"#;
+    assert!(type_error(set_dedup).contains("ghost"));
+
+    let set_in = r#"
+struct Inner { a: Int, #h: Int }
+struct S { x: Int, inner: Inner }
+impl S {
+    action init() -> S { S { x: 0, inner: Inner { a: 0, #h: 0 } } }
+    action step(self) -> S {
+        let hit = Inner { a: 0, #h: 0 } in { self.inner };
+        S { x: if hit { 1 } else { 2 }, inner: Inner { a: 0, #h: self.inner.#h + 1 } }
+    }
+}
+model M { init = S::init; next = S::step; }
+"#;
+    assert!(type_error(set_in).contains("ghost"));
+
+    let map_key = r#"
+struct K { a: Int, #h: Int }
+struct S { x: Int, #g: Int }
+impl S {
+    action init() -> S { S { x: 0, #g: 0 } }
+    action step(self) -> S {
+        let m = { K { a: 0, #h: 0 } -> 1, K { a: 0, #h: 1 } -> 2 };
+        S { x: m[K { a: 0, #h: self.#g }], #g: 1 }
+    }
+}
+model M { init = S::init; next = S::step; }
+"#;
+    assert!(type_error(map_key).contains("ghost"));
+
+    let seq_elements = r#"
+struct Inner { a: Int, #h: Int }
+struct S { x: Int, log: Seq<Inner>, #g: Int }
+impl S {
+    action init() -> S { S { x: 0, log: [Inner { a: 0, #h: 0 }], #g: 0 } }
+    action step(self) -> S { S { x: self.log.elements().len(), log: self.log, #g: self.#g + 1 } }
+}
+model M { init = S::init; next = S::step; }
+"#;
+    assert!(type_error(seq_elements).contains("ghost"));
+}
+
+#[test]
+fn ghost_noninterference_allows_clean_closure_alongside_invariant_ghost_closure() {
+    let src = r#"
+struct Inner { a: Int, #h: Int }
+struct S { x: Int, log: Seq<Inner>, #g: Int }
+impl S {
+    action init() -> S { S { x: 0, log: [Inner { a: 1, #h: 0 }], #g: 0 } }
+    action step(self) -> S {
+        require self.x < 2;
+        let f: fn(Int) -> Int = |k| k + 1;
+        S {
+            x: f(self.x),
+            log: self.log.push(Inner { a: self.log[0].a, #h: self.#g }),
+            #g: self.#g + 1,
+        }
+    }
+    fn ok(self) -> Bool {
+        let h: fn(Int) -> Int = |k| k + self.#g;
+        h(0) == self.x && self.log.len() == self.x + 1
+    }
+}
+model M { init = S::init; next = S::step; invariants = [S::ok]; deadlock = false; }
+"#;
+    let report = check_ok(src, "M");
+    assert_eq!(report.distinct, 3);
+}
