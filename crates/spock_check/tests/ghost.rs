@@ -274,7 +274,7 @@ struct S { x: Int, #g: Int }
 impl S {
     action init() -> S { S { x: 0, #g: 0 } }
     action step(self) -> S {
-        let f: fn(Int) -> Int = |k| k + self.#g;
+        let f: fn(Int) -> Int = fn(k) { k + self.#g };
         S { x: f(1), #g: self.#g + 1 }
     }
 }
@@ -285,8 +285,8 @@ model M { init = S::init; next = S::step; }
     let stored_closure_leak = r#"
 struct S { f: fn(Int) -> Int, #g: Int }
 impl S {
-    action init() -> S { S { f: |k| k, #g: 0 } }
-    action step(self) -> S { S { f: |k| k + self.#g, #g: 1 } }
+    action init() -> S { S { f: fn(k) { k }, #g: 0 } }
+    action step(self) -> S { S { f: fn(k) { k + self.#g }, #g: 1 } }
 }
 model M { init = S::init; next = S::step; }
 "#;
@@ -310,7 +310,7 @@ model M { init = S::init; next = S::step; }
 struct S { xs: Set<Int>, #g: Int }
 impl S {
     action init() -> S { S { xs: {}, #g: 0 } }
-    action step(self) -> S { S { xs: {0}.map(|k| k + self.#g), #g: 1 } }
+    action step(self) -> S { S { xs: {0}.map(fn(k) { k + self.#g }), #g: 1 } }
 }
 model M { init = S::init; next = S::step; }
 "#;
@@ -382,7 +382,7 @@ impl S {
     action init() -> S { S { x: 0, log: [Inner { a: 1, #h: 0 }], #g: 0 } }
     action step(self) -> S {
         require self.x < 2;
-        let f: fn(Int) -> Int = |k| k + 1;
+        let f: fn(Int) -> Int = fn(k) { k + 1 };
         S {
             x: f(self.x),
             log: self.log.push(Inner { a: self.log[0].a, #h: self.#g }),
@@ -390,7 +390,7 @@ impl S {
         }
     }
     fn ok(self) -> Bool {
-        let h: fn(Int) -> Int = |k| k + self.#g;
+        let h: fn(Int) -> Int = fn(k) { k + self.#g };
         h(0) == self.x && self.log.len() == self.x + 1
     }
 }

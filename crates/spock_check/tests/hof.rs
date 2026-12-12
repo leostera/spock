@@ -303,7 +303,7 @@ struct S { x: Int }
 impl S {
     action init() -> S { S { x: 0 } }
     action step(self) -> S {
-        let f: fn(Int) -> Int = |n| secret(n);
+        let f: fn(Int) -> Int = fn(n) { secret(n) };
         S { x: f(self.x) }
     }
 }
@@ -334,11 +334,11 @@ impl S {
     action init() -> S { S { x: 0 } }
     action step(self) -> S {
         require self.x < 2;
-        let f: fn(Int) -> Int = |n| n + 1;
+        let f: fn(Int) -> Int = fn(n) { n + 1 };
         S { x: f(self.x) }
     }
     fn ok(self) -> Bool {
-        let g: fn(Int) -> Int = |n| secret(n);
+        let g: fn(Int) -> Int = fn(n) { secret(n) };
         g(self.x) >= 10 && self.x <= 2
     }
 }
