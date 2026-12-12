@@ -30,7 +30,9 @@ model fan { init = State::init; next = State::fan_next; deadlock = false; }
 #[test]
 fn p1t_seen_set_grows_mid_state_1w_and_12w() {
     for workers in [1usize, 12] {
-        let opts = Options { workers, ..Options::default() };
+        // Disable COI/POR so the dead range fields `k, a, b` are retained and actually stress
+        // mid-state seen-set growth past 2^20 entries.
+        let opts = Options { workers, coi: false, por: false, ..Options::default() };
 
         let one = common::load(SRC, "one");
         let rep = check(&one, &opts);
