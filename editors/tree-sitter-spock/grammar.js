@@ -175,7 +175,7 @@ module.exports = grammar({
 
     field_declaration_list: $ => seq('{', commaSep($.field_declaration), '}'),
 
-    field_declaration: $ => seq(field('name', $._field_name), ':', field('type', $._type)),
+    field_declaration: $ => seq(optional('#'), field('name', $._field_name), ':', field('type', $._type)),
 
     struct_declaration: $ => seq('struct', field('name', $._type_name), field('body', $.field_declaration_list)),
 
@@ -425,6 +425,7 @@ module.exports = grammar({
       $.method_call_expression,
       $.index_expression,
       $.call_expression,
+      $.try_expression,
       $.integer_literal,
       $.fixed_width_literal,
       $.boolean_literal,
@@ -496,11 +497,11 @@ module.exports = grammar({
       field('operand', $._expression),
     )),
 
-    // `s.f`, `t.0`.
+    // `s.f`, `s.#g`, `t.0`.
     field_expression: $ => prec(PREC.postfix, seq(
       field('value', $._expression),
       '.',
-      field('field', choice($._field_name, $.integer_literal)),
+      field('field', choice(seq(optional('#'), $._field_name), $.integer_literal)),
     )),
 
     // `s.len()`, `self.read(p)` (parser.rs `postfix_step`).
@@ -521,6 +522,11 @@ module.exports = grammar({
     call_expression: $ => prec(PREC.postfix, seq(
       field('function', $._expression),
       field('arguments', $.arguments),
+    )),
+
+    try_expression: $ => prec(PREC.postfix, seq(
+      field('value', $._expression),
+      '?',
     )),
 
     arguments: $ => seq('(', commaSep(choice($._expression, $.named_argument)), ')'),
@@ -587,6 +593,7 @@ module.exports = grammar({
     base_field_initializer: $ => seq('..', $._expression),
 
     field_initializer: $ => seq(
+      optional('#'),
       field('field', $._field_name),
       optional(seq(':', field('value', $._expression))),
     ),
