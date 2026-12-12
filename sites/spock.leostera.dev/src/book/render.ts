@@ -109,7 +109,7 @@ function renderBlock(block: Block): string {
     const path = esc(block.filename);
     const commands = block.checks.map(({ model }) => `spock check ${block.filename} --model ${model} --ignore-expect`);
     return `<section class="interlude">
-  <p>With Spock 0.16.0, use raw actual-outcome reports for these teaching checks, rather than grading the model's regression expectation. Run from the repository root against <a href="https://github.com/leostera/spock/blob/v0.16.0/${path}"><code>${path}</code></a>:</p>
+  <p>With Spock 0.17.0, use raw actual-outcome reports for these teaching checks, rather than grading the model's regression expectation. Run from the repository root against <a href="https://github.com/leostera/spock/blob/v0.17.0/${path}"><code>${path}</code></a>:</p>
   ${codeBlock({ look: 'terminal', text: commands.join('\n') })}
 </section>`;
   }
@@ -188,8 +188,8 @@ export function bookCover(): string {
   </section>
 
   <section class="contents" aria-labelledby="contents-heading">
-    <p>This draft targets <a href="https://github.com/leostera/spock/tree/v0.16.0">Spock 0.16.0</a>: <code>exists</code> for Boolean questions, the <code>Nat</code> type, rooted imports, and <code>spock check</code> and <code>spock prove</code> grading each model against its <code>expect</code>. Run the chapters with the 0.16.0 CLI and matching examples; the <a href="https://github.com/leostera/spock/blob/v0.16.0/docs/migration.md">migration guide</a> lists what changed since 0.13.0.</p>
-    <p>Start a project with <code>spock init</code>, then put models in <code>./spec</code> and run <code>spock</code>. The <a href="/install.md">install guide</a> covers formatting, project defaults, editor support and test generation; the <a href="https://github.com/leostera/spock/tree/v0.16.0/integrations">ten test-runner demos</a> show how to check independently observed implementation traces.</p>
+    <p>This draft targets <a href="https://github.com/leostera/spock/tree/v0.17.0">Spock 0.17.0</a>: <code>exists</code> for Boolean questions, the <code>Nat</code> type, rooted imports, <code>fn(...)</code> closures, and <code>spock check</code> and <code>spock prove</code> grading each model against its <code>expect</code>. Run the chapters with the 0.17.0 CLI and matching examples; the <a href="https://github.com/leostera/spock/blob/v0.17.0/docs/migration.md">migration guide</a> lists what changed since 0.13.0.</p>
+    <p>Start a project with <code>spock init</code>, then put models in <code>./spec</code> and run <code>spock</code>. The <a href="/install.md">install guide</a> covers formatting, project defaults, editor support and test generation; the <a href="https://github.com/leostera/spock/tree/v0.17.0/plugins">ten test-runner demos</a> show how to check independently observed implementation traces.</p>
     <h2 id="contents-heading">Contents</h2>
     <ol class="toc">
       ${rows}

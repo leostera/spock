@@ -77,8 +77,8 @@ describe('The Little Checker — structure and routing', () => {
     expect(html).toContain('agents');
     expect(html).toContain('Contents');
     // Book commands and linked sources target the same release.
-    expect(html).toContain('Spock 0.16.0');
-    expect(html).toContain('href="https://github.com/leostera/spock/blob/v0.16.0/docs/migration.md"');
+    expect(html).toContain('Spock 0.17.0');
+    expect(html).toContain('href="https://github.com/leostera/spock/blob/v0.17.0/docs/migration.md"');
     expect(html).toContain('<code>spock init</code>');
     expect(html).toContain('ten test-runner demos');
     expect(html).not.toContain('v0.12');
@@ -104,7 +104,7 @@ describe('The Little Checker — structure and routing', () => {
       expect(html).not.toContain('is-locked');
       for (const block of ch.blocks) {
         if (block.kind !== 'example') continue;
-        expect(html).toContain(`href="https://github.com/leostera/spock/blob/v0.16.0/${block.filename}"`);
+        expect(html).toContain(`href="https://github.com/leostera/spock/blob/v0.17.0/${block.filename}"`);
         for (const { model } of block.checks) {
           expect(html).toContain(`--model ${model}`);
         }
