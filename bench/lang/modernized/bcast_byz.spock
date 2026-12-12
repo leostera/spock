@@ -1,0 +1,200 @@
+// Modernized v0.17 port of specs/bcast_byz.spock:
+// uses `Set::{all, any}` HOFs, struct destructuring, and exact `Rational` fault threshold.
+
+const N: Int;
+const T: Int;
+const F: Int;
+
+type Proc = 1..=N;
+
+const PROCS: Set<Proc> = {p for p: Proc};
+
+type Pc =
+    | V0
+    | V1
+    | SE
+    | AC
+
+fn ntf() -> Bool {
+    N >= 0 && T >= 0 && F >= 0 && T.to_rational() < Rational::new(1, 3) * N.to_rational() && T >= F
+}
+
+struct State {
+    corr: Set<Proc>,
+    faulty: Set<Proc>,
+    pc: Map<Proc, Pc>,
+    rcvd: Map<Proc, Set<Proc>>,
+    sent: Set<Proc>,
+}
+
+impl State {
+    action init() -> State {
+        any corr in PROCS.subsets(),
+        pc in maps(PROCS, {V0, V1}) {
+            require corr.len() == N - F;
+            State { corr, faulty: PROCS - corr, pc, rcvd: {p -> {} for p: Proc}, sent: {} }
+        }
+    }
+
+    action init_no_bcast() -> State {
+        let s = State::init();
+        require PROCS.all(fn(p: Proc) { s.pc[p] == V0 });
+        s
+    }
+
+    fn byz_msgs(self) -> Set<Proc> {
+        self.faulty
+    }
+
+    action upon_v1(self, p: Proc) -> State {
+        require self.pc[p] == V1;
+        Self {
+            ..self,
+            pc: self.pc.update(p, SE),
+            sent: self.sent | {p},
+        }
+    }
+
+    action upon_non_faulty(self, p: Proc) -> State {
+        require self.pc[p] in {V0, V1};
+        require self.rcvd[p].len() >= N - 2 * T && self.rcvd[p].len() < N - T;
+        Self {
+            ..self,
+            pc: self.pc.update(p, SE),
+            sent: self.sent | {p},
+        }
+    }
+
+    action upon_accept_not_sent_before(self, p: Proc) -> State {
+        require self.pc[p] in {V0, V1};
+        require self.rcvd[p].len() >= N - T;
+        Self {
+            ..self,
+            pc: self.pc.update(p, AC),
+            sent: self.sent | {p},
+        }
+    }
+
+    action upon_accept_sent_before(self, p: Proc) -> State {
+        require self.pc[p] == SE;
+        require self.rcvd[p].len() >= N - T;
+        Self {
+            ..self,
+            pc: self.pc.update(p, AC),
+        }
+    }
+
+    action step_receiving(self, p: Proc, include_byz: Bool) -> State {
+        let senders = if include_byz { self.sent | self.byz_msgs() } else { self.sent };
+        any new in senders.subsets() {
+            let s = Self {
+                ..self,
+                rcvd: self.rcvd.update(p, self.rcvd[p] | new),
+            };
+            any {
+                s.upon_v1(p),
+                s.upon_non_faulty(p),
+                s.upon_accept_not_sent_before(p),
+                s.upon_accept_sent_before(p),
+            }
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            any p in self.corr {
+                self.step_receiving(p, true)
+            },
+            self,
+        }
+    }
+
+    action step_from_correct_senders(self) -> State {
+        any p in self.corr {
+            self.step_receiving(p, false)
+        }
+    }
+
+    fn type_ok(self) -> Bool {
+        let allowed = self.sent | self.byz_msgs();
+        PROCS.all(fn(p: Proc) { self.rcvd[p] <= allowed })
+    }
+
+    fn fc_constraints(self) -> Bool {
+        let State { corr, faulty,.. } = self;
+        corr | faulty == PROCS
+        && faulty == PROCS - corr
+        && corr.len() >= N - T
+        && faulty.len() <= T
+        && self.byz_msgs().len() == faulty.len()
+    }
+
+    fn unforg(self) -> Bool {
+        self.corr.all(fn(p: Proc) { self.pc[p] != AC })
+    }
+
+    fn all_corr_v0(self) -> Bool {
+        self.corr.all(fn(p: Proc) { self.pc[p] == V0 })
+    }
+
+    fn all_corr_v1(self) -> Bool {
+        self.corr.all(fn(p: Proc) { self.pc[p] == V1 })
+    }
+
+    fn all_corr_ac(self) -> Bool {
+        self.corr.all(fn(p: Proc) { self.pc[p] == AC })
+    }
+
+    fn some_corr_ac(self) -> Bool {
+        self.corr.any(fn(p: Proc) { self.pc[p] == AC })
+    }
+
+    fn corr_ltl() -> Temporal {
+        State::all_corr_v1 ==> eventually(State::all_corr_ac)
+    }
+
+    fn relay_ltl() -> Temporal {
+        always(State::some_corr_ac ==> eventually(State::all_corr_ac))
+    }
+
+    fn unforg_ltl() -> Temporal {
+        State::all_corr_v0 ==> always(State::unforg)
+    }
+}
+
+model four {
+    const N = 4;
+    const T = 1;
+    const F = 1;
+    init = State::init;
+    next = State::next;
+    assumptions = [ntf];
+    invariants = [
+        State::type_ok,
+        State::fc_constraints,
+    ];
+    properties = [
+        State::corr_ltl,
+        State::relay_ltl,
+        State::unforg_ltl,
+    ];
+    fairness = [weakly_fair(State::step_from_correct_senders)];
+}
+
+model no_bcast {
+    const N = 10;
+    const T = 3;
+    const F = 2;
+    init = State::init_no_bcast;
+    next = State::next;
+    assumptions = [ntf];
+    invariants = [
+        State::type_ok,
+        State::fc_constraints,
+        State::unforg,
+    ];
+    properties = [
+        State::corr_ltl,
+        State::relay_ltl,
+    ];
+}

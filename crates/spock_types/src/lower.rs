@@ -3023,10 +3023,59 @@ impl<'a> Lowerer<'a> {
                     .collect();
                 self.exhaustive(scrutinee.ty, &unguarded_patterns, span)?;
                 let Some(ty) = ty else { return err(span, "a `match` needs an arm") };
-                let has_guards = lowered.iter().any(|(_, _, g, _)| g.is_some());
+                // Coalesce adjacent `(P if g => a, P => b)` into `(P => if g { a } else { b })`
+                // so guarded matches over the same constructor keep a single flat `Match` switch
+                // instead of wrapping arms in `Option` cascades.
+                let mut coalesced: Vec<(ir::Pattern, Option<ir::Expr>, ir::Expr)> =
+                    Vec::with_capacity(lowered.len());
+                for (_, pat, guard, body) in lowered {
+                    coalesced.push((pat, guard, body));
+                }
+                let mut i = coalesced.len();
+                while i >= 2 {
+                    i -= 1;
+                    let can_merge = coalesced[i - 1].1.is_some() && coalesced[i].1.is_none();
+                    if can_merge {
+                        let mut pairs = Vec::new();
+                        if pat_equiv(&coalesced[i - 1].0, &coalesced[i].0, &mut pairs) {
+                            let (_, _, else_body) = coalesced.remove(i);
+                            let (pat, guard, then_body) = &mut coalesced[i - 1];
+                            let g = guard.take().expect("checked");
+                            let mut wrapped_else = else_body;
+                            for (b1, b2) in pairs.into_iter().rev() {
+                                let bty = b.locals[b1.index()].ty;
+                                let val = self.mk(K::Local(b1), bty, span);
+                                wrapped_else = self.mk(
+                                    K::Let {
+                                        local: b2,
+                                        value: Box::new(val),
+                                        body: Box::new(wrapped_else),
+                                    },
+                                    ty,
+                                    span,
+                                );
+                            }
+                            let taken_then = std::mem::replace(
+                                then_body,
+                                self.mk(K::Bool(false), bool_ty, span),
+                            );
+                            *then_body = self.mk(
+                                K::If {
+                                    cond: Box::new(g),
+                                    then: Box::new(taken_then),
+                                    otherwise: Box::new(wrapped_else),
+                                },
+                                ty,
+                                span,
+                            );
+                            let _ = pat;
+                        }
+                    }
+                }
+                let has_guards = coalesced.iter().any(|(_, g, _)| g.is_some());
                 if !has_guards {
                     let arms: Vec<(ir::Pattern, ir::Expr)> =
-                        lowered.into_iter().map(|(_, p, _, body)| (p, body)).collect();
+                        coalesced.into_iter().map(|(p, _, body)| (p, body)).collect();
                     return Ok(self.mk(
                         K::Match { scrutinee: Box::new(scrutinee), arms },
                         ty,
@@ -3037,13 +3086,13 @@ impl<'a> Lowerer<'a> {
                 // local binding is ever duplicated.
                 let scr_ty = scrutinee.ty;
                 let scr_local = b.fresh("__match_scr", scr_ty, span);
-                let last_guarded = lowered
+                let last_guarded = coalesced
                     .iter()
-                    .rposition(|(_, _, g, _)| g.is_some())
+                    .rposition(|(_, g, _)| g.is_some())
                     .expect("at least one guarded arm");
                 let mut rest_arms = Vec::new();
                 let mut prefix_arms = Vec::new();
-                for (idx, (_, pat, guard, body)) in lowered.into_iter().enumerate() {
+                for (idx, (pat, guard, body)) in coalesced.into_iter().enumerate() {
                     if idx > last_guarded {
                         rest_arms.push((pat, body));
                     } else {
@@ -4993,11 +5042,16 @@ impl<'a> Lowerer<'a> {
                     return err(pattern.span, format!("the tuple has {} components", types.len()));
                 }
                 let tuple_ty = value.ty;
-                let tmp = b.bind("(tuple)", tuple_ty, pattern.span);
-                if opaque.is_opaque() {
-                    b.local_opaque.insert(tmp, opaque.clone());
-                }
-                let mut out = vec![(tmp, value)];
+                let (tmp, mut out) = match value.kind {
+                    ir::ExprKind::Local(existing) => (existing, Vec::new()),
+                    _ => {
+                        let tmp = b.bind("(tuple)", tuple_ty, pattern.span);
+                        if opaque.is_opaque() {
+                            b.local_opaque.insert(tmp, opaque.clone());
+                        }
+                        (tmp, vec![(tmp, value)])
+                    }
+                };
                 for (i, (item, ty)) in items.iter().zip(types).enumerate() {
                     let whole = self.mk(ir::ExprKind::Local(tmp), tuple_ty, span);
                     let part =
@@ -5038,8 +5092,13 @@ impl<'a> Lowerer<'a> {
                     return err(pattern.span, format!("{} isn't a {}", path.text(), expected_name));
                 }
                 let struct_ty = value.ty;
-                let tmp = b.bind("(struct)", struct_ty, pattern.span);
-                let mut out = vec![(tmp, value)];
+                let (tmp, mut out) = match value.kind {
+                    ir::ExprKind::Local(existing) => (existing, Vec::new()),
+                    _ => {
+                        let tmp = b.bind("(struct)", struct_ty, pattern.span);
+                        (tmp, vec![(tmp, value)])
+                    }
+                };
                 let mut seen = vec![false; struct_fields.len()];
                 for (field, sub) in fields {
                     let Some(i) = struct_fields.iter().position(|f| f.name == field.text) else {
@@ -5897,6 +5956,37 @@ impl<'a> Lowerer<'a> {
                 let unguarded_patterns: Vec<&ir::Pattern> =
                     lowered.iter().filter(|(_, g, _)| g.is_none()).map(|(p, _, _)| p).collect();
                 self.exhaustive(scrutinee.ty, &unguarded_patterns, e.span)?;
+                // Coalesce adjacent `(P if g => s1, P => s2)` into `(P => if g { s1 } else { s2 })`
+                // so guarded matches over the same constructor stay a single flat `Step::Match`.
+                let mut i = lowered.len();
+                while i >= 2 {
+                    i -= 1;
+                    let can_merge = lowered[i - 1].1.is_some() && lowered[i].1.is_none();
+                    if can_merge {
+                        let mut pairs = Vec::new();
+                        if pat_equiv(&lowered[i - 1].0, &lowered[i].0, &mut pairs) {
+                            let (_, _, else_step) = lowered.remove(i);
+                            let (_, guard, then_step) = &mut lowered[i - 1];
+                            let g = guard.take().expect("checked");
+                            let mut wrapped_else = else_step;
+                            for (b1, b2) in pairs.into_iter().rev() {
+                                let bty = b.locals[b1.index()].ty;
+                                let val = self.mk(ir::ExprKind::Local(b1), bty, e.span);
+                                wrapped_else = ir::Step::Let {
+                                    local: b2,
+                                    value: val,
+                                    then: Box::new(wrapped_else),
+                                };
+                            }
+                            let taken_then = std::mem::replace(then_step, ir::Step::Stop);
+                            *then_step = ir::Step::If {
+                                cond: g,
+                                then: Box::new(taken_then),
+                                otherwise: Box::new(wrapped_else),
+                            };
+                        }
+                    }
+                }
                 if !lowered.iter().any(|(_, g, _)| g.is_some()) {
                     let plain: Vec<(ir::Pattern, ir::Step)> =
                         lowered.into_iter().map(|(p, _, s)| (p, s)).collect();
@@ -7900,4 +7990,42 @@ fn overlap(a: &[ir::PathStep], b: &[ir::PathStep]) -> bool {
         }
     }
     true
+}
+
+/// Checks whether two IR patterns match the exact same set of values, collecting
+/// `(lhs_binder, rhs_binder)` pairs for every `Pattern::Bind` leaf.
+fn pat_equiv(a: &ir::Pattern, b: &ir::Pattern, pairs: &mut Vec<(LocalId, LocalId)>) -> bool {
+    use ir::Pattern as P;
+    match (a, b) {
+        (P::Wild, P::Wild) => true,
+        (P::Bind(x), P::Bind(y)) => {
+            pairs.push((*x, *y));
+            true
+        }
+        (P::Bool(x), P::Bool(y)) => x == y,
+        (P::Int(x), P::Int(y)) => x == y,
+        (P::BitVec(x), P::BitVec(y)) => x == y,
+        (P::Char(x), P::Char(y)) => x == y,
+        (P::Str(x), P::Str(y)) => x == y,
+        (P::Float(x), P::Float(y)) => x == y,
+        (P::Rational(x), P::Rational(y)) => x == y,
+        (P::Atom(t1, i1), P::Atom(t2, i2)) => t1 == t2 && i1 == i2,
+        (P::Ctor(t1, v1, ps1), P::Ctor(t2, v2, ps2))
+            if t1 == t2 && v1 == v2 && ps1.len() == ps2.len() =>
+        {
+            ps1.iter().zip(ps2).all(|(p1, p2)| pat_equiv(p1, p2, pairs))
+        }
+        (P::Struct(t1, ps1), P::Struct(t2, ps2)) if t1 == t2 && ps1.len() == ps2.len() => {
+            ps1.iter().zip(ps2).all(|(p1, p2)| pat_equiv(p1, p2, pairs))
+        }
+        (P::Tuple(ps1), P::Tuple(ps2)) if ps1.len() == ps2.len() => {
+            ps1.iter().zip(ps2).all(|(p1, p2)| pat_equiv(p1, p2, pairs))
+        }
+        // Only merge binder-free `Or` patterns to avoid mismatched binder counts.
+        (P::Or(ps1), P::Or(ps2)) if ps1.len() == ps2.len() => {
+            let start = pairs.len();
+            ps1.iter().zip(ps2).all(|(p1, p2)| pat_equiv(p1, p2, pairs)) && pairs.len() == start
+        }
+        _ => false,
+    }
 }

@@ -1,0 +1,172 @@
+// Modernized v0.17 port of specs/lamport_mutex.spock:
+// uses generic `update2<K, V>`, struct destructuring, match guards, and `Set::all` HOFs.
+
+const N: Int;
+const MAX_CLOCK: Int;
+
+type Proc = 1..=N;
+
+type Message =
+    | Req(Int)
+    | Ack
+    | Rel
+
+fn n_type() -> Bool {
+    N >= 0
+}
+
+fn max_clock_type() -> Bool {
+    MAX_CLOCK >= 0
+}
+
+fn update2<K, V>(m: Map<K, Map<K, V>>, k1: K, k2: K, v: V) -> Map<K, Map<K, V>> {
+    m.update(k1, m[k1].update(k2, v))
+}
+
+struct State {
+    clock: Map<Proc, Int>,
+    req: Map<Proc, Map<Proc, Int>>,
+    ack: Map<Proc, Set<Proc>>,
+    network: Map<Proc, Map<Proc, Seq<Message>>>,
+    crit: Set<Proc>,
+    #entered: Seq<Int>,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            clock: {p -> 1 for p: Proc},
+            req: {p -> {q -> 0 for q: Proc} for p: Proc},
+            ack: {p -> {} for p: Proc},
+            network: {p -> {q -> [] for q: Proc} for p: Proc},
+            crit: {},
+            #entered: [],
+        }
+    }
+
+    fn beats(self, p: Proc, q: Proc) -> Bool {
+        let known = self.req[p];
+        known[q] == 0 || known[p] < known[q] || (known[p] == known[q] && p < q)
+    }
+
+    fn broadcast(self, s: Proc, m: Message) -> Map<Proc, Seq<Message>> {
+        {r -> if s == r { self.network[s][r] } else { self.network[s][r].push(m) } for r: Proc}
+    }
+
+    action request(self, p: Proc) -> State {
+        let State { clock, req, ack, network,.. } = self;
+        require req[p][p] == 0;
+        Self {
+            ..self,
+            req: update2(req, p, p, clock[p]),
+            network: network.update(p, self.broadcast(p, Req(clock[p]))),
+            ack: ack.update(p, {p}),
+        }
+    }
+
+    action receive(self, p: Proc, q: Proc) -> State {
+        let State { clock, req, ack, network,.. } = self;
+        let channel = network[q][p];
+        require !channel.is_empty();
+        match channel.head() {
+            Req(c) if c > clock[p] => Self {
+                ..self,
+                req: update2(req, p, q, c),
+                clock: clock.update(p, c + 1),
+                network:
+                    network.update(q, network[q].update(p, channel.tail())).update(
+                        p,
+                        network[p].update(q, network[p][q].push(Ack))
+                    ),
+            },
+            Req(c) => Self {
+                ..self,
+                req: update2(req, p, q, c),
+                clock: clock.update(p, clock[p] + 1),
+                network:
+                    network.update(q, network[q].update(p, channel.tail())).update(
+                        p,
+                        network[p].update(q, network[p][q].push(Ack))
+                    ),
+            },
+            Ack => Self {
+                ..self,
+                ack: ack.update(p, ack[p] | {q}),
+                network: update2(network, q, p, channel.tail()),
+            },
+            Rel => Self {
+                ..self,
+                req: update2(req, p, q, 0),
+                network: update2(network, q, p, channel.tail()),
+            },
+        }
+    }
+
+    action enter(self, p: Proc) -> State {
+        let State { ack, crit, #entered: entered,.. } = self;
+        require ack[p] == {q for q: Proc};
+        require {q for q: Proc}.all(fn(q: Proc) { q == p || self.beats(p, q) });
+        Self {
+            ..self,
+            crit: crit | {p},
+            #entered: self.#entered.push(p),
+        }
+    }
+
+    action exit(self, p: Proc) -> State {
+        let State { req, ack, network, crit,.. } = self;
+        require p in crit;
+        Self {
+            ..self,
+            crit: crit - {p},
+            network: network.update(p, self.broadcast(p, Rel)),
+            req: update2(req, p, p, 0),
+            ack: ack.update(p, {}),
+        }
+    }
+
+    action next(self) -> State {
+        any p: Proc {
+            self.request(p),
+            self.enter(p),
+            self.exit(p),
+            any q: Proc {
+                require q != p;
+                self.receive(p, q)
+            },
+        }
+    }
+
+    fn mutex(self) -> Bool {
+        self.crit.all(fn(p: Proc) { self.crit.all(fn(q: Proc) { p == q }) })
+    }
+
+    fn bounded_network(self) -> Bool {
+        all p: Proc,
+        q: Proc {
+            self.network[p][q].len() <= 3
+        }
+    }
+
+    fn bounded_clocks(self) -> Bool {
+        all p: Proc {
+            self.clock[p] <= MAX_CLOCK
+        }
+    }
+}
+
+model three_procs {
+    const N = 3;
+    const MAX_CLOCK = 6;
+    init = State::init;
+    next = State::next;
+    assumptions = [
+        n_type,
+        max_clock_type,
+    ];
+    invariants = [
+        State::bounded_network,
+        State::mutex,
+    ];
+    constraints = [State::bounded_clocks];
+}

@@ -59,6 +59,9 @@ enum Bind {
     Reg(Reg),
     /// A state that isn't built: its fields are read from the current state or the next one.
     State(Src),
+    /// A single field of an unbuilt state, kept lazy until indexed, updated in-place into
+    /// the next state, or materialized as a value.
+    StateField(Src, u32),
     /// The `idx`-th map of `maps(keys, vals)`, kept uninterned until stored straight into a
     /// slotted map field (`StoreMapAt`) or materialized via `Op3::MapAt`.
     MapAt {
@@ -740,9 +743,15 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             match s {
                 Step::Let { local, value, then } => {
                     let depth = scope.depth(value);
-                    let bind = match self.cache_level(value, depth) {
-                        Some(level) => Bind::Reg(self.cached(value, scope, level)?),
-                        None => self.bind_value(value, scope)?,
+                    let bind = if self.state_of(value, scope).is_some()
+                        || self.state_field_of(value, scope).is_some()
+                    {
+                        self.bind_value(value, scope)?
+                    } else {
+                        match self.cache_level(value, depth) {
+                            Some(level) => Bind::Reg(self.cached(value, scope, level)?),
+                            None => self.bind_value(value, scope)?,
+                        }
                     };
                     scope.set_at(*local, bind, depth);
                     s = then;
@@ -921,7 +930,10 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         let mut inner = Scope::new(a.locals.len());
         let mut binds = Vec::with_capacity(args.len());
         for (i, arg) in args.iter().enumerate() {
-            let bind = self.bind_value(arg, scope)?;
+            let bind = match self.bind_value(arg, scope)? {
+                Bind::StateField(Src::Next, f) => Bind::Reg(self.load_field(Src::Next, f)),
+                other => other,
+            };
             inner.set_at(LocalId(i as u32), bind, scope.depth(arg));
             binds.push(bind);
         }
@@ -982,15 +994,22 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                     }
                 }
                 let mask = self.mask(copied);
-                let namer = self.actions.iter().rev().find(|f| f.names);
-                let Frame { action, args: binds, .. } = namer.expect("an action being compiled");
-                let args = binds.iter().map(|bind| match bind {
-                    Bind::Reg(reg) => Arg::Reg(*reg),
-                    Bind::State(Src::Cur) => Arg::Cur,
-                    Bind::State(Src::Next) => Arg::Next,
-                    Bind::MapAt { .. } => unreachable!("action arguments are materialized"),
-                });
-                let site = Site { action: action.0, args: args.collect() };
+                let (action, binds) = {
+                    let namer = self.actions.iter().rev().find(|f| f.names);
+                    let Frame { action, args, .. } = namer.expect("an action being compiled");
+                    (*action, args.clone())
+                };
+                let args: Vec<Arg> = binds
+                    .iter()
+                    .map(|bind| match bind {
+                        Bind::Reg(reg) => Arg::Reg(*reg),
+                        Bind::State(Src::Cur) => Arg::Cur,
+                        Bind::State(Src::Next) => Arg::Next,
+                        Bind::StateField(src, field) => Arg::Reg(self.load_field(*src, *field)),
+                        Bind::MapAt { .. } => unreachable!("action arguments are materialized"),
+                    })
+                    .collect();
+                let site = Site { action: action.0, args };
                 self.code.sites.push(site);
                 let site = self.code.sites.len() as u32 - 1;
                 self.emit(Inst::Emit { mask, site });
@@ -1033,6 +1052,9 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                     };
                     let i = *i as usize;
                     if rest.is_empty() {
+                        if self.try_slot_update(i, &mut fields[i], value, scope)? {
+                            continue;
+                        }
                         fields[i] = self.field_write(i, value, scope)?;
                         continue;
                     }
@@ -1096,6 +1118,9 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
     }
 
     fn field_write(&mut self, i: usize, e: &Expr, scope: &mut Scope) -> R<Write> {
+        if self.state_field_of(e, scope) == Some((Src::Cur, i as u32)) {
+            return Ok(Write::Copy);
+        }
         if self.code.layout.fields[i].keys.is_some()
             && let ExprKind::Local(l) = e.kind
             && let Some(Bind::MapAt { keys, vals, idx }) = scope.locals[l.index()]
@@ -1103,6 +1128,117 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             return Ok(Write::MapAt { keys, vals, idx });
         }
         Ok(Write::Reg(self.expr(e, scope)?))
+    }
+
+    /// Returns whether `e` is a chain of `Map::update` / non-recursive helper calls rooted
+    /// at the current state's slotted map field `i` (so it can be emitted in-place with
+    /// `CopyField` + `PutSlot` and zero heap map allocation).
+    fn can_slot_update(&self, i: usize, e: &Expr, scope: &Scope, depth: usize) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        if self.state_field_of(e, scope) == Some((Src::Cur, i as u32)) {
+            return true;
+        }
+        match &e.kind {
+            ExprKind::Update { base, updates } => {
+                !updates.is_empty()
+                    && updates
+                        .iter()
+                        .all(|(path, _)| matches!(path.first(), Some(PathStep::Index(_))))
+                    && self.can_slot_update(i, base, scope, depth + 1)
+            }
+            ExprKind::Call(f, args) => {
+                let func = &self.p.fns[f.index()];
+                if func.recursive || self.inlined + depth >= MAX_INLINED {
+                    return false;
+                }
+                let mut inner = Scope::new(func.locals.len());
+                let mut has_target = false;
+                for (idx, arg) in args.iter().enumerate() {
+                    if let Some((src, fidx)) = self.state_field_of(arg, scope) {
+                        if src == Src::Cur && fidx == i as u32 {
+                            has_target = true;
+                        }
+                        inner.set(LocalId(idx as u32), Bind::StateField(src, fidx));
+                    } else if let Some(src) = self.state_of(arg, scope) {
+                        inner.set(LocalId(idx as u32), Bind::State(src));
+                    }
+                }
+                has_target && self.can_slot_update(i, &func.body, &inner, depth + 1)
+            }
+            _ => false,
+        }
+    }
+
+    /// Emits an in-place slotted map update for state field `i` if `e` is rooted at
+    /// `StateField(Src::Cur, i)`. Returns `true` if handled in place.
+    fn try_slot_update(
+        &mut self,
+        i: usize,
+        write: &mut Write,
+        e: &Expr,
+        scope: &mut Scope,
+    ) -> R<bool> {
+        if self.code.layout.fields[i].keys.is_none() || !matches!(*write, Write::Copy) {
+            return Ok(false);
+        }
+        if !self.can_slot_update(i, e, scope, 0) {
+            return Ok(false);
+        }
+        self.emit_slot_update(i, write, e, scope)?;
+        Ok(true)
+    }
+
+    fn emit_slot_update(
+        &mut self,
+        i: usize,
+        write: &mut Write,
+        e: &Expr,
+        scope: &mut Scope,
+    ) -> R<()> {
+        if self.state_field_of(e, scope) == Some((Src::Cur, i as u32)) {
+            return Ok(());
+        }
+        match &e.kind {
+            ExprKind::Update { base, updates } => {
+                self.emit_slot_update(i, write, base, scope)?;
+                let ty = self.p.state_fields()[i].ty;
+                let Type::Map(_, vty) = *self.p.ty(ty) else {
+                    unreachable!("slotted field is a map");
+                };
+                let field = i as u32;
+                for (path, value) in updates {
+                    let Some((PathStep::Index(key), rest)) = path.split_first() else {
+                        unreachable!("checked by can_slot_update");
+                    };
+                    self.start_field(i, write);
+                    let key = self.expr(key, scope)?;
+                    let src = if rest.is_empty() {
+                        self.expr(value, scope)?
+                    } else {
+                        let entry = self.reg();
+                        self.emit(Inst::GetSlot { dst: entry, src: Src::Next, field, key });
+                        self.update_path(entry, vty, rest, value, scope)?
+                    };
+                    self.emit(Inst::PutSlot { field, key, src });
+                }
+                Ok(())
+            }
+            ExprKind::Call(f, args) => {
+                let func = &self.p.fns[f.index()];
+                let mut inner = Scope::new(func.locals.len());
+                for (idx, arg) in args.iter().enumerate() {
+                    let bind = self.bind_value(arg, scope)?;
+                    inner.set(LocalId(idx as u32), bind);
+                }
+                self.inlined += 1;
+                let res = self.emit_slot_update(i, write, &func.body, &mut inner);
+                self.inlined -= 1;
+                res
+            }
+            _ => unreachable!("checked by can_slot_update"),
+        }
     }
 
     /// Field `i` of an unbuilt state, as a value: a map with a slot per key is built.
@@ -1118,21 +1254,35 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         dst
     }
 
+    /// The unbuilt state and field index that `e` aliases, if any.
+    fn state_field_of(&self, e: &Expr, scope: &Scope) -> Option<(Src, u32)> {
+        match &e.kind {
+            ExprKind::Field(base, i) => Some((self.state_of(base, scope)?, *i)),
+            ExprKind::Local(l) => match scope.locals[l.index()] {
+                Some(Bind::StateField(src, i)) => Some((src, i)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The unbuilt state and the field that `e` reads, if it is a map with a slot per key.
     fn map_field_of(&self, e: &Expr, scope: &Scope) -> Option<(Src, u32)> {
-        let ExprKind::Field(base, i) = &e.kind else { return None };
-        let src = self.state_of(base, scope)?;
-        self.code.layout.fields[*i as usize].keys.map(|_| (src, *i))
+        let (src, i) = self.state_field_of(e, scope)?;
+        self.code.layout.fields[i as usize].keys.map(|_| (src, i))
     }
 
     // Expressions.
 
-    /// What a `let` or an argument binds: a state stays unbuilt if it is one.
+    /// What a `let` or an argument binds: a state or a state field stays unbuilt if it is one.
     fn bind_value(&mut self, e: &Expr, scope: &mut Scope) -> R<Bind> {
-        match self.state_of(e, scope) {
-            Some(src) => Ok(Bind::State(src)),
-            None => Ok(Bind::Reg(self.expr(e, scope)?)),
+        if let Some(src) = self.state_of(e, scope) {
+            return Ok(Bind::State(src));
         }
+        if let Some((src, i)) = self.state_field_of(e, scope) {
+            return Ok(Bind::StateField(src, i));
+        }
+        Ok(Bind::Reg(self.expr(e, scope)?))
     }
 
     /// The state `e` reads its fields from, if it is a local bound to an unbuilt state.
@@ -1259,6 +1409,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             ExprKind::Local(l) => match self.bound(scope, *l)? {
                 Bind::Reg(r) => r,
                 Bind::State(src) => self.build_state(src),
+                Bind::StateField(src, i) => self.load_field(src, i),
                 Bind::MapAt { keys, vals, idx } => {
                     let dst = self.reg();
                     self.emit(Inst::Op3 { op: Op3::MapAt, dst, a: keys, b: vals, c: idx });

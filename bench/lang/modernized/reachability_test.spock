@@ -1,0 +1,78 @@
+// Modernized v0.17 port of specs/reachability_test.spock:
+// replaces bounded-path sequence enumeration with built-in relational `.reachable()`.
+
+type Node;
+
+type Graph = Map<Node, Set<Node>>;
+
+fn nodes() -> Set<Node> {
+    {n for n: Node}
+}
+
+fn edges_of(succ: Graph) -> Set<(Node, Node)> {
+    {(u, v) for u in nodes(), v in succ[u]}
+}
+
+fn reachable_from(succ: Graph, s: Set<Node>) -> Set<Node> {
+    edges_of(succ).reachable(s)
+}
+
+fn reachable_0(succ: Graph) -> Bool {
+    nodes().subsets().all(
+        fn(s: Set<Node>) {
+            let reached = reachable_from(succ, s);
+            s.all(fn(n: Node) { n in reached })
+        }
+    )
+}
+
+fn reachable_1(succ: Graph) -> Bool {
+    all s in nodes().subsets(),
+    t in nodes().subsets() {
+        s.all(fn(n: Node) { succ[n] <= s | t })
+        ==> s | reachable_from(succ, t) == reachable_from(succ, s | t)
+    }
+}
+
+fn reachable_2(succ: Graph) -> Bool {
+    nodes().subsets().all(
+        fn(s: Set<Node>) {
+            let reached = reachable_from(succ, s);
+            s.all(fn(n: Node) { reached == reachable_from(succ, s | succ[n]) && n in reached })
+        }
+    )
+}
+
+fn reachable_3(succ: Graph) -> Bool {
+    reachable_from(succ, {}).is_empty()
+}
+
+fn graphs() -> Set<Graph> {
+    maps(nodes(), nodes().subsets())
+}
+
+fn lemma_0() -> Bool {
+    graphs().all(fn(succ: Graph) { reachable_0(succ) })
+}
+
+fn lemma_1() -> Bool {
+    graphs().all(fn(succ: Graph) { reachable_1(succ) })
+}
+
+fn lemma_2() -> Bool {
+    graphs().all(fn(succ: Graph) { reachable_2(succ) })
+}
+
+fn lemma_3() -> Bool {
+    graphs().all(fn(succ: Graph) { reachable_3(succ) })
+}
+
+model all_graphs {
+    type Node = {n1, n2, n3};
+    assumptions = [
+        lemma_0,
+        lemma_1,
+        lemma_2,
+        lemma_3,
+    ];
+}

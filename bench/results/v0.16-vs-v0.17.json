@@ -1,0 +1,104 @@
+{
+  "repeats": 5,
+  "geomean": 1.0021265456153094,
+  "cases": [
+    {
+      "label": "paxos_commit.spock",
+      "distinct": 1321761,
+      "v016Ms": 4016.519124999999,
+      "v017Ms": 4017.7551669999957,
+      "ratio": 1.0003077396027578
+    },
+    {
+      "label": "cf1s_folklore.spock",
+      "distinct": 2057174,
+      "v016Ms": 3635.3319580000098,
+      "v017Ms": 3653.411457999995,
+      "ratio": 1.0049732734751222
+    },
+    {
+      "label": "btree.spock",
+      "distinct": 374727,
+      "v016Ms": 1906.6379999999917,
+      "v017Ms": 1891.7255000000005,
+      "ratio": 0.9921786411474064
+    },
+    {
+      "label": "paxos.spock",
+      "distinct": 189315,
+      "v016Ms": 1238.82362499999,
+      "v017Ms": 1233.9593750000058,
+      "ratio": 0.996073492705643
+    },
+    {
+      "label": "lamport_mutex.spock",
+      "distinct": 724274,
+      "v016Ms": 1019.4438749999972,
+      "v017Ms": 1022.2608750000072,
+      "ratio": 1.0027632712982948
+    },
+    {
+      "label": "bakery.spock",
+      "distinct": 655200,
+      "v016Ms": 915.1942920000001,
+      "v017Ms": 914.5397919999959,
+      "ratio": 0.9992848513089239
+    },
+    {
+      "label": "allocator_implementation.spock",
+      "distinct": 17701,
+      "v016Ms": 928.6821669999918,
+      "v017Ms": 923.618541999982,
+      "ratio": 0.994547515630275
+    },
+    {
+      "label": "readers_writers.spock",
+      "distinct": 21527,
+      "v016Ms": 489.60612500002026,
+      "v017Ms": 479.5325409999932,
+      "ratio": 0.9794251266770271
+    },
+    {
+      "label": "bcast_byz.spock",
+      "distinct": 14469,
+      "v016Ms": 462.3303329999908,
+      "v017Ms": 482.0057499999821,
+      "ratio": 1.0425570541139286
+    },
+    {
+      "label": "token_ring_traits.spock:ring_audited",
+      "distinct": 16,
+      "v016Ms": 10.803291000018362,
+      "v017Ms": 10.650041999993846,
+      "ratio": 0.9858146003820266
+    },
+    {
+      "label": "task_app_db_net.spock:app_flaky_5",
+      "distinct": 8000,
+      "v016Ms": 24.002582999994047,
+      "v017Ms": 24.1547080000164,
+      "ratio": 1.0063378595554648
+    },
+    {
+      "label": "two_phase_traits.spock:four_rms_audited",
+      "distinct": 1568,
+      "v016Ms": 13.698459000006551,
+      "v017Ms": 13.986624999990454,
+      "ratio": 1.0210363808063203
+    },
+    {
+      "label": "kv_rpc_traits.spock:kv_4",
+      "distinct": 81,
+      "v016Ms": 11.218459000025177,
+      "v017Ms": 10.965334000007715,
+      "ratio": 0.97743674064175
+    },
+    {
+      "label": "dual_pipeline_traits.spock:dual_50",
+      "distinct": 1072,
+      "v016Ms": 10.11520799997379,
+      "v017Ms": 10.410415999998804,
+      "ratio": 1.029184570403869
+    }
+  ]
+}

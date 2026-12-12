@@ -1,0 +1,135 @@
+// Modernized v0.17 port of specs/readers_writers.spock:
+// uses `Set::{filter, map}` HOFs, match guards, and struct destructuring.
+
+const NUM_ACTORS: Int;
+
+type Actor = 1..=NUM_ACTORS;
+
+type Access =
+    | Read
+    | Write
+
+struct State {
+    readers: Set<Actor>,
+    writers: Set<Actor>,
+    waiting: Seq<(Access, Actor)>,
+}
+
+impl State {
+    action init() -> State {
+        State { readers: {}, writers: {}, waiting: [] }
+    }
+
+    fn waiting_to(self, access: Access) -> Set<Actor> {
+        self.waiting.elements().filter(fn(req: (Access, Actor)) { req.0 == access }).map(
+            fn(req: (Access, Actor)) {
+                req.1
+            }
+        )
+    }
+
+    action try_read(self, actor: Actor) -> State {
+        require !(actor in self.waiting_to(Read));
+        Self {
+            ..self,
+            waiting: self.waiting.push((Read, actor)),
+        }
+    }
+
+    action try_write(self, actor: Actor) -> State {
+        require !(actor in self.waiting_to(Write));
+        Self {
+            ..self,
+            waiting: self.waiting.push((Write, actor)),
+        }
+    }
+
+    action read_or_write(self) -> State {
+        let State { readers, writers, waiting } = self;
+        require !waiting.is_empty() && writers.is_empty();
+        let (access, actor) = waiting.head();
+        match access {
+            Read => Self {
+                ..self,
+                readers: readers | {actor},
+                waiting: waiting.tail(),
+            },
+            Write if readers.is_empty() => {
+                Self {
+                    ..self,
+                    writers: writers | {actor},
+                    waiting: waiting.tail(),
+                }
+            },
+            Write => {
+                require false;
+                self
+            },
+        }
+    }
+
+    action stop(self) -> State {
+        let State { readers, writers,.. } = self;
+        any actor in readers | writers {
+            if actor in readers {
+                Self {
+                    ..self,
+                    readers: readers - {actor},
+                }
+            } else {
+                Self {
+                    ..self,
+                    writers: writers - {actor},
+                }
+            }
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            any actor: Actor {
+                self.try_read(actor)
+            },
+            any actor: Actor {
+                self.try_write(actor)
+            },
+            self.read_or_write(),
+            self.stop(),
+        }
+    }
+
+    fn safety(self) -> Bool {
+        !(!self.readers.is_empty() && !self.writers.is_empty()) && self.writers.len() <= 1
+    }
+
+    fn liveness() -> Temporal {
+        all actor: Actor {
+            always(eventually(fn(s: State) { actor in s.readers }))
+            && always(eventually(fn(s: State) { actor in s.writers }))
+            && always(eventually(fn(s: State) { !(actor in s.readers) }))
+            && always(eventually(fn(s: State) { !(actor in s.writers) }))
+        }
+    }
+
+    fn fairness() -> Fairness {
+        [
+            all actor: Actor {
+                weakly_fair(fn(s: State) { s.try_read(actor) })
+            },
+            all actor: Actor {
+                weakly_fair(fn(s: State) { s.try_write(actor) })
+            },
+            weakly_fair(State::read_or_write),
+            weakly_fair(State::stop),
+        ]
+    }
+}
+
+model three {
+    const NUM_ACTORS = 3;
+    init = State::init;
+    next = State::next;
+    invariants = [State::safety];
+    fairness = State::fairness;
+    properties = [State::liveness];
+}

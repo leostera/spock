@@ -1,0 +1,76 @@
+{
+  "repeats": 5,
+  "geomeanNonRel": 1.0065363640169498,
+  "cases": [
+    {
+      "name": "lamport_mutex",
+      "features": "generic fn, match guards, destructuring, HOFs, dead #ghost COI",
+      "distinctStates": 724274,
+      "beforeMs": 1046.2585419999996,
+      "afterMs": 1048.859792000001,
+      "ratio": 1.0024862401553531,
+      "beforeLoc": 117,
+      "afterLoc": 151
+    },
+    {
+      "name": "bakery",
+      "features": "match guards, destructuring, Set::all",
+      "distinctStates": 655200,
+      "beforeMs": 973.8228329999984,
+      "afterMs": 976.3547920000001,
+      "ratio": 1.0026000201619854,
+      "beforeLoc": 149,
+      "afterLoc": 205
+    },
+    {
+      "name": "paxos",
+      "features": "Set::{filter,map,any,all} HOFs, destructuring",
+      "distinctStates": 189315,
+      "beforeMs": 1325.136083999998,
+      "afterMs": 1324.2758749999994,
+      "ratio": 0.9993508523310285,
+      "beforeLoc": 180,
+      "afterLoc": 269
+    },
+    {
+      "name": "allocator_implementation",
+      "features": "Set::{filter,map,all}, generic fn, destructuring",
+      "distinctStates": 17701,
+      "beforeMs": 919.7432079999999,
+      "afterMs": 929.2225409999955,
+      "ratio": 1.0103064995941733,
+      "beforeLoc": 224,
+      "afterLoc": 232
+    },
+    {
+      "name": "readers_writers",
+      "features": "Set::{filter,map} HOFs, match guard, destructuring",
+      "distinctStates": 21527,
+      "beforeMs": 480.0109999999986,
+      "afterMs": 482.5268749999959,
+      "ratio": 1.005241286137187,
+      "beforeLoc": 109,
+      "afterLoc": 118
+    },
+    {
+      "name": "bcast_byz",
+      "features": "Set::{all,any}, destructuring, Rational threshold",
+      "distinctStates": 14469,
+      "beforeMs": 470.3217499999955,
+      "afterMs": 479.42899999999645,
+      "ratio": 1.0193638716474436,
+      "beforeLoc": 127,
+      "afterLoc": 170
+    },
+    {
+      "name": "reachability_test",
+      "features": "relational .reachable(), Set::all",
+      "distinctStates": 0,
+      "beforeMs": 1078.297000000006,
+      "afterMs": 52.75441700000374,
+      "ratio": 0.04892382803624924,
+      "beforeLoc": 65,
+      "afterLoc": 61
+    }
+  ]
+}

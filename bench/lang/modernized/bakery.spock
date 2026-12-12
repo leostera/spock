@@ -1,0 +1,222 @@
+// Modernized v0.17 port of specs/bakery.spock:
+// uses match guards, struct destructuring, and `Set::all` HOFs.
+
+const N: Int;
+const MAX_NAT: Int;
+
+type Proc = 1..=N;
+
+type Ticket = 0..=MAX_NAT;
+
+type Pc =
+    | Ncs
+    | E1
+    | E2
+    | E3
+    | E4
+    | W1
+    | W2
+    | Cs
+    | Exit
+
+fn n_is_natural() -> Bool {
+    N >= 0
+}
+
+fn max_nat_is_natural() -> Bool {
+    MAX_NAT >= 0
+}
+
+struct State {
+    num: Map<Proc, Ticket>,
+    flag: Map<Proc, Bool>,
+    unchecked: Map<Proc, Set<Proc>>,
+    max: Map<Proc, Ticket>,
+    nxt: Map<Proc, Proc>,
+    pc: Map<Proc, Pc>,
+}
+
+impl State {
+    action init() -> State {
+        let procs = 1..=N;
+        let nats = 0..=MAX_NAT;
+        let num = one_of(maps(procs, nats));
+        let flag = one_of(maps(procs, {true, false}));
+        let unchecked = one_of(maps(procs, procs.subsets()));
+        let max = one_of(maps(procs, nats));
+        let nxt = one_of(maps(procs, procs));
+        let pc = one_of(maps(procs, {label for label: Pc}));
+        let state = State { num, flag, unchecked, max, nxt, pc };
+        require state.iinv();
+        state
+    }
+
+    action step(self, p: Proc) -> State {
+        let State { num, flag, unchecked, max, nxt, pc } = self;
+        let others = (1..=N) - {p};
+        match pc[p] {
+            Ncs => Self {
+                ..self,
+                pc: pc.update(p, E1),
+            },
+            E1 => any {
+                Self {
+                    ..self,
+                    flag: flag.update(p, !flag[p]),
+                },
+                Self {
+                    ..self,
+                    flag: flag.update(p, true),
+                    unchecked: unchecked.update(p, others),
+                    max: max.update(p, 0),
+                    pc: pc.update(p, E2),
+                },
+            },
+            E2 if unchecked[p].is_empty() => Self {
+                ..self,
+                pc: pc.update(p, E3),
+            },
+            E2 => any i in unchecked[p] {
+                Self {
+                    ..self,
+                    unchecked: unchecked.update(p, unchecked[p] - {i}),
+                    max: max.update(p, if num[i] > max[p] { num[i] } else { max[p] }),
+                }
+            },
+            E3 => any k in 0..=MAX_NAT {
+                Self {
+                    ..self,
+                    num: num.update(p, k),
+                },
+                {
+                    require k > max[p];
+                    Self {
+                        ..self,
+                        num: num.update(p, k),
+                        pc: pc.update(p, E4),
+                    }
+                },
+            },
+            E4 => any {
+                Self {
+                    ..self,
+                    flag: flag.update(p, !flag[p]),
+                },
+                Self {
+                    ..self,
+                    flag: flag.update(p, false),
+                    unchecked: unchecked.update(p, others),
+                    pc: pc.update(p, W1),
+                },
+            },
+            W1 if unchecked[p].is_empty() => Self {
+                ..self,
+                pc: pc.update(p, Cs),
+            },
+            W1 => any i in unchecked[p] {
+                require !flag[i];
+                Self {
+                    ..self,
+                    nxt: nxt.update(p, i),
+                    pc: pc.update(p, W2),
+                }
+            },
+            W2 => {
+                let q = nxt[p];
+                require num[q] == 0 || ahead(num[p], p, num[q], q);
+                Self {
+                    ..self,
+                    unchecked: unchecked.update(p, unchecked[p] - {q}),
+                    pc: pc.update(p, W1),
+                }
+            },
+            Cs => Self {
+                ..self,
+                pc: pc.update(p, Exit),
+            },
+            Exit => any {
+                any k in 0..=MAX_NAT {
+                    Self {
+                        ..self,
+                        num: num.update(p, k),
+                    }
+                },
+                Self {
+                    ..self,
+                    num: num.update(p, 0),
+                    pc: pc.update(p, Ncs),
+                },
+            },
+        }
+    }
+
+    action next(self) -> State {
+        any p: Proc {
+            self.step(p)
+        }
+    }
+
+    fn mutual_exclusion(self) -> Bool {
+        all i: Proc,
+        j: Proc {
+            i != j ==> !(self.pc[i] == Cs && self.pc[j] == Cs)
+        }
+    }
+
+    fn before(self, i: Proc, j: Proc) -> Bool {
+        self.num[i] > 0
+        && match self.pc[j] {
+            Ncs | E1 | Exit => true,
+            E2 => i in self.unchecked[j] || self.max[j] >= self.num[i],
+            E3 => self.max[j] >= self.num[i],
+            E4 => ahead(self.num[i], i, self.num[j], j),
+            W1 | W2 => ahead(self.num[i], i, self.num[j], j) && i in self.unchecked[j],
+            Cs => false,
+        }
+    }
+
+    fn iinv(self) -> Bool {
+        all i: Proc {
+            let pc = self.pc[i];
+            let q = self.nxt[i];
+            (pc in {E4, W1, W2, Cs} ==> self.num[i] != 0)
+            && (pc in {E2, E3} ==> self.flag[i])
+            && (pc == W2 ==> q != i)
+            && (pc in {W1, W2} ==> !(i in self.unchecked[i]))
+            && (
+                pc in {W1, W2}
+                ==> ((1..=N) - self.unchecked[i] - {i}).all(fn(j: Proc) { self.before(i, j) })
+            )
+            && (
+                (pc == W2 && ((self.pc[q] == E2 && !(i in self.unchecked[q])) || self.pc[q] == E3))
+                ==> self.max[q] >= self.num[i]
+            )
+            && (
+                pc == Cs
+                ==> all j: Proc {
+                    j == i || self.before(i, j)
+                }
+            )
+        }
+    }
+}
+
+fn ahead(a: Int, i: Proc, b: Int, j: Proc) -> Bool {
+    a < b || (a == b && i < j)
+}
+
+model two_procs {
+    const N = 2;
+    const MAX_NAT = 2;
+    init = State::init;
+    next = State::next;
+    assumptions = [
+        n_is_natural,
+        max_nat_is_natural,
+    ];
+    invariants = [
+        State::mutual_exclusion,
+        State::iinv,
+    ];
+    deadlock = false;
+}

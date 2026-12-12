@@ -703,12 +703,12 @@ try {
     let spockStates = -1;
     let tlcStates = -1;
 
-    const sp1 = bench(`${c.id}:spock-1w`, SPOCK, ["check", "--workers", "1", "model.spock"], dir, (r) => {
+    const sp1 = bench(`${c.id}:spock-1w`, SPOCK, ["check", "--no-cache", "--workers", "1", "model.spock"], dir, (r) => {
       if (r.status !== 0) throw new Error(`Spock failed (${r.status}):\n${r.stdout}\n${r.stderr}`);
       spockStates = parseSpockDistinct(r.stdout);
       return `${spockStates}`;
     });
-    const spW = bench(`${c.id}:spock-${WORKERS}w`, SPOCK, ["check", "--workers", String(WORKERS), "model.spock"], dir, (r) => {
+    const spW = bench(`${c.id}:spock-${WORKERS}w`, SPOCK, ["check", "--no-cache", "--workers", String(WORKERS), "model.spock"], dir, (r) => {
       if (r.status !== 0) throw new Error(`Spock ${WORKERS}w failed (${r.status}):\n${r.stdout}\n${r.stderr}`);
       const n = parseSpockDistinct(r.stdout);
       if (n !== spockStates) throw new Error(`state mismatch 1w=${spockStates} vs ${WORKERS}w=${n}`);
@@ -819,7 +819,7 @@ try {
     writeFileSync(join(dir, "model.spock"), c.spock);
     writeFileSync(join(dir, "model.c"), c.c);
 
-    const spCheck = bench(`${c.id}:spock-check`, SPOCK, ["check", "--workers", "1", "--ignore-expect", "model.spock"], dir, (r) => {
+    const spCheck = bench(`${c.id}:spock-check`, SPOCK, ["check", "--no-cache", "--workers", "1", "--ignore-expect", "model.spock"], dir, (r) => {
       if (c.expectSafe && r.status !== 0) throw new Error(`Spock check expected ok:\n${r.stdout}\n${r.stderr}`);
       if (!c.expectSafe && r.status !== 12) throw new Error(`Spock check expected violation (12), got ${r.status}:\n${r.stdout}\n${r.stderr}`);
       return c.expectSafe ? "safe" : "bug found";
