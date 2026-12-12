@@ -296,3 +296,76 @@ model m {
     assert_eq!(oracle_n, 8);
     assert_eq!(opt_n, 8);
 }
+
+#[test]
+fn coi_preserves_float_and_text_eval_errors_on_dead_fields() {
+    let cases = [
+        ("float_to_int_nan", "dead: Int", "0", "f64::nan().to_int()"),
+        ("ghost_float_to_int", "#g: Int", "0", "f16::nan().to_int()"),
+        ("str_index_oob", "dead: Char", "'a'", "\"abc\"[99]"),
+        ("str_slice_oob", "dead: String", "\"a\"", "\"abc\".slice(5, 1)"),
+    ];
+    for (label, field_decl, init_val, bad_expr) in cases {
+        let fname = field_decl.split(':').next().unwrap();
+        let src = format!(
+            r#"
+struct S {{ x: Int, {field_decl} }}
+impl S {{
+    action init() -> S {{ S {{ x: 0, {fname}: {init_val} }} }}
+    action step(self) -> S {{
+        if self.x < 1 {{ S {{ x: 1, {fname}: {bad_expr} }} }} else {{ self }}
+    }}
+    fn ok(self) -> Bool {{ self.x >= 0 }}
+}}
+model m {{ init = S::init; next = S::step; invariants = [S::ok]; }}
+"#
+        );
+        let program = spock_types::load("coi_err.spock", &src, Some("m"))
+            .unwrap_or_else(|d| panic!("{label}: {}", d.render("coi_err.spock", &src)));
+        let exact = spock_engine::check(&program, &Options { workers: 1, progress: false, coi: false, por: false, ..Options::default() });
+        let coi = spock_engine::check(&program, &Options { workers: 1, progress: false, coi: true, por: true, ..Options::default() });
+        assert!(matches!(exact.outcome, Outcome::Error { .. }), "{label}: exact should error, got {:?}", exact.outcome);
+        assert!(matches!(coi.outcome, Outcome::Error { .. }), "{label}: COI swallowed eval error, got {:?}", coi.outcome);
+    }
+}
+
+#[test]
+fn hof_methods_evaluate_receiver_before_callable_argument() {
+    let cases = [
+        ("opt_map", "bad_opt(0).map(bad_fn(5)).is_none()"),
+        ("res_map", "bad_res(0).map(bad_fn(5)).is_err()"),
+        ("set_map", "bad_set(0).map(bad_fn(5)) == {}"),
+        ("set_filter", "bad_set(0).filter(bad_pred(5)) == {}"),
+        ("set_flat_map", "bad_set(0).flat_map(bad_set_fn(5)) == {}"),
+        ("set_any", "bad_set(0).any(bad_pred(5))"),
+    ];
+    for (label, expr) in cases {
+        let src = format!(
+            r#"
+fn bad_opt(x: Int) -> Option<Int> {{ if 1 / x == 0 {{ Some(1) }} else {{ None }} }}
+fn bad_res(x: Int) -> Result<Int, Int> {{ if 1 / x == 0 {{ Ok(1) }} else {{ Err(0) }} }}
+fn bad_set(x: Int) -> Set<Int> {{ if 1 / x == 0 {{ {{1}} }} else {{ {{}} }} }}
+fn bad_fn(x: Int) -> fn(Int) -> Int {{ let k = [1][x]; fn(n) {{ n + k }} }}
+fn bad_pred(x: Int) -> fn(Int) -> Bool {{ let k = [1][x]; fn(n) {{ n == k }} }}
+fn bad_set_fn(x: Int) -> fn(Int) -> Set<Int> {{ let k = [1][x]; fn(n) {{ {{n + k}} }} }}
+struct S {{ x: Int }}
+impl S {{
+    action init() -> S {{ S {{ x: 0 }} }}
+    action step(self) -> S {{ self }}
+    fn ok(self) -> Bool {{ {expr} }}
+}}
+model m {{ init = S::init; next = S::step; invariants = [S::ok]; }}
+"#
+        );
+        let program = spock_types::load("eval_order.spock", &src, Some("m"))
+            .unwrap_or_else(|d| panic!("{label}: {}", d.render("eval_order.spock", &src)));
+        let report = spock_engine::check(&program, &Options { workers: 1, progress: false, ..Options::default() });
+        match &report.outcome {
+            Outcome::Error { message, .. } => assert!(
+                message.contains("zero"),
+                "{label}: expected receiver div-by-zero first, got: {message}"
+            ),
+            other => panic!("{label}: expected Error, got {other:?}"),
+        }
+    }
+}

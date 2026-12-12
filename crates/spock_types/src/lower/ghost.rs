@@ -125,6 +125,18 @@ fn compute_ghost_info(p: &Program) -> GhostInfo {
                         ctor_edges.insert((*tid, *ci), (calls, ctors));
                     }
                 }
+            } else if let Some(fn_param) = f.locals.first()
+                && let Type::Def(tid) = *p.ty(fn_param.ty)
+            {
+                // Single-arm 0-capture collapsed `__apply_N`: its lone constructor is `(tid, 0)`.
+                let mut reads = false;
+                let mut calls = Vec::new();
+                let mut ctors = Vec::new();
+                scan_fn_expr(p, &f.body, &mut reads, &mut calls, &mut ctors);
+                if reads {
+                    ghost_ctors.insert((tid, 0));
+                }
+                ctor_edges.insert((tid, 0), (calls, ctors));
             }
             continue;
         }

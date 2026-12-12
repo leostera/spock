@@ -1085,31 +1085,40 @@ impl<'a> Lowerer<'a> {
             for (idx, f) in self.program.fns.iter().enumerate() {
                 let id = FnId(idx as u32);
                 if f.name.starts_with("__apply_") {
+                    let mut check_arm = |tid: TypeId, ci: u32, arm_body: &ir::Expr| {
+                        if spec_ctors.contains(&(tid, ci)) {
+                            return;
+                        }
+                        let mut uses_spec = false;
+                        arm_body.visit(&mut |e| match e.kind {
+                            ir::ExprKind::Call(callee, _)
+                                if reaches_spec.contains(&callee) =>
+                            {
+                                uses_spec = true;
+                            }
+                            ir::ExprKind::Ctor(t, c, _)
+                                if spec_ctors.contains(&(t, c)) =>
+                            {
+                                uses_spec = true;
+                            }
+                            _ => {}
+                        });
+                        if uses_spec {
+                            spec_ctors.insert((tid, ci));
+                            changed = true;
+                        }
+                    };
                     if let ir::ExprKind::Match { arms, .. } = &f.body.kind {
                         for (pat, arm_body) in arms {
-                            if let ir::Pattern::Ctor(tid, ci, _) = pat
-                                && !spec_ctors.contains(&(*tid, *ci))
-                            {
-                                let mut uses_spec = false;
-                                arm_body.visit(&mut |e| match e.kind {
-                                    ir::ExprKind::Call(callee, _)
-                                        if reaches_spec.contains(&callee) =>
-                                    {
-                                        uses_spec = true;
-                                    }
-                                    ir::ExprKind::Ctor(t, c, _)
-                                        if spec_ctors.contains(&(t, c)) =>
-                                    {
-                                        uses_spec = true;
-                                    }
-                                    _ => {}
-                                });
-                                if uses_spec {
-                                    spec_ctors.insert((*tid, *ci));
-                                    changed = true;
-                                }
+                            if let ir::Pattern::Ctor(tid, ci, _) = pat {
+                                check_arm(*tid, *ci, arm_body);
                             }
                         }
+                    } else if let Some(fn_param) = f.locals.first()
+                        && let Type::Def(tid) = *self.program.ty(fn_param.ty)
+                    {
+                        // Single-arm 0-capture collapsed `__apply_N`: its lone constructor is `(tid, 0)`.
+                        check_arm(tid, 0, &f.body);
                     }
                     continue;
                 }

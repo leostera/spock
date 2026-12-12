@@ -132,6 +132,37 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Evaluates `recv` strictly before `prelude` (if any) to preserve left-to-right
+    /// receiver-then-argument evaluation order. Zero overhead when `prelude` is `None`.
+    fn with_hof_recv(
+        &self,
+        b: &mut Body,
+        recv: ir::Expr,
+        prelude: Option<(LocalId, ir::Expr)>,
+        span: Span,
+        build: impl FnOnce(ir::Expr) -> ir::Expr,
+    ) -> ir::Expr {
+        match prelude {
+            None => build(recv),
+            Some((f_local, f_val)) => {
+                let recv_ty = recv.ty;
+                let recv_local = b.fresh("__hof_recv", recv_ty, span);
+                let body = build(self.mk(K::Local(recv_local), recv_ty, span));
+                let ty = body.ty;
+                let inner = self.mk(
+                    K::Let { local: f_local, value: Box::new(f_val), body: Box::new(body) },
+                    ty,
+                    span,
+                );
+                self.mk(
+                    K::Let { local: recv_local, value: Box::new(recv), body: Box::new(inner) },
+                    ty,
+                    span,
+                )
+            }
+        }
+    }
+
     /// Built-in methods on `Option<T>`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn option_method(
@@ -197,8 +228,9 @@ impl<'a> Lowerer<'a> {
                         self.mk(K::Ctor(out_id, 1, vec![call.expr]), out_ty, span),
                     ),
                 ];
-                let m = self.mk(K::Match { scrutinee: Box::new(recv), arms }, out_ty, span);
-                Ok(Some(self.wrap_hof_prelude(call.prelude, m, span)))
+                Ok(Some(self.with_hof_recv(b, recv, call.prelude, span, |r| {
+                    self.mk(K::Match { scrutinee: Box::new(r), arms }, out_ty, span)
+                })))
             }
             "and_then" => {
                 self.positional(args)?;
@@ -237,8 +269,9 @@ impl<'a> Lowerer<'a> {
                     (P::Ctor(opt_id, 0, vec![]), self.mk(K::Ctor(out_id, 0, vec![]), out_ty, span)),
                     (P::Ctor(opt_id, 1, vec![P::Bind(v)]), call.expr),
                 ];
-                let m = self.mk(K::Match { scrutinee: Box::new(recv), arms }, out_ty, span);
-                Ok(Some(self.wrap_hof_prelude(call.prelude, m, span)))
+                Ok(Some(self.with_hof_recv(b, recv, call.prelude, span, |r| {
+                    self.mk(K::Match { scrutinee: Box::new(r), arms }, out_ty, span)
+                })))
             }
             "filter" => {
                 self.positional(args)?;
@@ -269,8 +302,9 @@ impl<'a> Lowerer<'a> {
                     (P::Ctor(opt_id, 0, vec![]), none_e),
                     (P::Ctor(opt_id, 1, vec![P::Bind(v)]), body),
                 ];
-                let m = self.mk(K::Match { scrutinee: Box::new(recv), arms }, opt_ty, span);
-                Ok(Some(self.wrap_hof_prelude(call.prelude, m, span)))
+                Ok(Some(self.with_hof_recv(b, recv, call.prelude, span, |r| {
+                    self.mk(K::Match { scrutinee: Box::new(r), arms }, opt_ty, span)
+                })))
             }
             _ => Ok(None),
         }
@@ -350,8 +384,9 @@ impl<'a> Lowerer<'a> {
                         ),
                     ),
                 ];
-                let m = self.mk(K::Match { scrutinee: Box::new(recv), arms }, out_ty, span);
-                Ok(Some(self.wrap_hof_prelude(call.prelude, m, span)))
+                Ok(Some(self.with_hof_recv(b, recv, call.prelude, span, |r| {
+                    self.mk(K::Match { scrutinee: Box::new(r), arms }, out_ty, span)
+                })))
             }
             "map_err" => {
                 self.positional(args)?;
@@ -382,8 +417,9 @@ impl<'a> Lowerer<'a> {
                         self.mk(K::Ctor(out_id, 1, vec![call.expr]), out_ty, span),
                     ),
                 ];
-                let m = self.mk(K::Match { scrutinee: Box::new(recv), arms }, out_ty, span);
-                Ok(Some(self.wrap_hof_prelude(call.prelude, m, span)))
+                Ok(Some(self.with_hof_recv(b, recv, call.prelude, span, |r| {
+                    self.mk(K::Match { scrutinee: Box::new(r), arms }, out_ty, span)
+                })))
             }
             "and_then" => {
                 self.positional(args)?;
@@ -442,8 +478,9 @@ impl<'a> Lowerer<'a> {
                         ),
                     ),
                 ];
-                let m = self.mk(K::Match { scrutinee: Box::new(recv), arms }, out_ty, span);
-                Ok(Some(self.wrap_hof_prelude(call.prelude, m, span)))
+                Ok(Some(self.with_hof_recv(b, recv, call.prelude, span, |r| {
+                    self.mk(K::Match { scrutinee: Box::new(r), arms }, out_ty, span)
+                })))
             }
             _ => Ok(None),
         }
@@ -475,16 +512,17 @@ impl<'a> Lowerer<'a> {
                     span,
                 )?;
                 let out_ty = self.intern(Type::Set(call.ret_ty));
-                let body = self.mk(
-                    K::SetOf {
-                        value: Box::new(call.expr),
-                        binders: vec![(x, ir::Domain::Set(recv))],
-                        filter: None,
-                    },
-                    out_ty,
-                    span,
-                );
-                Ok(Some(self.wrap_hof_prelude(call.prelude, body, span)))
+                Ok(Some(self.with_hof_recv(b, recv, call.prelude, span, |r| {
+                    self.mk(
+                        K::SetOf {
+                            value: Box::new(call.expr),
+                            binders: vec![(x, ir::Domain::Set(r))],
+                            filter: None,
+                        },
+                        out_ty,
+                        span,
+                    )
+                })))
             }
             "filter" => {
                 self.positional(args)?;
@@ -499,16 +537,17 @@ impl<'a> Lowerer<'a> {
                     span,
                 )?;
                 let out_ty = recv.ty;
-                let body = self.mk(
-                    K::SetOf {
-                        value: Box::new(self.mk(K::Local(x), elem, span)),
-                        binders: vec![(x, ir::Domain::Set(recv))],
-                        filter: Some(Box::new(call.expr)),
-                    },
-                    out_ty,
-                    span,
-                );
-                Ok(Some(self.wrap_hof_prelude(call.prelude, body, span)))
+                Ok(Some(self.with_hof_recv(b, recv, call.prelude, span, |r| {
+                    self.mk(
+                        K::SetOf {
+                            value: Box::new(self.mk(K::Local(x), elem, span)),
+                            binders: vec![(x, ir::Domain::Set(r))],
+                            filter: Some(Box::new(call.expr)),
+                        },
+                        out_ty,
+                        span,
+                    )
+                })))
             }
             "flat_map" => {
                 self.positional(args)?;
@@ -535,16 +574,17 @@ impl<'a> Lowerer<'a> {
                     );
                 };
                 let y = b.fresh("__set_y", out_elem, span);
-                let body = self.mk(
-                    K::SetOf {
-                        value: Box::new(self.mk(K::Local(y), out_elem, span)),
-                        binders: vec![(x, ir::Domain::Set(recv)), (y, ir::Domain::Set(call.expr))],
-                        filter: None,
-                    },
-                    out_ty,
-                    span,
-                );
-                Ok(Some(self.wrap_hof_prelude(call.prelude, body, span)))
+                Ok(Some(self.with_hof_recv(b, recv, call.prelude, span, |r| {
+                    self.mk(
+                        K::SetOf {
+                            value: Box::new(self.mk(K::Local(y), out_elem, span)),
+                            binders: vec![(x, ir::Domain::Set(r)), (y, ir::Domain::Set(call.expr))],
+                            filter: None,
+                        },
+                        out_ty,
+                        span,
+                    )
+                })))
             }
             "any" | "all" => {
                 self.positional(args)?;
@@ -561,16 +601,17 @@ impl<'a> Lowerer<'a> {
                     span,
                 )?;
                 let exists = method.text == "any";
-                let body = self.mk(
-                    K::Quant {
-                        exists,
-                        binders: vec![(x, ir::Domain::Set(recv))],
-                        body: Box::new(call.expr),
-                    },
-                    bool_ty,
-                    span,
-                );
-                Ok(Some(self.wrap_hof_prelude(call.prelude, body, span)))
+                Ok(Some(self.with_hof_recv(b, recv, call.prelude, span, |r| {
+                    self.mk(
+                        K::Quant {
+                            exists,
+                            binders: vec![(x, ir::Domain::Set(r))],
+                            body: Box::new(call.expr),
+                        },
+                        bool_ty,
+                        span,
+                    )
+                })))
             }
             "count" => {
                 let filtered = self

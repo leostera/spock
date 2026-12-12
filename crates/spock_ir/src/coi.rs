@@ -1089,6 +1089,8 @@ fn expr_can_fail_inner(p: &Program, expr: &Expr, seen_fns: &mut HashSet<FnId>) -
                         | Builtin::Subsets
                         | Builtin::Maps
                         | Builtin::BitVec(_)
+                        | Builtin::Float(crate::float::FloatOp::ToInt)
+                        | Builtin::Text(crate::TextOp::StrIndex | crate::TextOp::StrSlice)
                 ) {
                     fails = true;
                 }
