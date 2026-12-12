@@ -275,3 +275,65 @@ model char_gpu {
 "#;
     assert_gpu_parity(src, "char_gpu");
 }
+
+#[test]
+fn metal_gpu_ieee754_round_ties_even_signed_zero_and_nan_parity() {
+    // Regression test verifying Metal fast-math is disabled, `round()` uses IEEE-754
+    // round-ties-to-even (`2.5 -> 2.0`, `3.5 -> 4.0`, `-2.5 -> -2.0`), `-0.0 == +0.0` while
+    // `min(-0.0, +0.0)` preserves `-0.0`, and `NaN` propagation matches CPU bit-for-bit.
+    let src = r#"
+struct State {
+    a: f32,
+    b: f16,
+    step: Int,
+}
+
+impl State {
+    action init() -> State {
+        State { a: 2.5f32, b: 2.5f16, step: 0 }
+    }
+
+    action next(self) -> State {
+        require self.step < 4;
+        let na = match self.step {
+            0 => 3.5f32,
+            1 => -2.5f32,
+            2 => -0.0f32,
+            _ => 0.0f32,
+        };
+        let nb = match self.step {
+            0 => 3.5f16,
+            1 => -2.5f16,
+            2 => -0.0f16,
+            _ => 0.0f16,
+        };
+        State { a: na, b: nb, step: self.step + 1 }
+    }
+
+    fn ieee_exact(self) -> Bool {
+        let ties_f32 = (2.5f32.round() == 2.0f32)
+            && (3.5f32.round() == 4.0f32)
+            && ((-2.5f32).round() == -2.0f32);
+        let ties_f16 = (2.5f16.round() == 2.0f16)
+            && (3.5f16.round() == 4.0f16)
+            && ((-2.5f16).round() == -2.0f16);
+        let nan_f32 = 0.0f32 / 0.0f32;
+        let nan_ok = nan_f32.is_nan()
+            && !(nan_f32 == nan_f32)
+            && (nan_f32 != nan_f32)
+            && nan_f32.min(self.a) == self.a
+            && self.a.max(nan_f32) == self.a;
+        let sz_ok = (-0.0f32 == 0.0f32) && (-0.0f16 == 0.0f16);
+        ties_f32 && ties_f16 && nan_ok && sz_ok && self.a.round().is_finite() && self.b.round().is_finite()
+    }
+}
+
+model ieee_edge {
+    init = State::init;
+    next = State::next;
+    deadlock = false;
+    invariants = [State::ieee_exact];
+}
+"#;
+    assert_gpu_parity(src, "ieee_edge");
+}

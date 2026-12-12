@@ -369,3 +369,112 @@ model m {{ init = S::init; next = S::step; invariants = [S::ok]; }}
         }
     }
 }
+
+#[test]
+fn deforest_if_scope_setof_nonliteral_mixed_smallrat_and_rel65_vm_jit_parity() {
+    let src = r#"
+fn wrap_branch(flag: Bool, x: Int) -> Option<Int> {
+    if flag {
+        let a = x + 10;
+        Some(a)
+    } else {
+        Some(x + 1)
+    }
+}
+
+fn make_adder(k: Int) -> fn(Int) -> Int {
+    fn(v) { v + k }
+}
+
+fn make_pred(k: Int) -> fn(Int) -> Bool {
+    fn(v) { v > k }
+}
+
+struct State {
+    flag: Bool,
+    x: Int,
+}
+
+impl State {
+    action init() -> State {
+        State { flag: false, x: 2 }
+    }
+
+    action next(self) -> State {
+        require self.x < 4;
+        State { flag: !self.flag, x: self.x + 1 }
+    }
+
+    fn all_edge_cases_hold(self) -> Bool {
+        // 1. Deforested match over `if` + `let` branch scope isolation.
+        let m_val = match wrap_branch(self.flag, self.x) {
+            Some(v) => v + self.x,
+            None => -1,
+        };
+        let expected_m = if self.flag { (self.x + 10) + self.x } else { (self.x + 1) + self.x };
+
+        // 2. Non-literal closure variable on `SetOf` (must not alias LocalId binders!).
+        let f = make_adder(5);
+        let p = make_pred(2);
+        let base_set = { n for n in 1..=4 };
+        let mapped = base_set.map(f);
+        let filtered = base_set.filter(p);
+        let any_gt = base_set.any(p);
+
+        // 3. Mixed SmallRat (unboxed inline) + heap Rational (> 2^27) in same Set & Map.
+        let s1 = Rational::new(1, 2);
+        let s2 = Rational::new(-3, 4);
+        let big1 = Rational::new(1000000000000, 3);
+        let big2 = Rational::new(-1000000000001, 3);
+        let rset: Set<Rational> = { s1, s2, big1, big2 };
+        let rmap: Map<Rational, Int> = { s1 -> 1, big1 -> 2, s2 -> 3, big2 -> 4 };
+        let rat_ok = rset.len() == 4
+            && (s1 in rset)
+            && (big1 in rset)
+            && rmap[s1] == 1
+            && rmap[big1] == 2
+            && rmap[s2] == 3
+            && rmap[big2] == 4
+            && big2 < s2
+            && s2 < s1
+            && s1 < big1;
+
+        // 4. Rel closure & reachable across >64 vertex boundary (66 vertices) + isolated roots.
+        let chain66 = { (i, i + 1) for i in 0..=64 };
+        let reach66 = chain66.reachable({0, 999});
+        let small_chain = { (1, 2), (2, 3) };
+        let small_cl = small_chain.closure();
+        let rel_ok = reach66.len() == 67
+            && (65 in reach66)
+            && (999 in reach66)
+            && ((1, 3) in small_cl)
+            && small_cl.len() == 3;
+
+        m_val == expected_m
+            && mapped == {6, 7, 8, 9}
+            && filtered == {3, 4}
+            && any_gt
+            && rat_ok
+            && rel_ok
+    }
+}
+
+model m {
+    init = State::init;
+    next = State::next;
+    deadlock = false;
+    invariants = [State::all_edge_cases_hold];
+}
+"#;
+    let program = spock_types::load("edge_cases.spock", src, Some("m"))
+        .unwrap_or_else(|d| panic!("{}", d.render("edge_cases.spock", src)));
+    program.validate().expect("IR validation must pass (no duplicate LocalIds)");
+
+    let opts = Options { workers: 1, progress: false, ..Options::default() };
+    let vm = check_on(&program, &opts, Backend::Vm);
+    let jit = check_on(&program, &opts, Backend::MachineCode);
+    assert_eq!(vm.outcome, Outcome::Ok, "VM failed: {:?}", vm.outcome);
+    assert_eq!(jit.outcome, Outcome::Ok, "JIT failed: {:?}", jit.outcome);
+    assert_eq!(vm.distinct, jit.distinct);
+    assert_eq!(vm.distinct, 3);
+}

@@ -504,14 +504,19 @@ impl<'a> Lowerer<'a> {
                 let [arg] = args else { return err(span, "`map` takes one function argument") };
                 // Fuse `s.filter(p).map(f)` / `{ x for x: T }.map(f)` into a single `SetOf`
                 // so chained HOF pipelines allocate zero intermediate sets.
-                let fused = match &recv.kind {
-                    K::SetOf { value, binders, filter }
-                        if binders.len() == 1
-                            && matches!(value.kind, K::Local(v) if v == binders[0].0) =>
-                    {
-                        Some((binders[0].0, filter.is_some()))
+                let can_fuse = matches!(arg.value.kind, ast::ExprKind::Closure { .. });
+                let fused = if can_fuse {
+                    match &recv.kind {
+                        K::SetOf { value, binders, filter }
+                            if binders.len() == 1
+                                && matches!(value.kind, K::Local(v) if v == binders[0].0) =>
+                        {
+                            Some((binders[0].0, filter.is_some()))
+                        }
+                        _ => None,
                     }
-                    _ => None,
+                } else {
+                    None
                 };
                 let x = fused.map(|(v, _)| v).unwrap_or_else(|| b.fresh("__set_x", elem, span));
                 let call = self.lower_hof_call(
@@ -531,11 +536,25 @@ impl<'a> Lowerer<'a> {
                         span,
                     )));
                 }
+                let outer_x = if fused.is_some() { b.fresh("__set_x", elem, span) } else { x };
+                let body = if outer_x != x {
+                    self.mk(
+                        K::Let {
+                            local: x,
+                            value: Box::new(self.mk(K::Local(outer_x), elem, span)),
+                            body: Box::new(call.expr),
+                        },
+                        call.ret_ty,
+                        span,
+                    )
+                } else {
+                    call.expr
+                };
                 Ok(Some(self.with_hof_recv(b, recv, call.prelude, span, |r| {
                     self.mk(
                         K::SetOf {
-                            value: Box::new(call.expr),
-                            binders: vec![(x, ir::Domain::Set(r))],
+                            value: Box::new(body),
+                            binders: vec![(outer_x, ir::Domain::Set(r))],
                             filter: None,
                         },
                         out_ty,
@@ -546,14 +565,19 @@ impl<'a> Lowerer<'a> {
             "filter" => {
                 self.positional(args)?;
                 let [arg] = args else { return err(span, "`filter` takes one predicate argument") };
-                let fused = match &recv.kind {
-                    K::SetOf { value, binders, .. }
-                        if binders.len() == 1
-                            && matches!(value.kind, K::Local(v) if v == binders[0].0) =>
-                    {
-                        Some(binders[0].0)
+                let can_fuse = matches!(arg.value.kind, ast::ExprKind::Closure { .. });
+                let fused = if can_fuse {
+                    match &recv.kind {
+                        K::SetOf { value, binders, .. }
+                            if binders.len() == 1
+                                && matches!(value.kind, K::Local(v) if v == binders[0].0) =>
+                        {
+                            Some(binders[0].0)
+                        }
+                        _ => None,
                     }
-                    _ => None,
+                } else {
+                    None
                 };
                 let x = fused.unwrap_or_else(|| b.fresh("__set_x", elem, span));
                 let call = self.lower_hof_call(
@@ -581,12 +605,26 @@ impl<'a> Lowerer<'a> {
                         span,
                     )));
                 }
+                let outer_x = if fused.is_some() { b.fresh("__set_x", elem, span) } else { x };
+                let pred = if outer_x != x {
+                    self.mk(
+                        K::Let {
+                            local: x,
+                            value: Box::new(self.mk(K::Local(outer_x), elem, span)),
+                            body: Box::new(call.expr),
+                        },
+                        bool_ty,
+                        span,
+                    )
+                } else {
+                    call.expr
+                };
                 Ok(Some(self.with_hof_recv(b, recv, call.prelude, span, |r| {
                     self.mk(
                         K::SetOf {
-                            value: Box::new(self.mk(K::Local(x), elem, span)),
-                            binders: vec![(x, ir::Domain::Set(r))],
-                            filter: Some(Box::new(call.expr)),
+                            value: Box::new(self.mk(K::Local(outer_x), elem, span)),
+                            binders: vec![(outer_x, ir::Domain::Set(r))],
+                            filter: Some(Box::new(pred)),
                         },
                         out_ty,
                         span,
@@ -636,14 +674,19 @@ impl<'a> Lowerer<'a> {
                     return err(span, format!("`{}` takes one predicate argument", method.text));
                 };
                 // Fuse `{ x for x: T }.all(p)` / `{ x for x in s }.any(p)` directly into `Quant`.
-                let fused = match &recv.kind {
-                    K::SetOf { value, binders, filter: None }
-                        if binders.len() == 1
-                            && matches!(value.kind, K::Local(v) if v == binders[0].0) =>
-                    {
-                        Some(binders[0].0)
+                let can_fuse = matches!(arg.value.kind, ast::ExprKind::Closure { .. });
+                let fused = if can_fuse {
+                    match &recv.kind {
+                        K::SetOf { value, binders, filter: None }
+                            if binders.len() == 1
+                                && matches!(value.kind, K::Local(v) if v == binders[0].0) =>
+                        {
+                            Some(binders[0].0)
+                        }
+                        _ => None,
                     }
-                    _ => None,
+                } else {
+                    None
                 };
                 let x = fused.unwrap_or_else(|| b.fresh("__set_x", elem, span));
                 let call = self.lower_hof_call(
@@ -663,12 +706,26 @@ impl<'a> Lowerer<'a> {
                         span,
                     )));
                 }
+                let outer_x = if fused.is_some() { b.fresh("__set_x", elem, span) } else { x };
+                let body = if outer_x != x {
+                    self.mk(
+                        K::Let {
+                            local: x,
+                            value: Box::new(self.mk(K::Local(outer_x), elem, span)),
+                            body: Box::new(call.expr),
+                        },
+                        bool_ty,
+                        span,
+                    )
+                } else {
+                    call.expr
+                };
                 Ok(Some(self.with_hof_recv(b, recv, call.prelude, span, |r| {
                     self.mk(
                         K::Quant {
                             exists,
-                            binders: vec![(x, ir::Domain::Set(r))],
-                            body: Box::new(call.expr),
+                            binders: vec![(outer_x, ir::Domain::Set(r))],
+                            body: Box::new(body),
                         },
                         bool_ty,
                         span,

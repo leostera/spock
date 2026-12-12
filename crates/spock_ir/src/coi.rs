@@ -699,37 +699,89 @@ impl<'p> CoiAnalyzer<'p> {
             for step in act.body.nodes() {
                 match step {
                     Step::Bind { action, .. } => stack.push(*action),
-                    Step::Yield(e) => match &e.kind {
-                        ExprKind::Update { base, updates }
-                            if base.ty == self.state_ty
-                                && matches!(base.kind, ExprKind::Local(l) if state_locals.contains(&l)) =>
-                        {
-                            let mut writes_non_ghost = false;
-                            let mut ghost_indices = Vec::new();
-                            for (path, _) in updates {
-                                if let Some(PathStep::Field(f)) = path.first() {
-                                    let idx = *f as usize;
-                                    if state_fields[idx].is_ghost() {
-                                        ghost_indices.push(idx);
-                                    } else {
-                                        writes_non_ghost = true;
-                                    }
-                                } else {
-                                    writes_non_ghost = true;
-                                }
-                            }
-                            if !writes_non_ghost {
-                                for idx in ghost_indices {
-                                    self.mark_live(idx);
-                                }
-                            }
-                        }
-                        ExprKind::Struct(tid, _) if *tid == self.state_ty_id => {}
-                        _ => {}
-                    },
+                    Step::Yield(e) => {
+                        self.mark_ghost_only_yield_expr(e, &state_locals, state_fields);
+                    }
                     _ => {}
                 }
             }
+        }
+    }
+
+    fn mark_ghost_only_yield_expr(
+        &mut self,
+        e: &Expr,
+        state_locals: &HashSet<LocalId>,
+        state_fields: &[crate::Field],
+    ) {
+        let is_self_field = |val: &Expr, idx: usize| -> bool {
+            matches!(
+                &val.kind,
+                ExprKind::Field(base, f)
+                    if *f as usize == idx
+                        && base.ty == self.state_ty
+                        && matches!(base.kind, ExprKind::Local(l) if state_locals.contains(&l))
+            )
+        };
+        match &e.kind {
+            ExprKind::Update { base, updates }
+                if base.ty == self.state_ty
+                    && matches!(base.kind, ExprKind::Local(l) if state_locals.contains(&l)) =>
+            {
+                let mut writes_non_ghost = false;
+                let mut ghost_indices = Vec::new();
+                for (path, val) in updates {
+                    if let Some(PathStep::Field(f)) = path.first() {
+                        let idx = *f as usize;
+                        if state_fields[idx].is_ghost() {
+                            if !is_self_field(val, idx) {
+                                ghost_indices.push(idx);
+                            }
+                        } else if path.len() > 1 || !is_self_field(val, idx) {
+                            writes_non_ghost = true;
+                        }
+                    } else {
+                        writes_non_ghost = true;
+                    }
+                }
+                if !writes_non_ghost {
+                    for idx in ghost_indices {
+                        self.mark_live(idx);
+                    }
+                }
+            }
+            ExprKind::Struct(tid, fields) if *tid == self.state_ty_id => {
+                let mut writes_non_ghost = false;
+                let mut ghost_indices = Vec::new();
+                for (idx, val) in fields.iter().enumerate() {
+                    if is_self_field(val, idx) {
+                        continue;
+                    }
+                    if state_fields[idx].is_ghost() {
+                        ghost_indices.push(idx);
+                    } else {
+                        writes_non_ghost = true;
+                    }
+                }
+                if !writes_non_ghost {
+                    for idx in ghost_indices {
+                        self.mark_live(idx);
+                    }
+                }
+            }
+            ExprKind::If { then, otherwise, .. } => {
+                self.mark_ghost_only_yield_expr(then, state_locals, state_fields);
+                self.mark_ghost_only_yield_expr(otherwise, state_locals, state_fields);
+            }
+            ExprKind::Let { body, .. } => {
+                self.mark_ghost_only_yield_expr(body, state_locals, state_fields);
+            }
+            ExprKind::Match { arms, .. } => {
+                for (_, body) in arms {
+                    self.mark_ghost_only_yield_expr(body, state_locals, state_fields);
+                }
+            }
+            _ => {}
         }
     }
 

@@ -792,4 +792,45 @@ model m {
     assert_eq!(coi_lg.dead_fields, vec!["#audit"]);
     assert_eq!(coi_lg.live_fields, vec![0]);
     coi_lg.program.validate().expect("ghost-only COI liveness program must validate");
+
+    // Part C: Soundness guard — a liveness model with a ghost-only transition written as a full
+    // `Struct` literal (`State { x: self.x, #audit: ... }`) MUST keep `#audit` live so erasing
+    // `#audit` cannot introduce a new stuttering self-loop!
+    let ghost_stutter_struct = r#"
+type Val = 0..=2;
+
+struct State {
+    x: Val,
+    #audit: Int,
+}
+
+impl State {
+    action init() -> State { State { x: 0, #audit: 0 } }
+    action next(self) -> State {
+        any {
+            {
+                require self.x == 0;
+                State { x: self.x, #audit: if self.#audit < 3 { self.#audit + 1 } else { 3 } }
+            },
+            {
+                let nx = if self.x < 2 { self.x + 1 } else { 0 };
+                State { x: nx, #audit: self.#audit }
+            },
+        }
+    }
+    fn reaches_two(self) -> Bool { self.x == 2 }
+}
+
+model m {
+    init = State::init;
+    next = State::next;
+    fairness = [weakly_fair(State::next)];
+    properties = [eventually(State::reaches_two)];
+}
+"#;
+    let p_gs = load(ghost_stutter_struct);
+    assert!(
+        spock_ir::coi::project_dead_fields(&p_gs).is_none(),
+        "COI must NOT project #audit when a liveness transition modifies ONLY #audit via Struct literal"
+    );
 }

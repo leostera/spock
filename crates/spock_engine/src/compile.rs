@@ -72,6 +72,7 @@ enum Bind {
 }
 
 /// The locals of the body being compiled, by id.
+#[derive(Clone)]
 struct Scope {
     locals: Vec<Option<Bind>>,
     /// The depth of each local: the level of the deepest loop of the action being compiled
@@ -1999,12 +2000,13 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                             return Ok(());
                         }
                         Pattern::Ctor(pt, pv, sub) if pt == tid && pv == var => {
+                            let mut branch_scope = arm_scope.clone();
                             for (sp, bind) in sub.iter().zip(binds) {
                                 if let Pattern::Bind(l) = sp {
-                                    arm_scope.set(*l, bind);
+                                    branch_scope.set(*l, bind);
                                 }
                             }
-                            let r = self.expr(arm, arm_scope)?;
+                            let r = self.expr(arm, &mut branch_scope)?;
                             self.emit(Inst::Move { dst, src: r });
                             return Ok(());
                         }
@@ -2015,13 +2017,17 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 Ok(())
             }
             ExprKind::Let { local, value, body } => {
-                let s = match scr_scope.as_deref_mut() {
-                    Some(s) => s,
-                    None => arm_scope,
-                };
-                let bind = self.bind_value(value, s)?;
-                s.set(*local, bind);
-                self.emit_deforest_match(body, scr_scope, arms, arm_scope, dst)
+                if let Some(s) = scr_scope {
+                    let mut next_scr = s.clone();
+                    let bind = self.bind_value(value, &mut next_scr)?;
+                    next_scr.set(*local, bind);
+                    self.emit_deforest_match(body, Some(&mut next_scr), arms, arm_scope, dst)
+                } else {
+                    let mut next_arm = arm_scope.clone();
+                    let bind = self.bind_value(value, &mut next_arm)?;
+                    next_arm.set(*local, bind);
+                    self.emit_deforest_match(body, None, arms, &mut next_arm, dst)
+                }
             }
             ExprKind::If { cond, then, otherwise } => {
                 let c = {
@@ -2033,10 +2039,14 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 };
                 let (other, end) = (self.label(), self.label());
                 self.emit(Inst::Test { cond: c, when: false, to: other });
-                self.emit_deforest_match(then, scr_scope.as_deref_mut(), arms, arm_scope, dst)?;
+                let mut then_arm = arm_scope.clone();
+                let mut then_scr = scr_scope.as_deref().cloned();
+                self.emit_deforest_match(then, then_scr.as_mut(), arms, &mut then_arm, dst)?;
                 self.emit(Inst::Jump { to: end });
                 self.place(other);
-                self.emit_deforest_match(otherwise, scr_scope, arms, arm_scope, dst)?;
+                let mut else_arm = arm_scope.clone();
+                let mut else_scr = scr_scope.as_deref().cloned();
+                self.emit_deforest_match(otherwise, else_scr.as_mut(), arms, &mut else_arm, dst)?;
                 self.place(end);
                 Ok(())
             }

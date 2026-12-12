@@ -248,7 +248,8 @@ fn prove_here(program: &Program, options: &ProveOptions, progress: &ProveProgres
     //       proof succeeds, COI bisimulation guarantees validity on the full program; on CTI or
     //       Unknown, fall through to the unprojected program so decoded traces show all fields.
     if let Some(coi) = &coi_for_epr {
-        let projected_report = prove_smt_body(&coi.program, options, progress, started);
+        let silent = ProveProgress::new(&Silent);
+        let projected_report = prove_smt_body(&coi.program, options, &silent, started);
         if projected_report.outcome == ProveOutcome::Proved {
             return projected_report;
         }

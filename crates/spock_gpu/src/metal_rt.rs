@@ -344,6 +344,7 @@ fn compile_library_with_deadline(
             let device = Device::system_default()
                 .ok_or_else(|| "no Metal GPU device available".to_owned())?;
             let opts = metal::CompileOptions::new();
+            opts.set_fast_math_enabled(false);
             let lib = device
                 .new_library_with_source(&msl, &opts)
                 .map_err(|e| format!("Metal MSL compile failed: {e}"))?;

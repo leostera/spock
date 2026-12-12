@@ -3533,14 +3533,22 @@ fn program_uses_float_or_rational(prog: &PackedProgram) -> bool {
 }
 
 fn emit_numeric_helpers(s: &mut Source, target: CodegenTarget, q_fn: &str, q_thread: &str) {
-    let (u2f, f2u) = match target {
-        CodegenTarget::Msl => ("as_type<float>(u)", "as_type<uint>(f)"),
-        CodegenTarget::Cuda => ("__uint_as_float(u)", "__float_as_uint(f)"),
+    let (u2f, f2u, rint_fn) = match target {
+        CodegenTarget::Msl => ("as_type<float>(u)", "as_type<uint>(f)", "rint(f)"),
+        CodegenTarget::Cuda => ("__uint_as_float(u)", "__float_as_uint(f)", "rintf(f)"),
     };
     let helpers = format!(
         r#"
 QFN float spock_u2f(uint u) {{ return {u2f}; }}
-QFN uint spock_f2u(float f) {{ return (f != f) ? 0x7FC00000u : {f2u}; }}
+QFN uint spock_f2u(float f) {{
+    uint u = {f2u};
+    return ((u & 0x7FFFFFFFu) > 0x7F800000u) ? 0x7FC00000u : u;
+}}
+QFN float spock_f_rint(float f) {{ return {rint_fn}; }}
+QFN bool spock_is_nan_bits(Val v, bool is_f16) {{
+    uint u = uint(v);
+    return is_f16 ? ((u & 0x7FFFu) > 0x7C00u) : ((u & 0x7FFFFFFFu) > 0x7F800000u);
+}}
 QFN float spock_f16_to_f32(uint h) {{
     uint sign = (h & 0x8000u) << 16u;
     uint exp = (h >> 10u) & 0x1Fu;
@@ -3568,10 +3576,11 @@ QFN uint spock_f32_to_f16(float f) {{
     if (e >= 31) return sign | 0x7C00u;
     if (e <= 0) {{
         if (e < -10) return sign;
-        uint m = (frac | 0x00800000u) >> uint(1 - e);
-        uint round_bit = 0x00001000u;
+        uint shift = uint(1 - e);
+        uint sig = frac | 0x00800000u;
+        uint sticky = ((sig & ((1u << shift) - 1u)) != 0u) ? 1u : 0u;
+        uint m = (sig >> shift) | sticky;
         uint half_m = (m + 0x00000FFFu + ((m >> 13u) & 1u)) >> 13u;
-        (void)round_bit;
         return sign | half_m;
     }}
     uint rounded = frac + 0x00000FFFu + ((frac >> 13u) & 1u);
@@ -3589,22 +3598,20 @@ QFN Val spock_f_store(float f, bool is_f16) {{
     return Val(is_f16 ? spock_f32_to_f16(f) : spock_f2u(f));
 }}
 QFN Val spock_f_neg(Val v, bool is_f16) {{
-    float f = spock_f_load(v, is_f16);
-    if (f != f) return Val(is_f16 ? 0x7E00u : 0x7FC00000u);
+    if (spock_is_nan_bits(v, is_f16)) return Val(is_f16 ? 0x7E00u : 0x7FC00000u);
     uint mask = is_f16 ? 0x8000u : 0x80000000u;
     return Val(uint(v) ^ mask);
 }}
 QFN Val spock_f_abs(Val v, bool is_f16) {{
-    float f = spock_f_load(v, is_f16);
-    if (f != f) return Val(is_f16 ? 0x7E00u : 0x7FC00000u);
+    if (spock_is_nan_bits(v, is_f16)) return Val(is_f16 ? 0x7E00u : 0x7FC00000u);
     uint mask = is_f16 ? 0x7FFFu : 0x7FFFFFFFu;
     return Val(uint(v) & mask);
 }}
 QFN Val spock_f_min(Val a, Val b, bool is_f16) {{
+    if (spock_is_nan_bits(a, is_f16)) return spock_is_nan_bits(b, is_f16) ? Val(is_f16 ? 0x7E00u : 0x7FC00000u) : b;
+    if (spock_is_nan_bits(b, is_f16)) return a;
     float fa = spock_f_load(a, is_f16);
     float fb = spock_f_load(b, is_f16);
-    if (fa != fa) return spock_f_store(fb, is_f16);
-    if (fb != fb) return spock_f_store(fa, is_f16);
     if (fa == 0.0f && fb == 0.0f) {{
         uint sign_mask = is_f16 ? 0x8000u : 0x80000000u;
         return ((uint(a) & sign_mask) != 0u) ? a : b;
@@ -3612,10 +3619,10 @@ QFN Val spock_f_min(Val a, Val b, bool is_f16) {{
     return (fa < fb) ? a : b;
 }}
 QFN Val spock_f_max(Val a, Val b, bool is_f16) {{
+    if (spock_is_nan_bits(a, is_f16)) return spock_is_nan_bits(b, is_f16) ? Val(is_f16 ? 0x7E00u : 0x7FC00000u) : b;
+    if (spock_is_nan_bits(b, is_f16)) return a;
     float fa = spock_f_load(a, is_f16);
     float fb = spock_f_load(b, is_f16);
-    if (fa != fa) return spock_f_store(fb, is_f16);
-    if (fb != fb) return spock_f_store(fa, is_f16);
     if (fa == 0.0f && fb == 0.0f) {{
         uint sign_mask = is_f16 ? 0x8000u : 0x80000000u;
         return ((uint(a) & sign_mask) == 0u) ? a : b;
@@ -3627,8 +3634,7 @@ QFN Val spock_f_is_inf(Val v, bool is_f16) {{
     return is_f16 ? Val((u & 0x7FFFu) == 0x7C00u ? 1 : 0) : Val((u & 0x7FFFFFFFu) == 0x7F800000u ? 1 : 0);
 }}
 QFN Val spock_f_is_nan(Val v, bool is_f16) {{
-    float f = spock_f_load(v, is_f16);
-    return Val((f != f) ? 1 : 0);
+    return Val(spock_is_nan_bits(v, is_f16) ? 1 : 0);
 }}
 QFN Val spock_f_is_finite(Val v, bool is_f16) {{
     return Val((spock_f_is_nan(v, is_f16) == Val(0) && spock_f_is_inf(v, is_f16) == Val(0)) ? 1 : 0);
@@ -3752,7 +3758,7 @@ fn emit_float_op_call(op: FloatOp, ty: FloatType, a: &str, b: Option<&str>) -> S
         FloatOp::Max => format!("spock_f_max({a}, {b}, {f16})"),
         FloatOp::Floor => format!("spock_f_store(floor(spock_f_load({a}, {f16})), {f16})"),
         FloatOp::Ceil => format!("spock_f_store(ceil(spock_f_load({a}, {f16})), {f16})"),
-        FloatOp::Round => format!("spock_f_store(round(spock_f_load({a}, {f16})), {f16})"),
+        FloatOp::Round => format!("spock_f_store(spock_f_rint(spock_f_load({a}, {f16})), {f16})"),
         FloatOp::Trunc => format!("spock_f_store(trunc(spock_f_load({a}, {f16})), {f16})"),
         FloatOp::Eq => format!("Val((spock_f_load({a}, {f16}) == spock_f_load({b}, {f16})) ? 1 : 0)"),
         FloatOp::Ne => format!("Val((spock_f_load({a}, {f16}) != spock_f_load({b}, {f16})) ? 1 : 0)"),
