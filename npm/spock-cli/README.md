@@ -14,7 +14,7 @@ No `postinstall` scripts, no `trustedDependencies`, no platform subpackages, and
 
 ## Usage
 
-This guide describes **0.16.0**. Keep the npm package, native CLI and specs at the same
+This guide describes **0.17.0**. Keep the npm package, native CLI and specs at the same
 release. See the [migration guide](../../docs/migration.md) when upgrading from 0.13.0.
 
 Run every model recursively under the project's `./spec` directory, in parallel and cached.

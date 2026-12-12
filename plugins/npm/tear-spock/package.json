@@ -1,6 +1,6 @@
 {
   "name": "tear-spock",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "Tear deterministic simulation, model-based, and property-based testing bridge for spock trace conformance",
   "license": "MIT",
   "type": "module",

@@ -3,24 +3,24 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.16.0"
+version = "0.17.0"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT"
 repository = "https://github.com/leostera/spock"
 
 [workspace.dependencies]
-spock_cache = { path = "crates/spock_cache", version = "0.16" }
-spock_check = { path = "crates/spock_check", version = "0.16" }
-spock_engine = { path = "crates/spock_engine", version = "0.16" }
-spock_gpu = { path = "crates/spock_gpu", version = "0.16" }
-spock_ir = { path = "crates/spock_ir", version = "0.16" }
-spock_lsp = { path = "crates/spock_lsp", version = "0.16" }
-spock_report = { path = "crates/spock_report", version = "0.16" }
-spock_smt = { path = "crates/spock_smt", version = "0.16" }
-spock_syntax = { path = "crates/spock_syntax", version = "0.16" }
-spock_trace = { path = "crates/spock_trace", version = "0.16" }
-spock_types = { path = "crates/spock_types", version = "0.16" }
+spock_cache = { path = "crates/spock_cache", version = "0.17" }
+spock_check = { path = "crates/spock_check", version = "0.17" }
+spock_engine = { path = "crates/spock_engine", version = "0.17" }
+spock_gpu = { path = "crates/spock_gpu", version = "0.17" }
+spock_ir = { path = "crates/spock_ir", version = "0.17" }
+spock_lsp = { path = "crates/spock_lsp", version = "0.17" }
+spock_report = { path = "crates/spock_report", version = "0.17" }
+spock_smt = { path = "crates/spock_smt", version = "0.17" }
+spock_syntax = { path = "crates/spock_syntax", version = "0.17" }
+spock_trace = { path = "crates/spock_trace", version = "0.17" }
+spock_types = { path = "crates/spock_types", version = "0.17" }
 
 annotate-snippets = "0.12.18"
 blake3 = "1.8.2"

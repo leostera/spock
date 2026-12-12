@@ -145,19 +145,19 @@ See [RFD0024](docs/rfds/RFD0024-project-configuration.md).
 
 ## Install
 
-Install **0.16.0** and keep its examples at the same tag:
+Install **0.17.0** and keep its examples at the same tag:
 
 ```sh
-cargo install --locked spock-cli --version 0.16.0
-# npm alternative: npm install -D spock-cli@0.16.0
-git clone --branch v0.16.0 https://github.com/leostera/spock && cd spock
+cargo install --locked spock-cli --version 0.17.0
+# npm alternative: npm install -D spock-cli@0.17.0
+git clone --branch v0.17.0 https://github.com/leostera/spock && cd spock
 spock examples/
 ```
 
 To build from source, use that same release checkout:
 
 ```sh
-git clone --branch v0.16.0 https://github.com/leostera/spock spock-source && cd spock-source
+git clone --branch v0.17.0 https://github.com/leostera/spock spock-source && cd spock-source
 cargo gc build --release -p spock-cli
 ./target/release/spock check examples/natural_stock.spock
 ./target/release/spock prove examples/natural_stock.spock --model two_units

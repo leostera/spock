@@ -20,7 +20,7 @@ Add `spock_trace` with the `tracing` feature in `[dev-dependencies]`:
 
 ```toml
 [dev-dependencies]
-spock_trace = { version = "0.16", features = ["tracing"] }
+spock_trace = { version = "0.17", features = ["tracing"] }
 ```
 
 Production code only uses `tracing` (target `"spock"` or `"spock::*"`):
@@ -93,7 +93,7 @@ let subscriber = tracing_subscriber::registry().with(layer);
 
 ```toml
 [dev-dependencies]
-spock_trace = { version = "0.16", features = ["log"] }
+spock_trace = { version = "0.17", features = ["log"] }
 ```
 
 Production code emits `log::info!` (with `kv` fields, JSON lines, or `key=value` text):
@@ -126,7 +126,7 @@ and verify every run's trace against your `.spock` spec:
 
 ```toml
 [dev-dependencies]
-spock_trace = { version = "0.16", features = ["turmoil"] }
+spock_trace = { version = "0.17", features = ["turmoil"] }
 ```
 
 ```rust

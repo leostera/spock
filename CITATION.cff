@@ -10,8 +10,8 @@ authors:
 repository-code: "https://github.com/leostera/spock"
 url: "https://spock.leostera.dev"
 license: MIT
-version: "0.16.0"
-date-released: "2026-12-11"
+version: "0.17.0"
+date-released: "2026-12-12"
 keywords:
   - formal-verification
   - model-checking

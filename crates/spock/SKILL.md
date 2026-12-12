@@ -20,7 +20,7 @@ with TLC on the translated corpus; historical runs do not validate a newer build
 $ cargo install --locked spock-cli
 ```
 
-This skill targets Spock 0.16.0. Keep the CLI and specs at that release; do not mix the
+This skill targets Spock 0.17.0. Keep the CLI and specs at that release; do not mix the
 `Nat`, `exists` or rooted-import examples below with a 0.13.0 binary.
 
 Or from npm / Bun (prebuilt binaries for macOS, Linux and Windows): `bun add -D spock-cli`
@@ -577,7 +577,7 @@ still pass the recorded lines to `spock trace`.
   (with a concrete witness) or not found within N steps. The latter leaves reachability
   beyond the bound unresolved; it does not prove the CTI unreachable.
 
-In a Rust test, with `spock_trace = "0.16"` and `serde_json = "1"`:
+In a Rust test, with `spock_trace = "0.17"` and `serde_json = "1"`:
 
 ```rust
 use serde_json::json;

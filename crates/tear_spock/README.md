@@ -8,10 +8,10 @@ testing and [`spock`](https://github.com/leostera/spock) runtime trace conforman
 
 ```toml
 [dev-dependencies]
-tear_spock = { version = "0.16" }
+tear_spock = { version = "0.17" }
 ```
 
-This guide targets 0.16.0. Keep `tear_spock`, `spock_trace`, and your `.spock` specs on the same
+This guide targets 0.17.0. Keep `tear_spock`, `spock_trace`, and your `.spock` specs on the same
 release.
 
 ## Model-Based Testing (`SpockTrial`)

@@ -6,7 +6,7 @@ config it was ported from.
 
 The corpus deliberately lives in plural `specs/`; the CLI's project default is singular
 `./spec`. Select this corpus explicitly, for example `spock check specs/ --filter hanoi`.
-Use the 0.16.0 CLI with the `v0.16.0` corpus. For a 0.13.0 binary,
+Use the 0.17.0 CLI with the `v0.17.0` corpus. For a 0.13.0 binary,
 use the `v0.13.0` files instead; see the [migration guide](../docs/migration.md).
 
 Check and prove now share selectors and expectation grading. For raw outcomes (including

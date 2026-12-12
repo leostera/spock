@@ -24,6 +24,6 @@ Publishable ecosystem packages organized by package registry (`plugins/<registry
 
 ## Requirements
 
-Use the Spock 0.16.0 CLI with these plugins from `v0.16.0` (found via `SPOCK_BIN` or `PATH`). All packages execute `spock trace <spec> - --json` and validate the v1 JSON report and exit codes (`0`, `12`, `13`, `14`, `16`, `150`).
+Use the Spock 0.17.0 CLI with these plugins from `v0.17.0` (found via `SPOCK_BIN` or `PATH`). All packages execute `spock trace <spec> - --json` and validate the v1 JSON report and exit codes (`0`, `12`, `13`, `14`, `16`, `150`).
 
 See [`.github/workflows/plugins.yml`](../.github/workflows/plugins.yml) for the exact CI commands per ecosystem.
