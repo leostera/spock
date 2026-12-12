@@ -1095,6 +1095,48 @@ impl<'s> Heap<'s> {
         let mut out: Vec<Word> = visited.into_iter().collect();
         self.set(&mut out)
     }
+
+    /// Linear-time relational composition `lhs.join(rhs)`: `{(a, c) | (a, b) ∈ lhs, (b, c) ∈ rhs}`.
+    pub(crate) fn rel_join(&mut self, lhs: Word, rhs: Word) -> Word {
+        let left = self.store.words(lhs);
+        if left.is_empty() {
+            return lhs;
+        }
+        let right = self.store.words(rhs);
+        if right.is_empty() {
+            return rhs;
+        }
+        let mut out = Vec::new();
+        if right.len() <= 8 {
+            for &lp in left {
+                let lt = self.store.words(lp);
+                let (a, b) = (lt[0], lt[1]);
+                for &rp in right {
+                    let rt = self.store.words(rp);
+                    if rt[0] == b {
+                        out.push(self.tuple(&[a, rt[1]]));
+                    }
+                }
+            }
+            return self.set(&mut out);
+        }
+        let mut index: std::collections::HashMap<Word, Vec<Word>> =
+            std::collections::HashMap::with_capacity(right.len());
+        for &rp in right {
+            let rt = self.store.words(rp);
+            index.entry(rt[0]).or_default().push(rt[1]);
+        }
+        for &lp in left {
+            let lt = self.store.words(lp);
+            let (a, b) = (lt[0], lt[1]);
+            if let Some(cs) = index.get(&b) {
+                for &c in cs {
+                    out.push(self.tuple(&[a, c]));
+                }
+            }
+        }
+        self.set(&mut out)
+    }
 }
 
 /// Binomial coefficient `C(n, k)`, exact without `u64` overflow for all `n <= 54`.

@@ -1766,7 +1766,7 @@ extern "C" fn h_op1(ctx: *mut Ctx, op: i64, dst: i64, a: i64, at: i64) -> i64 {
     })
 }
 
-const OP2S: [Op2; 32] = [
+const OP2S: [Op2; 33] = [
     Op2::Eq,
     Op2::Ne,
     Op2::Lt,
@@ -1799,6 +1799,7 @@ const OP2S: [Op2; 32] = [
     Op2::SubsetAt,
     Op2::MapsLen,
     Op2::RelReachable,
+    Op2::RelJoin,
 ];
 
 extern "C" fn h_op2(ctx: *mut Ctx, op: i64, dst: i64, a: i64, b: i64, at: i64) -> i64 {

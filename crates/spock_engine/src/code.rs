@@ -97,6 +97,8 @@ pub(crate) enum Op2 {
     MapsLen,
     /// Reflexive-transitive reachability `r*(b)` from root set `b` over relation `a` (bitset BFS).
     RelReachable,
+    /// Relational composition `a.join(b)`: `{(x, z) | (x, y) ∈ a, (y, z) ∈ b}` via linear hash-join.
+    RelJoin,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

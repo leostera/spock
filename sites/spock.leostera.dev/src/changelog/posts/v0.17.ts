@@ -132,7 +132,7 @@ fn within_limits(self) -> Bool {
         },
         {
           kind: 'p',
-          text: 'Under the hood, `.closure()` and `.reachable()` compile to dedicated native VM/JIT ops (`Op1::RelClosure` and `Op2::RelReachable`) that execute 64-bit bit-parallel Floyd-Warshall and frontier BFS for graphs with up to 64 vertices (falling back automatically to exact BFS for larger graphs). Rewriting `specs/reachability_test.spock` to use `.reachable()` cuts runtime from **1,072.6 ms down to 45.6 ms (23.5× faster)**.',
+          text: 'Under the hood, `.closure()`, `.reachable()`, and `.join()` compile to dedicated native VM/JIT ops (`Op1::RelClosure`, `Op2::RelReachable`, and `Op2::RelJoin`) — executing 64-bit bit-parallel Floyd-Warshall and frontier BFS for graphs up to 64 vertices (with exact BFS fallback for larger graphs) and linear hash-join for relational composition. Rewriting `specs/reachability_test.spock` to use `.reachable()` cuts runtime from **1,072.6 ms down to 45.6 ms (23.5× faster)**.',
         },
         {
           kind: 'code',

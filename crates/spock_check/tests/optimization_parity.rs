@@ -456,16 +456,25 @@ impl State {
             && s2 < s1
             && s1 < big1;
 
-        // 4. Rel closure & reachable across >64 vertex boundary (66 vertices) + isolated roots.
+        // 4. Rel closure, reachable (>64 boundary + isolated roots), and linear hash-join.
         let chain66 = { (i, i + 1) for i in 0..=64 };
         let reach66 = chain66.reachable({0, 999});
         let small_chain = { (1, 2), (2, 3) };
         let small_cl = small_chain.closure();
+        let small_join = small_chain.join(small_chain);
+        let big_join = chain66.join(chain66);
+        let empty_rel: Set<(Int, Int)> = {};
+        let empty_join = empty_rel.join(chain66);
         let rel_ok = reach66.len() == 67
             && (65 in reach66)
             && (999 in reach66)
             && ((1, 3) in small_cl)
-            && small_cl.len() == 3;
+            && small_cl.len() == 3
+            && small_join == { (1, 3) }
+            && big_join.len() == 64
+            && ((0, 2) in big_join)
+            && ((63, 65) in big_join)
+            && empty_join.len() == 0;
 
         m_val == expected_m
             && mapped == {6, 7, 8, 9}

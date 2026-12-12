@@ -979,5 +979,6 @@ fn op2(heap: &mut Heap, op: Op2, a: Word, b: Word) -> Result<Word> {
         Op2::SubsetAt => heap.subset_at(a, b),
         Op2::MapsLen => heap.maps_len(a, b)?,
         Op2::RelReachable => heap.rel_reachable(a, b),
+        Op2::RelJoin => heap.rel_join(a, b),
     })
 }

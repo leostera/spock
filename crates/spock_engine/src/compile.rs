@@ -196,6 +196,54 @@ fn after_left<'e>(op: BinOp, a: &'e Expr, b: &'e Expr) -> Option<AfterLeft<'e>> 
     Some(AfterLeft::Op2 { op, right: b })
 }
 
+fn is_local_component(e: &Expr, local: LocalId, idx: u32) -> bool {
+    matches!(
+        &e.kind,
+        ExprKind::Component(inner, i) if *i == idx && matches!(inner.kind, ExprKind::Local(l) if l == local)
+    )
+}
+
+fn expr_mentions_local(e: &Expr, target: LocalId) -> bool {
+    let mut found = false;
+    e.visit(&mut |sub| {
+        if matches!(sub.kind, ExprKind::Local(l) if l == target) {
+            found = true;
+        }
+    });
+    found
+}
+
+/// Matches relational composition `{ (p.0, q.1) for p in r1, q in r2 if p.1 == q.0 }`
+/// (where `r2` does not depend on `p`), allowing `compile` to emit O(|E1| + |E2| + |out|)
+/// `Op2::RelJoin` while keeping pure `SetOf` IR for SMT and GPU backends.
+fn match_rel_join_setof<'a>(
+    binders: &'a [(LocalId, Domain)],
+    filter: Option<&'a Expr>,
+    value: &'a Expr,
+) -> Option<(&'a Expr, &'a Expr)> {
+    let [(p, Domain::Set(r1)), (q, Domain::Set(r2))] = binders else {
+        return None;
+    };
+    if expr_mentions_local(r2, *p) {
+        return None;
+    }
+    let ExprKind::Tuple(elems) = &value.kind else {
+        return None;
+    };
+    if elems.len() != 2
+        || !is_local_component(&elems[0], *p, 0)
+        || !is_local_component(&elems[1], *q, 1)
+    {
+        return None;
+    }
+    let ExprKind::Binary(BinOp::Eq, lhs, rhs) = &filter?.kind else {
+        return None;
+    };
+    let eq_ok = (is_local_component(lhs, *p, 1) && is_local_component(rhs, *q, 0))
+        || (is_local_component(lhs, *q, 0) && is_local_component(rhs, *p, 1));
+    eq_ok.then_some((r1, r2))
+}
+
 /// Whether `e` loops or calls, so that computing it once is worth a cache.
 fn costly(e: &Expr) -> bool {
     let mut costly = false;
@@ -1553,6 +1601,25 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 dst
             }
             ExprKind::SetOf { binders, filter, value } => {
+                if let Some((r1, r2)) = match_rel_join_setof(binders, filter.as_deref(), value) {
+                    let r1_reg = self.expr(r1, scope)?;
+                    let dst = self.reg();
+                    let empty_lbl = self.label();
+                    let done_lbl = self.label();
+                    let len = self.op1(Op1::Len, r1_reg);
+                    let zero = self.reg();
+                    self.emit(Inst::Const { dst: zero, w: Word::int(0) });
+                    let is_empty = self.op2(Op2::Eq, len, zero);
+                    self.emit(Inst::Test { cond: is_empty, when: true, to: empty_lbl });
+                    let r2_reg = self.expr(r2, scope)?;
+                    let joined = self.op2(Op2::RelJoin, r1_reg, r2_reg);
+                    self.emit(Inst::Move { dst, src: joined });
+                    self.emit(Inst::Jump { to: done_lbl });
+                    self.place(empty_lbl);
+                    self.emit(Inst::Move { dst, src: r1_reg });
+                    self.place(done_lbl);
+                    return Ok(dst);
+                }
                 let b = self.collector(Build::Set, binders.iter().map(|(_, domain)| domain));
                 self.emit(Inst::BuildStart { b });
                 self.nest(binders, scope, &mut |c, scope| {
