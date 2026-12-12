@@ -1,0 +1,82 @@
+// Why do we need both `Rational` and `f32`/`f16`?
+// Adding `0.1` ten times equals exact `1` in `Rational`, but drifts in IEEE-754 `f32`.
+// Meanwhile, unchecked `f16` scaling overflows into `+Infinity` and `NaN`.
+
+struct State {
+    rat_sum: Rational,
+    fp_sum: f32,
+    gain_f16: f16,
+    steps: Int,
+}
+
+impl State {
+    action init() -> State {
+        State { rat_sum: 0.0, fp_sum: 0.0f32, gain_f16: 16.0f16, steps: 0 }
+    }
+
+    action step_both(self) -> State {
+        require self.steps < 10;
+        let tenth_r: Rational = 0.1;
+        let next_gain = if self.gain_f16 < 1024.0f16 {
+            self.gain_f16 * 2.0f16
+        } else {
+            self.gain_f16
+        };
+        State {
+            rat_sum: self.rat_sum + tenth_r,
+            fp_sum: self.fp_sum + 0.1f32,
+            gain_f16: next_gain,
+            steps: self.steps + 1,
+        }
+    }
+
+    action step_unclamped_f16(self) -> State {
+        require self.steps < 14;
+        // Bug: doubling `f16` past 65504 overflows to +inf, and `inf - inf` produces NaN.
+        let doubled = self.gain_f16 * 2.0f16;
+        let delta = doubled - doubled;
+        State {
+            ..self,
+            gain_f16: if self.steps < 12 { doubled } else { delta },
+            steps: self.steps + 1,
+        }
+    }
+
+    fn rational_reaches_exact_one(self) -> Bool {
+        self.steps != 10 || self.rat_sum == 1.0
+    }
+
+    fn f32_reaches_exact_one(self) -> Bool {
+        self.steps != 10 || self.fp_sum == 1.0f32
+    }
+
+    fn f16_stays_finite(self) -> Bool {
+        !self.gain_f16.is_nan() && !self.gain_f16.is_infinite()
+    }
+}
+
+model exact_rational_sum {
+    init = State::init;
+    next = State::step_both;
+    deadlock = false;
+    invariants = [
+        State::rational_reaches_exact_one,
+        State::f16_stays_finite,
+    ];
+}
+
+model f32_accumulation_drift {
+    init = State::init;
+    next = State::step_both;
+    deadlock = false;
+    invariants = [State::f32_reaches_exact_one];
+    expect = invariant(State::f32_reaches_exact_one);
+}
+
+model f16_overflow_nan {
+    init = State::init;
+    next = State::step_unclamped_f16;
+    deadlock = false;
+    invariants = [State::f16_stays_finite];
+    expect = invariant(State::f16_stays_finite);
+}
