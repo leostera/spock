@@ -1,6 +1,6 @@
 // These examples link to release-tagged sources, not playground inputs.
 const REPO = 'https://github.com/leostera/spock';
-export const EXAMPLES_VERSION = '0.16.0';
+export const EXAMPLES_VERSION = '0.17.0';
 export const EXAMPLES_CATALOGUE = `${REPO}/tree/v${EXAMPLES_VERSION}/examples`;
 
 export const FEATURE_EXAMPLES = [

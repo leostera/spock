@@ -112,8 +112,8 @@ fn consistent(self) -> Bool {
     file: 'fair_lock.spock',
     code: `fn starvation_free(p: Proc) -> Temporal {
     leads_to(
-        |s: State| s.pc[p] == Pc::Waiting,
-        |s: State| s.pc[p] == Pc::Critical,
+        fn(s: State) { s.pc[p] == Pc::Waiting },
+        fn(s: State) { s.pc[p] == Pc::Critical },
     )
 }
 
@@ -233,7 +233,7 @@ fn fair_recovery() -> Temporal {
 }
 
 fn delivery_guaranteed() -> Temporal {
-    almost_surely(eventually(|s: State| s.delivered))
+    almost_surely(eventually(fn(s: State) { s.delivered }))
 }`,
     note: 'Checked by spock check (explicit-state CPU/WASM) and mechanized in TypedTLA/Probability.lean. Refused cleanly by spock prove and spock trace.',
   },

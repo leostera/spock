@@ -345,10 +345,10 @@ describe('spock.leostera.dev worker', () => {
     const repo = 'https://github.com/leostera/spock';
     const html = await handle(new Request(`${origin}/features`))!.text();
     const guide = await handle(new Request(`${origin}/install.md`))!.text();
-    expect(html).toContain('Spock 0.16.0 CLI');
-    expect(guide).toContain('## Examples from Spock 0.16.0');
-    expect(html).toContain(`href="${repo}/tree/v0.16.0/examples"`);
-    expect(guide).toContain(`${repo}/tree/v0.16.0/examples`);
+    expect(html).toContain('Spock 0.17.0 CLI');
+    expect(guide).toContain('## Examples from Spock 0.17.0');
+    expect(html).toContain(`href="${repo}/tree/v0.17.0/examples"`);
+    expect(guide).toContain(`${repo}/tree/v0.17.0/examples`);
 
     for (const [file, chapter] of [
       ['recovery_routes.spock', 'paths-and-deadlines'],
@@ -357,7 +357,7 @@ describe('spock.leostera.dev worker', () => {
       ['retry_delivery.spock', 'chance-and-schedulers'],
       ['sequence_window.spock', 'machine-arithmetic'],
     ] as const) {
-      const source = `${repo}/blob/v0.16.0/examples/${file}`;
+      const source = `${repo}/blob/v0.17.0/examples/${file}`;
       expect(html).toContain(`href="${source}"`);
       expect(guide).toContain(source);
       expect(readFileSync(resolve(import.meta.dir, '../../../examples', file), 'utf8').trim()).not.toBe('');
@@ -376,7 +376,7 @@ describe('spock.leostera.dev worker', () => {
   });
 
   test('all pages share consistent shell, prose column width, strict CSP, and defined CSS tokens', async () => {
-    const pages = ['/', '/learn', '/features', '/research', '/benchmarks', '/compare', '/changelog', '/changelog/v0.16'];
+    const pages = ['/', '/learn', '/features', '/research', '/benchmarks', '/compare', '/changelog', '/changelog/v0.17', '/changelog/v0.16'];
     for (const path of pages) {
       const res = handle(new Request(`https://spock.leostera.dev${path}`));
       expect(res?.status).toBe(200);
@@ -384,11 +384,11 @@ describe('spock.leostera.dev worker', () => {
       const html = await res!.text();
       expect(html).toContain('media="(prefers-color-scheme: dark)"');
       expect(html).toContain('href="/fonts/bricolage.woff2"');
-      expect(html).toContain('href="/changelog/v0.16"');
+      expect(html).toContain('href="/changelog/v0.17"');
       expect(html).toContain('href="/changelog"');
       expect(html).not.toMatch(/ style=/);
     }
-    for (const prosePath of ['/research', '/changelog', '/changelog/v0.16']) {
+    for (const prosePath of ['/research', '/changelog', '/changelog/v0.17', '/changelog/v0.16']) {
       const html = await handle(new Request(`https://spock.leostera.dev${prosePath}`))!.text();
       expect(html).toContain('class="container col-prose"');
     }

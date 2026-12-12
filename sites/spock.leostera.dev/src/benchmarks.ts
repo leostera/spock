@@ -359,6 +359,44 @@ export function benchmarksPage(): string {
         </table>
       </div>`,
       }),
+      sectionBand({
+        label: 'Numeric, GPU & v0.17 language benchmarks',
+        content: `<p class="section-lede">Fresh Spock 0.17.0 measurements on Apple M4 Pro (<code>--no-cache</code>, exact state-count parity across every tool), reproduced from <a class="inline-link" href="${REPO}/blob/main/bench/results/numbers.json"><code>bench/results/numbers.json</code></a>, <a class="inline-link" href="${REPO}/blob/main/bench/results/v0.17-gpu-numbers.json"><code>bench/results/v0.17-gpu-numbers.json</code></a>, and <a class="inline-link" href="${REPO}/blob/main/bench/results/lang-modernization.json"><code>bench/results/lang-modernization.json</code></a>.</p>
+      <div class="table-card bm-wrap">
+        <table class="bm-table">
+          <thead>
+            <tr>
+              <th scope="col">Numeric &amp; GPU Benchmark</th>
+              <th scope="col" class="bm-scale-head">States / Mode</th>
+              <th scope="col" class="bm-ours-head">spock 0.17</th>
+              <th scope="col">Baseline</th>
+              <th scope="col">Speedup</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="bm-group-row"><th colspan="5" scope="colgroup">Exact Rational BFS — Spock (1w) vs. TLC hand-encoded [num, den] + GCD (1w)</th></tr>
+            <tr><th scope="row"><span class="bm-name">Dual Token Bucket</span><span class="bm-detail">Rational 5/3 &amp; 7/4</span></th><td class="bm-scale">13,094</td><td class="bm-cell bm-ok bm-best"><span class="bm-val">15.9 ms</span></td><td class="bm-cell bm-ok"><span class="bm-val">951.2 ms</span><span class="bm-sub">TLC</span></td><td class="bm-cell bm-ok bm-best"><span class="bm-val">59.8×</span></td></tr>
+            <tr><th scope="row"><span class="bm-name">Fee-Split Ledger</span><span class="bm-detail">Rational 3/1000</span></th><td class="bm-scale">9,433</td><td class="bm-cell bm-ok bm-best"><span class="bm-val">25.9 ms</span><span class="bm-sub">15.0 ms (12w)</span></td><td class="bm-cell bm-ok"><span class="bm-val">1.53 s</span><span class="bm-sub">TLC</span></td><td class="bm-cell bm-ok bm-best"><span class="bm-val">59.2×</span></td></tr>
+            <tr><th scope="row"><span class="bm-name">BFT Quorum Intersection</span><span class="bm-detail">N = 8, &gt; 2/3</span></th><td class="bm-scale">50,690</td><td class="bm-cell bm-ok bm-best"><span class="bm-val">43.7 ms</span></td><td class="bm-cell bm-ok"><span class="bm-val">1.45 s</span><span class="bm-sub">TLC</span></td><td class="bm-cell bm-ok bm-best"><span class="bm-val">33.2×</span></td></tr>
+            <tr class="bm-group-row"><th colspan="5" scope="colgroup">Unbounded Inductive Rational (LIRA) Proofs — Spock prove (Z3) vs. Dafny real</th></tr>
+            <tr><th scope="row"><span class="bm-name">Fee-Split Conservation</span><span class="bm-detail">unbounded LIRA</span></th><td class="bm-scale">inductive</td><td class="bm-cell bm-ok bm-best"><span class="bm-val">22.4 ms</span><span class="bm-sub">cvc5: 23.2 ms</span></td><td class="bm-cell bm-ok"><span class="bm-val">982.4 ms</span><span class="bm-sub">Dafny</span></td><td class="bm-cell bm-ok bm-best"><span class="bm-val">43.9×</span></td></tr>
+            <tr><th scope="row"><span class="bm-name">Token Bucket Capacity</span><span class="bm-detail">5/3 refill, unbounded</span></th><td class="bm-scale">inductive</td><td class="bm-cell bm-ok bm-best"><span class="bm-val">21.8 ms</span><span class="bm-sub">cvc5: 22.5 ms</span></td><td class="bm-cell bm-ok"><span class="bm-val">937.8 ms</span><span class="bm-sub">Dafny</span></td><td class="bm-cell bm-ok bm-best"><span class="bm-val">43.0×</span></td></tr>
+            <tr><th scope="row"><span class="bm-name">3-Way Revenue Split</span><span class="bm-detail">1/6 + 1/3 + 1/2 = 1</span></th><td class="bm-scale">inductive</td><td class="bm-cell bm-ok bm-best"><span class="bm-val">21.3 ms</span><span class="bm-sub">cvc5: 22.3 ms</span></td><td class="bm-cell bm-ok"><span class="bm-val">949.8 ms</span><span class="bm-sub">Dafny</span></td><td class="bm-cell bm-ok bm-best"><span class="bm-val">44.5×</span></td></tr>
+            <tr class="bm-group-row"><th colspan="5" scope="colgroup">IEEE-754 f32 Verification — Spock check (1w) vs. CBMC float</th></tr>
+            <tr><th scope="row"><span class="bm-name">Guarded f32 Thermostat</span><span class="bm-detail">safe (12 steps / inductive)</span></th><td class="bm-scale">safe</td><td class="bm-cell bm-ok bm-best"><span class="bm-val">7.5 ms</span><span class="bm-sub">prove: 21.6 ms</span></td><td class="bm-cell bm-ok"><span class="bm-val">224.7 ms</span><span class="bm-sub">CBMC</span></td><td class="bm-cell bm-ok bm-best"><span class="bm-val">29.9×</span></td></tr>
+            <tr><th scope="row"><span class="bm-name">IEEE f32 0.1×10 Drift</span><span class="bm-detail">real rounding bug</span></th><td class="bm-scale">bug found</td><td class="bm-cell bm-ok bm-best"><span class="bm-val">6.8 ms</span></td><td class="bm-cell bm-ok"><span class="bm-val">42.6 ms</span><span class="bm-sub">CBMC</span></td><td class="bm-cell bm-ok bm-best"><span class="bm-val">6.3×</span></td></tr>
+            <tr><th scope="row"><span class="bm-name">IEEE f32 Overflow → NaN</span><span class="bm-detail">real NaN bug</span></th><td class="bm-scale">bug found</td><td class="bm-cell bm-ok bm-best"><span class="bm-val">7.2 ms</span></td><td class="bm-cell bm-ok"><span class="bm-val">259.2 ms</span><span class="bm-sub">CBMC</span></td><td class="bm-cell bm-ok bm-best"><span class="bm-val">36.1×</span></td></tr>
+            <tr class="bm-group-row"><th colspan="5" scope="colgroup">Metal GPU Numeric Search — Spock --gpu vs. CPU (1w)</th></tr>
+            <tr><th scope="row"><span class="bm-name">3-Bucket Rational</span><span class="bm-detail">5/3, 7/4, 3/5 (2.95M gen)</span></th><td class="bm-scale">499,041</td><td class="bm-cell bm-ok bm-best"><span class="bm-val">151.9 ms</span><span class="bm-sub">GPU BFS: 76.8 ms</span></td><td class="bm-cell bm-ok"><span class="bm-val">361.8 ms</span><span class="bm-sub">CPU 1w</span></td><td class="bm-cell bm-ok bm-best"><span class="bm-val">2.38×</span></td></tr>
+            <tr><th scope="row"><span class="bm-name">3-Sensor IEEE f32 Grid</span><span class="bm-detail">0.5° steps (3.15M gen)</span></th><td class="bm-scale">531,441</td><td class="bm-cell bm-ok bm-best"><span class="bm-val">136.6 ms</span><span class="bm-sub">GPU BFS: 63.4 ms</span></td><td class="bm-cell bm-ok"><span class="bm-val">372.5 ms</span><span class="bm-sub">CPU 1w</span></td><td class="bm-cell bm-ok bm-best"><span class="bm-val">2.73×</span></td></tr>
+            <tr class="bm-group-row"><th colspan="5" scope="colgroup">v0.17 Language Overhead &amp; Relational Fast Path (1w, --no-cache)</th></tr>
+            <tr><th scope="row"><span class="bm-name">14-Spec Regression Suite</span><span class="bm-detail">v0.17.0 vs. v0.16.0 (5.20M states)</span></th><td class="bm-scale">geomean</td><td class="bm-cell bm-ok bm-best"><span class="bm-val">0.981×</span></td><td class="bm-cell bm-ok"><span class="bm-val">1.000×</span><span class="bm-sub">v0.16.0</span></td><td class="bm-cell bm-ok bm-best"><span class="bm-val">1.02×</span></td></tr>
+            <tr><th scope="row"><span class="bm-name">6 Modernized Protocol Specs</span><span class="bm-detail">HOFs, guards, destructuring, #ghost</span></th><td class="bm-scale">geomean</td><td class="bm-cell bm-ok bm-best"><span class="bm-val">1.005×</span></td><td class="bm-cell bm-ok"><span class="bm-val">1.000×</span><span class="bm-sub">0.16 style</span></td><td class="bm-cell bm-ok"><span class="bm-val">~0% cost</span></td></tr>
+            <tr><th scope="row"><span class="bm-name">Reachability Test</span><span class="bm-detail">built-in bitset .reachable()</span></th><td class="bm-scale">relational</td><td class="bm-cell bm-ok bm-best"><span class="bm-val">45.6 ms</span></td><td class="bm-cell bm-ok"><span class="bm-val">1.07 s</span><span class="bm-sub">0.16 fixpoint</span></td><td class="bm-cell bm-ok bm-best"><span class="bm-val">23.5×</span></td></tr>
+          </tbody>
+        </table>
+      </div>`,
+      }),
     ].join('\n\n'),
   });
 }

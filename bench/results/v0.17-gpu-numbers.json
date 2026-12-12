@@ -1,0 +1,46 @@
+{
+  "date": "2026-12-12",
+  "rev": "3f3c690",
+  "core": [
+    {
+      "name": "Bakery (2 procs)",
+      "distinct": 655200,
+      "wallMs": 365.0,
+      "gpuBfsMs": null
+    },
+    {
+      "name": "LamportMutex (3 procs)",
+      "distinct": 724274,
+      "wallMs": 500.4,
+      "gpuBfsMs": null
+    },
+    {
+      "name": "PaxosCommit (2 RMs)",
+      "distinct": 1321761,
+      "wallMs": 1479.4,
+      "gpuBfsMs": null
+    }
+  ],
+  "gpuNumeric": [
+    {
+      "label": "3-Bucket Rational (5/3, 7/4, 3/5)",
+      "distinct": 499041,
+      "generated": 2949520,
+      "cpu1wMs": 361.8,
+      "cpu12wMs": 142.2,
+      "metalWallMs": 151.9,
+      "metalBfsMs": 76.8,
+      "speedupVs1w": 2.38
+    },
+    {
+      "label": "3-Sensor IEEE f32 Grid (0.5\u00b0 steps)",
+      "distinct": 531441,
+      "generated": 3149281,
+      "cpu1wMs": 372.5,
+      "cpu12wMs": 225.9,
+      "metalWallMs": 136.6,
+      "metalBfsMs": 63.4,
+      "speedupVs1w": 2.73
+    }
+  ]
+}
