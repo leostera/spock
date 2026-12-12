@@ -251,9 +251,24 @@ impl<'p> CoiAnalyzer<'p> {
                 self.mark_expr_reads(otherwise, state_locals, seen_fns);
             }
             ExprKind::Match { scrutinee, arms } => {
-                self.mark_expr_reads(scrutinee, state_locals, seen_fns);
-                for (_, body) in arms {
-                    self.mark_expr_reads(body, state_locals, seen_fns);
+                if matches!(scrutinee.kind, ExprKind::Local(l) if state_locals.contains(&l))
+                    && arms
+                        .iter()
+                        .all(|(p, _)| state_struct_pat_fields(p, self.state_ty_id).is_some())
+                {
+                    for (pat, body) in arms {
+                        if let Some(fields) = state_struct_pat_fields(pat, self.state_ty_id) {
+                            for idx in fields {
+                                self.mark_live(idx);
+                            }
+                        }
+                        self.mark_expr_reads(body, state_locals, seen_fns);
+                    }
+                } else {
+                    self.mark_expr_reads(scrutinee, state_locals, seen_fns);
+                    for (_, body) in arms {
+                        self.mark_expr_reads(body, state_locals, seen_fns);
+                    }
                 }
             }
             ExprKind::Map(ps) => {
@@ -407,8 +422,22 @@ impl<'p> CoiAnalyzer<'p> {
                         || step_has_stop_or_nondet(self.p, b);
                 }
                 if haz {
-                    let mut sf = HashSet::new();
-                    self.mark_expr_reads(scrutinee, state_locals, &mut sf);
+                    if matches!(scrutinee.kind, ExprKind::Local(l) if state_locals.contains(&l))
+                        && arms
+                            .iter()
+                            .all(|(p, _)| state_struct_pat_fields(p, self.state_ty_id).is_some())
+                    {
+                        for (pat, _) in arms {
+                            if let Some(fields) = state_struct_pat_fields(pat, self.state_ty_id) {
+                                for idx in fields {
+                                    self.mark_live(idx);
+                                }
+                            }
+                        }
+                    } else {
+                        let mut sf = HashSet::new();
+                        self.mark_expr_reads(scrutinee, state_locals, &mut sf);
+                    }
                 }
                 haz
             }
@@ -558,17 +587,10 @@ impl<'p> CoiAnalyzer<'p> {
             TypeDefKind::Struct(fs) => fs[field_idx].ty,
             _ => return false,
         };
+        if type_is_unconstrained(self.p, fty) {
+            return true;
+        }
         match self.p.ty(fty) {
-            Type::Bool | Type::Int => true,
-            Type::Def(tid) => {
-                matches!(
-                    self.p.types[tid.index()].kind,
-                    TypeDefKind::Atoms(_) | TypeDefKind::Abstract
-                ) || matches!(
-                    &self.p.types[tid.index()].kind,
-                    TypeDefKind::Variant(ctors) if ctors.iter().all(|c| c.fields.is_empty())
-                )
-            }
             Type::Range { .. } => {
                 let Some((lo, hi)) = range_bounds(self.p, fty) else {
                     return false;
@@ -660,7 +682,21 @@ impl<'p> CoiAnalyzer<'p> {
                     }
                 }
                 if any_live {
-                    self.mark_deps_live(scrutinee, state_locals, let_deps);
+                    if matches!(scrutinee.kind, ExprKind::Local(l) if state_locals.contains(&l))
+                        && arms
+                            .iter()
+                            .all(|(p, _)| state_struct_pat_fields(p, self.state_ty_id).is_some())
+                    {
+                        for (pat, _) in arms {
+                            if let Some(fields) = state_struct_pat_fields(pat, self.state_ty_id) {
+                                for idx in fields {
+                                    self.mark_live(idx);
+                                }
+                            }
+                        }
+                    } else {
+                        self.mark_deps_live(scrutinee, state_locals, let_deps);
+                    }
                 }
                 any_live
             }
@@ -874,9 +910,24 @@ impl<'p> CoiAnalyzer<'p> {
                 self.collect_expr_deps_inner(otherwise, state_locals, let_deps, seen_fns, out);
             }
             ExprKind::Match { scrutinee, arms } => {
-                self.collect_expr_deps_inner(scrutinee, state_locals, let_deps, seen_fns, out);
-                for (_, b) in arms {
-                    self.collect_expr_deps_inner(b, state_locals, let_deps, seen_fns, out);
+                if matches!(scrutinee.kind, ExprKind::Local(l) if state_locals.contains(&l))
+                    && arms
+                        .iter()
+                        .all(|(p, _)| state_struct_pat_fields(p, self.state_ty_id).is_some())
+                {
+                    for (pat, b) in arms {
+                        if let Some(fields) = state_struct_pat_fields(pat, self.state_ty_id) {
+                            for idx in fields {
+                                out.insert(idx);
+                            }
+                        }
+                        self.collect_expr_deps_inner(b, state_locals, let_deps, seen_fns, out);
+                    }
+                } else {
+                    self.collect_expr_deps_inner(scrutinee, state_locals, let_deps, seen_fns, out);
+                    for (_, b) in arms {
+                        self.collect_expr_deps_inner(b, state_locals, let_deps, seen_fns, out);
+                    }
                 }
             }
             ExprKind::Map(ps) => {
@@ -1077,6 +1128,42 @@ fn expr_is_small_int(p: &Program, e: &Expr) -> bool {
         ExprKind::Int(v) => v.abs() <= 1_000_000,
         _ => {
             matches!(range_bounds(p, e.ty), Some((lo, hi)) if lo.abs() <= 1_000_000 && hi.abs() <= 1_000_000)
+        }
+    }
+}
+
+/// Returns `true` iff `ty` contains no `Type::Range` (including `Nat`) anywhere inside it,
+/// meaning any well-typed value of type `ty` is statically guaranteed to satisfy the field's
+/// type invariant without a runtime `TypeViolation` check.
+fn type_is_unconstrained(p: &Program, ty: Ty) -> bool {
+    let mut seen = HashSet::new();
+    type_is_unconstrained_inner(p, ty, &mut seen)
+}
+
+fn type_is_unconstrained_inner(p: &Program, ty: Ty, seen: &mut HashSet<TypeId>) -> bool {
+    match p.ty(ty) {
+        Type::Bool | Type::Int | Type::BitVec(_) | Type::Float(_) | Type::Char | Type::String => {
+            true
+        }
+        Type::Range { .. } | Type::Nat => false,
+        Type::Set(e) | Type::Seq(e) => type_is_unconstrained_inner(p, *e, seen),
+        Type::Map(k, v) => {
+            type_is_unconstrained_inner(p, *k, seen) && type_is_unconstrained_inner(p, *v, seen)
+        }
+        Type::Tuple(es) => es.iter().all(|&e| type_is_unconstrained_inner(p, e, seen)),
+        Type::Def(tid) => {
+            if !seen.insert(*tid) {
+                return true;
+            }
+            match &p.types[tid.index()].kind {
+                TypeDefKind::Atoms(_) | TypeDefKind::Abstract => true,
+                TypeDefKind::Struct(fs) => {
+                    fs.iter().all(|f| type_is_unconstrained_inner(p, f.ty, seen))
+                }
+                TypeDefKind::Variant(ctors) => ctors
+                    .iter()
+                    .all(|c| c.fields.iter().all(|f| type_is_unconstrained_inner(p, f.ty, seen))),
+            }
         }
     }
 }
@@ -1466,9 +1553,7 @@ fn rewrite_step(
         Step::Match { scrutinee, arms } => {
             rewrite_expr(p, scrutinee, state_ty, state_ty_id, live_fields, old_to_new, ok);
             for (pat, b) in arms {
-                if pat_mentions_ctor(pat) {
-                    // Safe unless matching State (State is a struct, not a variant).
-                }
+                rewrite_pat(pat, state_ty_id, live_fields, old_to_new, ok);
                 rewrite_step(p, b, state_ty, state_ty_id, live_fields, old_to_new, ok);
             }
         }
@@ -1481,13 +1566,74 @@ fn rewrite_step(
     }
 }
 
-fn pat_mentions_ctor(pat: &Pattern) -> bool {
+/// If `pat` matches `State` via a struct pattern (or wildcard), returns the indices of all
+/// fields with non-wildcard subpatterns. Returns `None` if `pat` captures the whole `State`
+/// (e.g. `Pattern::Bind`) or uses another pattern shape.
+fn state_struct_pat_fields(pat: &Pattern, state_ty_id: TypeId) -> Option<Vec<usize>> {
     match pat {
-        Pattern::Ctor(_, _, _) => true,
-        Pattern::Struct(_, ps) | Pattern::Tuple(ps) | Pattern::Or(ps) => {
-            ps.iter().any(pat_mentions_ctor)
+        Pattern::Wild => Some(Vec::new()),
+        Pattern::Struct(id, ps) if *id == state_ty_id => {
+            let mut used = Vec::new();
+            for (i, sub) in ps.iter().enumerate() {
+                if !matches!(sub, Pattern::Wild) {
+                    used.push(i);
+                }
+            }
+            Some(used)
         }
-        _ => false,
+        Pattern::Or(ps) => {
+            let mut used = Vec::new();
+            for sub in ps {
+                used.extend(state_struct_pat_fields(sub, state_ty_id)?);
+            }
+            Some(used)
+        }
+        _ => None,
+    }
+}
+
+/// Projects `Pattern::Struct(state_ty_id, ps)` to keep only `live_fields`, setting `*ok = false`
+/// if any dead field has a non-wildcard subpattern.
+fn rewrite_pat(
+    pat: &mut Pattern,
+    state_ty_id: TypeId,
+    live_fields: &[usize],
+    old_to_new: &[Option<usize>],
+    ok: &mut bool,
+) {
+    if !*ok {
+        return;
+    }
+    match pat {
+        Pattern::Struct(id, ps) if *id == state_ty_id => {
+            for (i, sub) in ps.iter().enumerate() {
+                if old_to_new.get(i).copied().flatten().is_none() && !matches!(sub, Pattern::Wild) {
+                    *ok = false;
+                    return;
+                }
+            }
+            let mut kept = Vec::with_capacity(live_fields.len());
+            for &old_idx in live_fields {
+                let mut sub = ps[old_idx].clone();
+                rewrite_pat(&mut sub, state_ty_id, live_fields, old_to_new, ok);
+                kept.push(sub);
+            }
+            *ps = kept;
+        }
+        Pattern::Struct(_, ps) | Pattern::Ctor(_, _, ps) | Pattern::Tuple(ps) | Pattern::Or(ps) => {
+            for sub in ps {
+                rewrite_pat(sub, state_ty_id, live_fields, old_to_new, ok);
+            }
+        }
+        Pattern::Wild
+        | Pattern::Bind(_)
+        | Pattern::Bool(_)
+        | Pattern::Int(_)
+        | Pattern::Atom(_, _)
+        | Pattern::BitVec(_)
+        | Pattern::Float(_)
+        | Pattern::Char(_)
+        | Pattern::Str(_) => {}
     }
 }
 
@@ -1598,7 +1744,8 @@ fn rewrite_expr(
         }
         ExprKind::Match { scrutinee, arms } => {
             rewrite_expr(p, scrutinee, state_ty, state_ty_id, live_fields, old_to_new, ok);
-            for (_, b) in arms {
+            for (pat, b) in arms {
+                rewrite_pat(pat, state_ty_id, live_fields, old_to_new, ok);
                 rewrite_expr(p, b, state_ty, state_ty_id, live_fields, old_to_new, ok);
             }
         }

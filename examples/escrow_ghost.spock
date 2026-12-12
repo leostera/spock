@@ -1,0 +1,77 @@
+// Does every released coin in an escrow come from a real deposit?
+// Demonstrates `#field` ghost fields (non-interfering proof state) and struct destructuring.
+
+struct State {
+    held: Int,
+    #total_deposited: Int,
+    #total_released: Int,
+}
+
+impl State {
+    action init() -> State {
+        State { held: 0, #total_deposited: 0, #total_released: 0 }
+    }
+
+    action deposit(self, amount: Int) -> State {
+        let State { held,.. } = self;
+        require held + amount <= 4;
+        State {
+            held: held + amount,
+            #total_deposited: self.#total_deposited + amount,
+            #total_released: self.#total_released,
+        }
+    }
+
+    action release(self, amount: Int) -> State {
+        let State { held,.. } = self;
+        require held >= amount;
+        State {
+            held: held - amount,
+            #total_deposited: self.#total_deposited,
+            #total_released: self.#total_released + amount,
+        }
+    }
+
+    action release_with_leak(self, amount: Int) -> State {
+        let State { held,.. } = self;
+        require held >= amount;
+        // Bug: subtracts an extra fee from `held` without accounting for it.
+        State {
+            held: held - amount - 1,
+            #total_deposited: self.#total_deposited,
+            #total_released: self.#total_released + amount,
+        }
+    }
+
+    action next_safe(self) -> State {
+        any amount in 1..=2 { self.deposit(amount), self.release(amount), }
+    }
+
+    action next_buggy(self) -> State {
+        any amount in 1..=2 { self.deposit(amount), self.release_with_leak(amount), }
+    }
+
+    fn conserved(self) -> Bool {
+        let State { held, #total_deposited, #total_released } = self;
+        held >= 0 && held + total_released == total_deposited
+    }
+
+    fn bounded_deposits(self) -> Bool {
+        self.#total_deposited <= 4
+    }
+}
+
+model conserved_escrow {
+    init = State::init;
+    next = State::next_safe;
+    constraints = [State::bounded_deposits];
+    invariants = [State::conserved];
+}
+
+model leaked_fee {
+    init = State::init;
+    next = State::next_buggy;
+    constraints = [State::bounded_deposits];
+    invariants = [State::conserved];
+    expect = invariant(State::conserved);
+}

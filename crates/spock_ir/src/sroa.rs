@@ -117,8 +117,10 @@ pub fn flatten_opaque_fields(program: &Program) -> Option<FlattenedProgram> {
     if orig_fields.is_empty() {
         return None;
     }
-    // Conservative guard: skip if `State` itself is enumerated as a finite domain type.
-    if state_used_as_domain_type(program) {
+    // Conservative guard: skip if `State` itself is enumerated as a finite domain type or
+    // destructured with a struct pattern (whose positional subpattern count matches the unflattened
+    // `State` fields).
+    if state_used_as_domain_type(program) || state_pattern_matched(program) {
         return None;
     }
 
@@ -1546,6 +1548,76 @@ fn splice_step_yields(
             then: Box::new(splice_step_yields(*then, bind_local, then_template, locals)),
         },
     }
+}
+
+fn state_pattern_matched(program: &Program) -> bool {
+    let state_id = program.state;
+    fn pat_matches_state(p: &Pattern, state_id: TypeId) -> bool {
+        match p {
+            Pattern::Struct(id, _) if *id == state_id => true,
+            Pattern::Struct(_, ps)
+            | Pattern::Ctor(_, _, ps)
+            | Pattern::Tuple(ps)
+            | Pattern::Or(ps) => ps.iter().any(|q| pat_matches_state(q, state_id)),
+            _ => false,
+        }
+    }
+    fn expr_matches_state(e: &Expr, state_id: TypeId) -> bool {
+        let mut found = false;
+        e.visit(&mut |n| {
+            if let ExprKind::Match { arms, .. } = &n.kind
+                && arms.iter().any(|(p, _)| pat_matches_state(p, state_id))
+            {
+                found = true;
+            }
+        });
+        found
+    }
+    if program
+        .consts
+        .iter()
+        .any(|c| c.value.as_ref().is_some_and(|e| expr_matches_state(e, state_id)))
+        || program.fns.iter().any(|f| expr_matches_state(&f.body, state_id))
+    {
+        return true;
+    }
+    for a in &program.actions {
+        for node in a.body.nodes() {
+            match node {
+                Step::Match { scrutinee, arms } => {
+                    if expr_matches_state(scrutinee, state_id)
+                        || arms.iter().any(|(p, _)| pat_matches_state(p, state_id))
+                    {
+                        return true;
+                    }
+                }
+                Step::Let { value, .. } | Step::Yield(value) | Step::If { cond: value, .. } => {
+                    if expr_matches_state(value, state_id) {
+                        return true;
+                    }
+                }
+                Step::Bind { args, .. } => {
+                    if args.iter().any(|arg| expr_matches_state(arg, state_id)) {
+                        return true;
+                    }
+                }
+                Step::OneOf { domain: Domain::Set(e), .. } => {
+                    if expr_matches_state(e, state_id) {
+                        return true;
+                    }
+                }
+                Step::Random { domain, outcome, .. } => {
+                    if matches!(domain, Domain::Set(e) if expr_matches_state(e, state_id))
+                        || expr_matches_state(outcome, state_id)
+                    {
+                        return true;
+                    }
+                }
+                Step::OneOf { .. } | Step::Stop | Step::Any(_) => {}
+            }
+        }
+    }
+    false
 }
 
 fn collect_bound_locals_step(step: &Step, out: &mut Vec<LocalId>) {

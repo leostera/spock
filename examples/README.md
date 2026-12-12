@@ -35,6 +35,11 @@ The hosted playground has its own build and example list. See the
 | [Reset cause](reset_cause.spock) | Two operations close a subscription. Which one should start the last-unsubscribe notifier? | `one_reader`, `same_open_reader` | `seek_completion` and `seek_withdrawal` select the inputs; the real RxJS discrepancy is in trace replay. |
 | [Write options](write_options.spock) | Does an unchanged value keep its old weight? Does muting an overwrite mute a different key’s eviction? | `two_keys` | Four `seek_*` models pin the failing write and nearest passing write for each question. |
 | [Sensor trace](sensor_trace.spock) | Can a partial log of publications omit internal buffer fills? Match a trace containing only the visible actions. | `hidden_samples` | `stale_at_start` starts with an unexpectedly full buffer. |
+| [Wait-for deadlock](wait_for_deadlock.spock) | Does acquiring locks in a fixed order prevent wait-for deadlock cycles? Uses relational `.closure()` and `.reachable()` on `Set<(Tx, Tx)>`. | `ordered_locks` | `unordered_locks` forms a two-transaction wait-for cycle. |
+| [Escrow ghost](escrow_ghost.spock) | Does every released coin come from a real deposit? Uses `#field` non-interfering ghost fields and struct destructuring. | `conserved_escrow` | `leaked_fee` subtracts an unaccounted fee from held funds. |
+| [Order pipeline](order_pipeline.spock) | Can stacked discounts drive an order total below zero? Uses `Result<T, E>`, `?`, `match` guards, and struct destructuring. | `validated_orders` | `unchecked_discount` charges a negative net total. |
+| [Generic pipeline](generic_pipeline.spock) | Does a generic calibration pipeline keep readings within bounds? Uses generic `fn`s, `fn(...) { ... }` closures, and collection HOFs. | `calibrated_batch` | `unclipped_gain` overflows the reading limit on gain bump. |
+| [Protocol frames](protocol_frames.spock) | Does a telemetry frame keep valid UTF-8 header tags and safe temperatures? Uses `String`, `Char`, and sized `f32` floats. | `bounded_telemetry` | `unchecked_drift` leaves the tag `"OK"` above the threshold. |
 
 ## A bug-hunting pattern: swap the order, read both views
 

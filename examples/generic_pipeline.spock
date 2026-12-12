@@ -1,0 +1,75 @@
+// Does a generic signal calibration pipeline keep every sensor reading within bounds?
+// Demonstrates generic `fn`s, `fn(...) { ... }` closures, and collection HOFs.
+
+fn map_seq<A, B>(xs: Seq<A>, f: fn(A) -> B) -> Seq<B> {
+    xs.map(f)
+}
+
+fn clamp_reading(x: Int, limit: Int) -> Int {
+    if x > limit { limit } else if x < 0 { 0 } else { x }
+}
+
+struct State {
+    readings: Seq<Int>,
+    gain: Int,
+}
+
+impl State {
+    action init() -> State {
+        State { readings: [1, 2, 3], gain: 1 }
+    }
+
+    action bump_gain(self) -> State {
+        require self.gain < 4;
+        State {
+            ..self,
+            gain: self.gain + 1,
+        }
+    }
+
+    action calibrate_clamped(self) -> State {
+        let g = self.gain;
+        let scaled = map_seq(self.readings, fn(v) { clamp_reading(v * g, 10) });
+        State {
+            ..self,
+            readings: scaled,
+        }
+    }
+
+    action calibrate_raw(self) -> State {
+        let g = self.gain;
+        let scaled = map_seq(self.readings, fn(v) { v * g });
+        State {
+            ..self,
+            readings: scaled,
+        }
+    }
+
+    action next_clamped(self) -> State {
+        any { self.bump_gain(), self.calibrate_clamped(), }
+    }
+
+    action next_raw(self) -> State {
+        any { self.bump_gain(), self.calibrate_raw(), }
+    }
+
+    fn within_limits(self) -> Bool {
+        self.readings.all(fn(v) { v >= 0 && v <= 10 })
+        && self.readings.fold(0, fn(acc, v) { acc + v }) <= 30
+    }
+}
+
+model calibrated_batch {
+    init = State::init;
+    next = State::next_clamped;
+    deadlock = false;
+    invariants = [State::within_limits];
+}
+
+model unclipped_gain {
+    init = State::init;
+    next = State::next_raw;
+    deadlock = false;
+    invariants = [State::within_limits];
+    expect = invariant(State::within_limits);
+}

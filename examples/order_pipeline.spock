@@ -1,0 +1,107 @@
+// Can a sequence of coupon discounts ever drive an order total below zero?
+// Demonstrates `Result<T, E>`, `?`, `match` guards, and struct destructuring.
+
+type Reject =
+    EmptyCart
+    | DiscountTooLarge;
+
+struct Order {
+    subtotal: Int,
+    discount: Int,
+}
+
+fn check_subtotal(o: Order) -> Result<Int, Reject> {
+    match o {
+        Order { subtotal,.. } if subtotal <= 0 => Err(EmptyCart),
+        Order { subtotal,.. } => Ok(subtotal),
+    }
+}
+
+fn check_discount(o: Order) -> Result<Int, Reject> {
+    match o {
+        Order { subtotal, discount } if discount < 0 || discount > subtotal => {
+            Err(DiscountTooLarge)
+        }
+        Order { discount,.. } => Ok(discount),
+    }
+}
+
+fn net_total(o: Order) -> Result<Int, Reject> {
+    let sub = check_subtotal(o)?;
+    let disc = check_discount(o)?;
+    Ok(sub - disc)
+}
+
+struct State {
+    order: Order,
+    charged: Int,
+}
+
+impl State {
+    action init() -> State {
+        State { order: Order { subtotal: 5, discount: 0 }, charged: 0 }
+    }
+
+    action add_coupon(self, off: Int) -> State {
+        require self.order.discount + off <= 8;
+        State {
+            ..self,
+            order: Order { subtotal: self.order.subtotal, discount: self.order.discount + off, },
+        }
+    }
+
+    action checkout_validated(self) -> State {
+        require self.charged == 0;
+        require let Ok(due) = net_total(self.order);
+        State {
+            ..self,
+            charged: due,
+        }
+    }
+
+    action checkout_unchecked(self) -> State {
+        require self.charged == 0;
+        let Order { subtotal, discount } = self.order;
+        State {
+            ..self,
+            charged: subtotal - discount,
+        }
+    }
+
+    action next_validated(self) -> State {
+        any {
+            any off in 1..=3 {
+                self.add_coupon(off)
+            },
+            self.checkout_validated(),
+        }
+    }
+
+    action next_unchecked(self) -> State {
+        any {
+            any off in 1..=3 {
+                self.add_coupon(off)
+            },
+            self.checkout_unchecked(),
+        }
+    }
+
+    fn non_negative_charge(self) -> Bool {
+        self.charged >= 0
+    }
+}
+
+model validated_orders {
+    init = State::init;
+    next = State::next_validated;
+    deadlock = false;
+    invariants = [State::non_negative_charge];
+}
+
+model unchecked_discount {
+    init = State::init;
+    next = State::next_unchecked;
+    deadlock = false;
+    invariants = [State::non_negative_charge];
+    expect = invariant(State::non_negative_charge);
+}

@@ -1,0 +1,74 @@
+// Does a telemetry frame stay within safe temperature and valid UTF-8 header tags?
+// Demonstrates `String`, `Char`, and sized IEEE floats (`f32`).
+
+struct State {
+    tag: String,
+    temp_c: f32,
+    alerts: Int,
+}
+
+impl State {
+    action init() -> State {
+        State { tag: "OK", temp_c: 20.0, alerts: 0 }
+    }
+
+    action warm_guarded(self) -> State {
+        require self.temp_c < 24.0;
+        let next_t: f32 = self.temp_c + 2.0;
+        let next_tag = if next_t >= 24.0 { "WARN" } else { "OK" };
+        let next_alerts = if next_t >= 24.0 { self.alerts + 1 } else { self.alerts };
+        State { tag: next_tag, temp_c: next_t, alerts: next_alerts }
+    }
+
+    action warm_unguarded(self) -> State {
+        require self.temp_c < 28.0;
+        let next_t: f32 = self.temp_c + 2.0;
+        // Bug: forgets to flip the tag from "OK" to "WARN" above 24.0C.
+        State {
+            ..self,
+            temp_c: next_t,
+        }
+    }
+
+    action cool(self) -> State {
+        require self.temp_c > 20.0;
+        State {
+            ..self,
+            tag: "OK",
+            temp_c: 20.0,
+        }
+    }
+
+    action next_guarded(self) -> State {
+        any { self.warm_guarded(), self.cool(), }
+    }
+
+    action next_unguarded(self) -> State {
+        any { self.warm_unguarded(), self.cool(), }
+    }
+
+    fn tag_matches_temp(self) -> Bool {
+        let chars = self.tag.chars();
+        let valid_header = chars.len() >= 2 && (chars[0] == 'O' || chars[0] == 'W');
+        valid_header && (self.temp_c < 24.0 || self.tag == "WARN")
+    }
+
+    fn alert_budget(self) -> Bool {
+        self.alerts <= 2
+    }
+}
+
+model bounded_telemetry {
+    init = State::init;
+    next = State::next_guarded;
+    constraints = [State::alert_budget];
+    invariants = [State::tag_matches_temp];
+}
+
+model unchecked_drift {
+    init = State::init;
+    next = State::next_unguarded;
+    constraints = [State::alert_budget];
+    invariants = [State::tag_matches_temp];
+    expect = invariant(State::tag_matches_temp);
+}

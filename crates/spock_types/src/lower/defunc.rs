@@ -526,7 +526,7 @@ impl<'a> Lowerer<'a> {
     /// closures & function references of that signature. Must run BEFORE `mark_recursion()`.
     pub(super) fn finalize_fn_types(&mut self) {
         let entries = std::mem::take(&mut self.fn_types);
-        for entry in entries {
+        for mut entry in entries {
             let type_id = entry.type_id;
             let apply_fn = entry.apply_fn;
             let ret_ty = entry.sig.ret;
@@ -535,67 +535,90 @@ impl<'a> Lowerer<'a> {
 
             let mut locals = std::mem::take(&mut self.program.fns[apply_fn.index()].locals);
 
-            let arms = if entry.arms.is_empty() {
-                // Signature was declared (e.g. in an unused helper) with zero constructed values.
-                // Give the variant a single uninhabited constructor and an unreachable self-call
-                // so `Program::validate()` sees a valid non-empty variant and exhaustive match.
-                if let TypeDefKind::Variant(ctors) = &mut self.program.types[type_id.index()].kind {
-                    ctors.push(ir::Ctor {
-                        name: "__Empty".to_owned(),
-                        fields: Vec::new(),
-                        span: ir_span,
-                    });
+            let func_body = if entry.arms.len() == 1 && entry.arms[0].capture_count == 0 {
+                // Single-constructor, zero-capture function type: skip the `Match` tag dispatch
+                // completely and inline the lone closure body directly as `__apply_N`'s body.
+                let mut arm = entry.arms.pop().unwrap();
+                let mut map = Vec::with_capacity(arm.locals.len());
+                for i in 0..arm.param_count {
+                    map.push(LocalId((1 + i) as u32));
                 }
-                let self_args: Vec<ir::Expr> = (0..=param_count)
-                    .map(|i| ir::Expr {
-                        kind: ir::ExprKind::Local(LocalId(i as u32)),
-                        ty: locals[i].ty,
-                        span: ir_span,
-                    })
-                    .collect();
-                vec![(
-                    ir::Pattern::Ctor(type_id, 0, Vec::new()),
-                    ir::Expr {
-                        kind: ir::ExprKind::Call(apply_fn, self_args),
-                        ty: ret_ty,
-                        span: ir_span,
-                    },
-                )]
+                for loc in arm.locals.into_iter().skip(arm.param_count) {
+                    let new_id = LocalId(locals.len() as u32);
+                    locals.push(loc);
+                    map.push(new_id);
+                }
+                remap_expr(&mut arm.body, &map);
+                arm.body
             } else {
-                let mut match_arms = Vec::with_capacity(entry.arms.len());
-                for mut arm in entry.arms {
-                    // Build LocalId remap table for this arm:
-                    //   0..arm.param_count               -> 1..(1 + arm.param_count) (apply_fn params)
-                    //   arm.param_count..arm.locals.len() -> fresh locals appended to `locals`
-                    let mut map = Vec::with_capacity(arm.locals.len());
-                    for i in 0..arm.param_count {
-                        map.push(LocalId((1 + i) as u32));
+                let arms = if entry.arms.is_empty() {
+                    // Signature was declared (e.g. in an unused helper) with zero constructed values.
+                    // Give the variant a single uninhabited constructor and an unreachable self-call
+                    // so `Program::validate()` sees a valid non-empty variant and exhaustive match.
+                    if let TypeDefKind::Variant(ctors) =
+                        &mut self.program.types[type_id.index()].kind
+                    {
+                        ctors.push(ir::Ctor {
+                            name: "__Empty".to_owned(),
+                            fields: Vec::new(),
+                            span: ir_span,
+                        });
                     }
-                    let mut cap_patterns = Vec::with_capacity(arm.capture_count);
-                    for (offset, loc) in arm.locals.into_iter().skip(arm.param_count).enumerate() {
-                        let new_id = LocalId(locals.len() as u32);
-                        locals.push(loc);
-                        map.push(new_id);
-                        if offset < arm.capture_count {
-                            cap_patterns.push(ir::Pattern::Bind(new_id));
+                    let self_args: Vec<ir::Expr> = (0..=param_count)
+                        .map(|i| ir::Expr {
+                            kind: ir::ExprKind::Local(LocalId(i as u32)),
+                            ty: locals[i].ty,
+                            span: ir_span,
+                        })
+                        .collect();
+                    vec![(
+                        ir::Pattern::Ctor(type_id, 0, Vec::new()),
+                        ir::Expr {
+                            kind: ir::ExprKind::Call(apply_fn, self_args),
+                            ty: ret_ty,
+                            span: ir_span,
+                        },
+                    )]
+                } else {
+                    let mut match_arms = Vec::with_capacity(entry.arms.len());
+                    for mut arm in entry.arms {
+                        // Build LocalId remap table for this arm:
+                        //   0..arm.param_count               -> 1..(1 + arm.param_count) (apply_fn params)
+                        //   arm.param_count..arm.locals.len() -> fresh locals appended to `locals`
+                        let mut map = Vec::with_capacity(arm.locals.len());
+                        for i in 0..arm.param_count {
+                            map.push(LocalId((1 + i) as u32));
                         }
+                        let mut cap_patterns = Vec::with_capacity(arm.capture_count);
+                        for (offset, loc) in
+                            arm.locals.into_iter().skip(arm.param_count).enumerate()
+                        {
+                            let new_id = LocalId(locals.len() as u32);
+                            locals.push(loc);
+                            map.push(new_id);
+                            if offset < arm.capture_count {
+                                cap_patterns.push(ir::Pattern::Bind(new_id));
+                            }
+                        }
+                        remap_expr(&mut arm.body, &map);
+                        let pat = ir::Pattern::Ctor(type_id, arm.ctor_idx, cap_patterns);
+                        match_arms.push((pat, arm.body));
                     }
-                    remap_expr(&mut arm.body, &map);
-                    let pat = ir::Pattern::Ctor(type_id, arm.ctor_idx, cap_patterns);
-                    match_arms.push((pat, arm.body));
+                    match_arms
+                };
+
+                let scrutinee =
+                    ir::Expr { kind: ir::ExprKind::Local(LocalId(0)), ty: entry.ty, span: ir_span };
+                ir::Expr {
+                    kind: ir::ExprKind::Match { scrutinee: Box::new(scrutinee), arms },
+                    ty: ret_ty,
+                    span: ir_span,
                 }
-                match_arms
             };
 
-            let scrutinee =
-                ir::Expr { kind: ir::ExprKind::Local(LocalId(0)), ty: entry.ty, span: ir_span };
             let func = &mut self.program.fns[apply_fn.index()];
             func.locals = locals;
-            func.body = ir::Expr {
-                kind: ir::ExprKind::Match { scrutinee: Box::new(scrutinee), arms },
-                ty: ret_ty,
-                span: ir_span,
-            };
+            func.body = func_body;
         }
     }
 }

@@ -1,0 +1,125 @@
+// Does acquiring locks in a fixed order prevent wait-for deadlock cycles?
+// Demonstrates relational `.closure()` and `.reachable()` on `Set<(Tx, Tx)>`.
+
+type Tx;
+
+struct State {
+    holder: Map<Int, Option<Tx>>,
+    waiting: Map<Tx, Option<Int>>,
+}
+
+impl State {
+    action init() -> State {
+        State { holder: {1 -> None, 2 -> None}, waiting: {tx -> None for tx: Tx}, }
+    }
+
+    fn wait_for_graph(self) -> Set<(Tx, Tx)> {
+        {
+            (tx, owner) for tx: Tx,
+            lock in 1..=2,
+            owner: Tx if self.waiting[tx] == Some(lock) && self.holder[lock] == Some(owner)
+        }
+    }
+
+    fn holds(self, tx: Tx, lock: Int) -> Bool {
+        self.holder[lock] == Some(tx)
+    }
+
+    action request_ordered(self, tx: Tx, lock: Int) -> State {
+        require self.waiting[tx] == None;
+        require !self.holds(tx, lock);
+        // Lock ordering rule: never request lock 1 while holding lock 2.
+        require !(lock == 1 && self.holds(tx, 2));
+        match self.holder[lock] {
+            None => State {
+                ..self,
+                holder: self.holder.update(lock, Some(tx)),
+            },
+            Some(_) => State {
+                ..self,
+                waiting: self.waiting.update(tx, Some(lock)),
+            },
+        }
+    }
+
+    action request_unordered(self, tx: Tx, lock: Int) -> State {
+        require self.waiting[tx] == None;
+        require !self.holds(tx, lock);
+        match self.holder[lock] {
+            None => State {
+                ..self,
+                holder: self.holder.update(lock, Some(tx)),
+            },
+            Some(_) => State {
+                ..self,
+                waiting: self.waiting.update(tx, Some(lock)),
+            },
+        }
+    }
+
+    action release(self, tx: Tx, lock: Int) -> State {
+        require self.waiting[tx] == None;
+        require self.holds(tx, lock);
+        State {
+            ..self,
+            holder: self.holder.update(lock, None),
+        }
+    }
+
+    action grant_waiter(self, tx: Tx, lock: Int) -> State {
+        require self.waiting[tx] == Some(lock);
+        require self.holder[lock] == None;
+        State {
+            holder: self.holder.update(lock, Some(tx)),
+            waiting: self.waiting.update(tx, None),
+        }
+    }
+
+    action next_ordered(self) -> State {
+        any tx: Tx {
+            any lock in 1..=2 {
+                self.request_ordered(tx, lock),
+                self.release(tx, lock),
+                self.grant_waiter(tx, lock),
+            }
+        }
+    }
+
+    action next_unordered(self) -> State {
+        any tx: Tx {
+            any lock in 1..=2 {
+                self.request_unordered(tx, lock),
+                self.release(tx, lock),
+                self.grant_waiter(tx, lock),
+            }
+        }
+    }
+
+    fn acyclic_wait_for(self) -> Bool {
+        let edges = self.wait_for_graph();
+        let tr = edges.closure();
+        all tx: Tx {
+            !((tx, tx) in tr)
+        }
+        && all (tx, holder) in edges {
+            !(tx in edges.reachable(holder))
+        }
+    }
+}
+
+model ordered_locks {
+    type Tx = {t1, t2, t3};
+    init = State::init;
+    next = State::next_ordered;
+    deadlock = false;
+    invariants = [State::acyclic_wait_for];
+}
+
+model unordered_locks {
+    type Tx = {t1, t2, t3};
+    init = State::init;
+    next = State::next_unordered;
+    deadlock = false;
+    invariants = [State::acyclic_wait_for];
+    expect = invariant(State::acyclic_wait_for);
+}

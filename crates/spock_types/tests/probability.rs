@@ -1,66 +1,29 @@
 use spock_ir::{Domain, ProbabilityOp, Step, Temporal};
 
 const MODEL: &str = r#"
-const SIDES: Set<Int> = {1, 2, 3};
-
-struct State {
-    value: Int,
-}
-
-impl State {
-    action init() -> State {
-        State { value: 0 }
-    }
-
-    action same(self) -> State {
-        self
-    }
-
-    action next(self) -> State {
-        any {
-            {
-                require self.value < 2;
-                let extra = self.value;
-                random face in SIDES {
-                    State { value: face + extra }
-                }
-            },
-            {
-                require self.value == 2;
-                Self {
-                    ..self,
-                    value: 3,
-                }
-            },
+    const SIDES: Set<Int> = {1, 2, 3};
+    struct State { value: Int }
+    impl State {
+        action init() -> State { State { value: 0 } }
+        action same(self) -> State { self }
+        action next(self) -> State {
+            any {
+                { require self.value < 2; let extra = self.value;
+                  random face in SIDES { State { value: face + extra } }
+                },
+                { require self.value == 2; Self { ..self, value: 3 } },
+            }
         }
+        fn goal(self) -> Bool { self.value == 3 }
+        fn as_() -> Temporal { almost_surely(eventually(State::goal)) }
+        fn all_() -> Temporal { positively_all(eventually(fn(s: State) { s.value >= 2 })) }
+        fn exists_() -> Temporal { positively_exists(eventually(State::goal)) }
     }
-
-    fn goal(self) -> Bool {
-        self.value == 3
+    model sample {
+        init = State::init;
+        next = State::next;
+        properties = [State::as_, State::all_, State::exists_];
     }
-
-    fn as_() -> Temporal {
-        almost_surely(eventually(State::goal))
-    }
-
-    fn all_() -> Temporal {
-        positively_all(eventually(fn(s: State) { s.value >= 2 }))
-    }
-
-    fn exists_() -> Temporal {
-        positively_exists(eventually(State::goal))
-    }
-}
-
-model sample {
-    init = State::init;
-    next = State::next;
-    properties = [
-        State::as_,
-        State::all_,
-        State::exists_,
-    ];
-}
 "#;
 
 fn rejected(source: &str, reason: &str) {

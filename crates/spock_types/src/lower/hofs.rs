@@ -11,9 +11,127 @@ use spock_ir::{
 };
 use spock_syntax::{Span, ast};
 
-use super::{Body, Lowerer, R, err};
+use super::{Body, Ctx, Lowerer, R, err};
+
+/// Result of lowering a HOF callback application.
+///
+/// When the callback is a literal `fn(...) { ... }` closure eligible for beta-reduction, `prelude`
+/// is `None` and `expr` is the directly inlined IR body (zero `__Fn_N` allocation / `__apply_N`
+/// dispatch). Otherwise `prelude` holds the hoisted `let __hof_f = <fn_val>` binding evaluated
+/// once outside the comprehension/quantifier/match.
+struct HofCall {
+    prelude: Option<(LocalId, ir::Expr)>,
+    expr: ir::Expr,
+    ret_ty: Ty,
+}
 
 impl<'a> Lowerer<'a> {
+    /// Applies a HOF callback AST expression `callee` to already-lowered IR arguments `arg_irs`.
+    ///
+    /// **Beta-reduction optimization**: literal `fn(...) { body }` closures (without `?` inside
+    /// `body` and without a parameter shadowing `self`) are inlined directly by binding each
+    /// parameter pattern to its corresponding `arg_ir` (strict call-by-value, left-to-right,
+    /// inside a pure `Ctx::Fn` scope). All other callables (named functions, locals, complex
+    /// expressions, or closures containing `?`) fall back to defunctionalized calls.
+    fn lower_hof_call(
+        &mut self,
+        b: &mut Body,
+        callee: &ast::Expr,
+        param_tys: &[Ty],
+        ret_hint: Option<Ty>,
+        arg_irs: Vec<ir::Expr>,
+        span: Span,
+    ) -> R<HofCall> {
+        if let ast::ExprKind::Closure { style, params, ret, body } = &callee.kind {
+            if *style == ast::ClosureStyle::Pipe {
+                return err(callee.span, super::PIPE_CLOSURE_ERR);
+            }
+            let mut param_names = std::collections::HashSet::new();
+            for p in params {
+                super::defunc::pattern_bound_names(&p.pattern, &mut param_names);
+            }
+            let shadows_self = b.has_self && param_names.contains("self");
+            if !super::try_op::expr_has_try(body) && !shadows_self {
+                if params.len() != param_tys.len() {
+                    return err(
+                        callee.span,
+                        format!(
+                            "expected a function of {} parameter(s), found {}",
+                            param_tys.len(),
+                            params.len()
+                        ),
+                    );
+                }
+                for (p, &want_ty) in params.iter().zip(param_tys) {
+                    if let Some(t) = &p.ty {
+                        let got = self.ty(t)?;
+                        self.expect_ty(got, want_ty, p.span)?;
+                    }
+                }
+                let explicit_ret = match ret {
+                    Some(r) => Some(self.ty(r)?),
+                    None => None,
+                };
+                let want_ret = match (explicit_ret, ret_hint) {
+                    (Some(exp), Some(expected)) => {
+                        self.expect_ty(exp, expected, ret.as_ref().unwrap().span)?;
+                        Some(expected)
+                    }
+                    (Some(exp), None) => Some(exp),
+                    (None, Some(expected)) => Some(expected),
+                    (None, None) => None,
+                };
+
+                b.enter();
+                let saved_ctx = b.ctx;
+                b.ctx = Ctx::Fn;
+                let res = (|| -> R<(ir::Expr, Ty)> {
+                    let mut param_lets = Vec::new();
+                    for ((p, &pty), arg_ir) in params.iter().zip(param_tys).zip(arg_irs) {
+                        let arg_ir = self.coerce_expr(b, arg_ir, pty);
+                        param_lets.extend(self.let_pattern(b, &p.pattern, arg_ir, p.span)?);
+                    }
+                    let lowered_body = self.expr(b, body, want_ret)?;
+                    let lowered_body = super::with_lets(param_lets, lowered_body);
+                    let ret_ty = match want_ret {
+                        Some(expected) => {
+                            self.expect_ty(lowered_body.ty, expected, body.span)?;
+                            expected
+                        }
+                        None => lowered_body.ty,
+                    };
+                    let coerced = self.coerce_expr(b, lowered_body, ret_ty);
+                    Ok((coerced, ret_ty))
+                })();
+                b.ctx = saved_ctx;
+                b.leave();
+                let (expr, ret_ty) = res?;
+                return Ok(HofCall { prelude: None, expr, ret_ty });
+            }
+        }
+
+        let (f_val, ret_ty) = self.lower_callable_arg(b, callee, param_tys, ret_hint)?;
+        let f_local = b.fresh("__hof_f", f_val.ty, span);
+        let applied =
+            self.lower_fn_value_call_ir(self.mk(K::Local(f_local), f_val.ty, span), arg_irs, span);
+        Ok(HofCall { prelude: Some((f_local, f_val)), expr: applied, ret_ty })
+    }
+
+    fn wrap_hof_prelude(
+        &self,
+        prelude: Option<(LocalId, ir::Expr)>,
+        body: ir::Expr,
+        span: Span,
+    ) -> ir::Expr {
+        match prelude {
+            Some((local, value)) => {
+                let ty = body.ty;
+                self.mk(K::Let { local, value: Box::new(value), body: Box::new(body) }, ty, span)
+            }
+            None => body,
+        }
+    }
+
     /// Built-in methods on `Option<T>`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn option_method(
@@ -61,30 +179,42 @@ impl<'a> Lowerer<'a> {
             "map" => {
                 self.positional(args)?;
                 let [arg] = args else { return err(span, "`map` takes one function argument") };
-                let (f_val, out_inner) = self.lower_callable_arg(b, &arg.value, &[inner], None)?;
-                let out_ty = self.option(out_inner);
-                let Type::Def(out_id) = *self.program.ty(out_ty) else { unreachable!() };
                 let v = b.fresh("__opt_v", inner, span);
-                let applied = self.lower_fn_value_call_ir(
-                    f_val,
+                let call = self.lower_hof_call(
+                    b,
+                    &arg.value,
+                    &[inner],
+                    None,
                     vec![self.mk(K::Local(v), inner, span)],
                     span,
-                );
+                )?;
+                let out_ty = self.option(call.ret_ty);
+                let Type::Def(out_id) = *self.program.ty(out_ty) else { unreachable!() };
                 let arms = vec![
                     (P::Ctor(opt_id, 0, vec![]), self.mk(K::Ctor(out_id, 0, vec![]), out_ty, span)),
                     (
                         P::Ctor(opt_id, 1, vec![P::Bind(v)]),
-                        self.mk(K::Ctor(out_id, 1, vec![applied]), out_ty, span),
+                        self.mk(K::Ctor(out_id, 1, vec![call.expr]), out_ty, span),
                     ),
                 ];
-                Ok(Some(self.mk(K::Match { scrutinee: Box::new(recv), arms }, out_ty, span)))
+                let m = self.mk(K::Match { scrutinee: Box::new(recv), arms }, out_ty, span);
+                Ok(Some(self.wrap_hof_prelude(call.prelude, m, span)))
             }
             "and_then" => {
                 self.positional(args)?;
                 let [arg] = args else {
                     return err(span, "`and_then` takes one function argument");
                 };
-                let (f_val, out_ty) = self.lower_callable_arg(b, &arg.value, &[inner], None)?;
+                let v = b.fresh("__opt_v", inner, span);
+                let call = self.lower_hof_call(
+                    b,
+                    &arg.value,
+                    &[inner],
+                    None,
+                    vec![self.mk(K::Local(v), inner, span)],
+                    span,
+                )?;
+                let out_ty = call.ret_ty;
                 let Type::Def(out_id) = *self.program.ty(out_ty) else {
                     return err(
                         arg.value.span,
@@ -103,31 +233,32 @@ impl<'a> Lowerer<'a> {
                         ),
                     );
                 }
-                let v = b.fresh("__opt_v", inner, span);
-                let applied = self.lower_fn_value_call_ir(
-                    f_val,
-                    vec![self.mk(K::Local(v), inner, span)],
-                    span,
-                );
                 let arms = vec![
                     (P::Ctor(opt_id, 0, vec![]), self.mk(K::Ctor(out_id, 0, vec![]), out_ty, span)),
-                    (P::Ctor(opt_id, 1, vec![P::Bind(v)]), applied),
+                    (P::Ctor(opt_id, 1, vec![P::Bind(v)]), call.expr),
                 ];
-                Ok(Some(self.mk(K::Match { scrutinee: Box::new(recv), arms }, out_ty, span)))
+                let m = self.mk(K::Match { scrutinee: Box::new(recv), arms }, out_ty, span);
+                Ok(Some(self.wrap_hof_prelude(call.prelude, m, span)))
             }
             "filter" => {
                 self.positional(args)?;
                 let [arg] = args else { return err(span, "`filter` takes one predicate argument") };
-                let (pred, _) = self.lower_callable_arg(b, &arg.value, &[inner], Some(bool_ty))?;
                 let opt_ty = recv.ty;
                 let v = b.fresh("__opt_v", inner, span);
                 let v_ref = self.mk(K::Local(v), inner, span);
-                let cond = self.lower_fn_value_call_ir(pred, vec![v_ref.clone()], span);
+                let call = self.lower_hof_call(
+                    b,
+                    &arg.value,
+                    &[inner],
+                    Some(bool_ty),
+                    vec![v_ref.clone()],
+                    span,
+                )?;
                 let none_e = self.mk(K::Ctor(opt_id, 0, vec![]), opt_ty, span);
                 let some_e = self.mk(K::Ctor(opt_id, 1, vec![v_ref]), opt_ty, span);
                 let body = self.mk(
                     K::If {
-                        cond: Box::new(cond),
+                        cond: Box::new(call.expr),
                         then: Box::new(some_e),
                         otherwise: Box::new(none_e.clone()),
                     },
@@ -138,7 +269,8 @@ impl<'a> Lowerer<'a> {
                     (P::Ctor(opt_id, 0, vec![]), none_e),
                     (P::Ctor(opt_id, 1, vec![P::Bind(v)]), body),
                 ];
-                Ok(Some(self.mk(K::Match { scrutinee: Box::new(recv), arms }, opt_ty, span)))
+                let m = self.mk(K::Match { scrutinee: Box::new(recv), arms }, opt_ty, span);
+                Ok(Some(self.wrap_hof_prelude(call.prelude, m, span)))
             }
             _ => Ok(None),
         }
@@ -192,20 +324,22 @@ impl<'a> Lowerer<'a> {
             "map" => {
                 self.positional(args)?;
                 let [arg] = args else { return err(span, "`map` takes one function argument") };
-                let (f_val, out_ok) = self.lower_callable_arg(b, &arg.value, &[ok_ty], None)?;
-                let out_ty = self.result(out_ok, err_ty);
-                let Type::Def(out_id) = *self.program.ty(out_ty) else { unreachable!() };
                 let v = b.fresh("__res_v", ok_ty, span);
                 let e = b.fresh("__res_e", err_ty, span);
-                let applied = self.lower_fn_value_call_ir(
-                    f_val,
+                let call = self.lower_hof_call(
+                    b,
+                    &arg.value,
+                    &[ok_ty],
+                    None,
                     vec![self.mk(K::Local(v), ok_ty, span)],
                     span,
-                );
+                )?;
+                let out_ty = self.result(call.ret_ty, err_ty);
+                let Type::Def(out_id) = *self.program.ty(out_ty) else { unreachable!() };
                 let arms = vec![
                     (
                         P::Ctor(res_id, 0, vec![P::Bind(v)]),
-                        self.mk(K::Ctor(out_id, 0, vec![applied]), out_ty, span),
+                        self.mk(K::Ctor(out_id, 0, vec![call.expr]), out_ty, span),
                     ),
                     (
                         P::Ctor(res_id, 1, vec![P::Bind(e)]),
@@ -216,21 +350,24 @@ impl<'a> Lowerer<'a> {
                         ),
                     ),
                 ];
-                Ok(Some(self.mk(K::Match { scrutinee: Box::new(recv), arms }, out_ty, span)))
+                let m = self.mk(K::Match { scrutinee: Box::new(recv), arms }, out_ty, span);
+                Ok(Some(self.wrap_hof_prelude(call.prelude, m, span)))
             }
             "map_err" => {
                 self.positional(args)?;
                 let [arg] = args else { return err(span, "`map_err` takes one function argument") };
-                let (f_val, out_err) = self.lower_callable_arg(b, &arg.value, &[err_ty], None)?;
-                let out_ty = self.result(ok_ty, out_err);
-                let Type::Def(out_id) = *self.program.ty(out_ty) else { unreachable!() };
                 let v = b.fresh("__res_v", ok_ty, span);
                 let e = b.fresh("__res_e", err_ty, span);
-                let applied = self.lower_fn_value_call_ir(
-                    f_val,
+                let call = self.lower_hof_call(
+                    b,
+                    &arg.value,
+                    &[err_ty],
+                    None,
                     vec![self.mk(K::Local(e), err_ty, span)],
                     span,
-                );
+                )?;
+                let out_ty = self.result(ok_ty, call.ret_ty);
+                let Type::Def(out_id) = *self.program.ty(out_ty) else { unreachable!() };
                 let arms = vec![
                     (
                         P::Ctor(res_id, 0, vec![P::Bind(v)]),
@@ -242,17 +379,28 @@ impl<'a> Lowerer<'a> {
                     ),
                     (
                         P::Ctor(res_id, 1, vec![P::Bind(e)]),
-                        self.mk(K::Ctor(out_id, 1, vec![applied]), out_ty, span),
+                        self.mk(K::Ctor(out_id, 1, vec![call.expr]), out_ty, span),
                     ),
                 ];
-                Ok(Some(self.mk(K::Match { scrutinee: Box::new(recv), arms }, out_ty, span)))
+                let m = self.mk(K::Match { scrutinee: Box::new(recv), arms }, out_ty, span);
+                Ok(Some(self.wrap_hof_prelude(call.prelude, m, span)))
             }
             "and_then" => {
                 self.positional(args)?;
                 let [arg] = args else {
                     return err(span, "`and_then` takes one function argument");
                 };
-                let (f_val, out_ty) = self.lower_callable_arg(b, &arg.value, &[ok_ty], None)?;
+                let v = b.fresh("__res_v", ok_ty, span);
+                let e = b.fresh("__res_e", err_ty, span);
+                let call = self.lower_hof_call(
+                    b,
+                    &arg.value,
+                    &[ok_ty],
+                    None,
+                    vec![self.mk(K::Local(v), ok_ty, span)],
+                    span,
+                )?;
+                let out_ty = call.ret_ty;
                 let Type::Def(out_id) = *self.program.ty(out_ty) else {
                     return err(
                         arg.value.span,
@@ -283,15 +431,8 @@ impl<'a> Lowerer<'a> {
                         ),
                     );
                 }
-                let v = b.fresh("__res_v", ok_ty, span);
-                let e = b.fresh("__res_e", err_ty, span);
-                let applied = self.lower_fn_value_call_ir(
-                    f_val,
-                    vec![self.mk(K::Local(v), ok_ty, span)],
-                    span,
-                );
                 let arms = vec![
-                    (P::Ctor(res_id, 0, vec![P::Bind(v)]), applied),
+                    (P::Ctor(res_id, 0, vec![P::Bind(v)]), call.expr),
                     (
                         P::Ctor(res_id, 1, vec![P::Bind(e)]),
                         self.mk(
@@ -301,7 +442,8 @@ impl<'a> Lowerer<'a> {
                         ),
                     ),
                 ];
-                Ok(Some(self.mk(K::Match { scrutinee: Box::new(recv), arms }, out_ty, span)))
+                let m = self.mk(K::Match { scrutinee: Box::new(recv), arms }, out_ty, span);
+                Ok(Some(self.wrap_hof_prelude(call.prelude, m, span)))
             }
             _ => Ok(None),
         }
@@ -323,63 +465,66 @@ impl<'a> Lowerer<'a> {
             "map" => {
                 self.positional(args)?;
                 let [arg] = args else { return err(span, "`map` takes one function argument") };
-                let (f_val, out_elem) = self.lower_callable_arg(b, &arg.value, &[elem], None)?;
-                let f_local = b.fresh("__set_f", f_val.ty, span);
                 let x = b.fresh("__set_x", elem, span);
-                let applied = self.lower_fn_value_call_ir(
-                    self.mk(K::Local(f_local), f_val.ty, span),
+                let call = self.lower_hof_call(
+                    b,
+                    &arg.value,
+                    &[elem],
+                    None,
                     vec![self.mk(K::Local(x), elem, span)],
                     span,
-                );
-                let out_ty = self.intern(Type::Set(out_elem));
+                )?;
+                let out_ty = self.intern(Type::Set(call.ret_ty));
                 let body = self.mk(
                     K::SetOf {
-                        value: Box::new(applied),
+                        value: Box::new(call.expr),
                         binders: vec![(x, ir::Domain::Set(recv))],
                         filter: None,
                     },
                     out_ty,
                     span,
                 );
-                Ok(Some(self.mk(
-                    K::Let { local: f_local, value: Box::new(f_val), body: Box::new(body) },
-                    out_ty,
-                    span,
-                )))
+                Ok(Some(self.wrap_hof_prelude(call.prelude, body, span)))
             }
             "filter" => {
                 self.positional(args)?;
                 let [arg] = args else { return err(span, "`filter` takes one predicate argument") };
-                let (pred, _) = self.lower_callable_arg(b, &arg.value, &[elem], Some(bool_ty))?;
-                let f_local = b.fresh("__set_p", pred.ty, span);
                 let x = b.fresh("__set_x", elem, span);
-                let cond = self.lower_fn_value_call_ir(
-                    self.mk(K::Local(f_local), pred.ty, span),
+                let call = self.lower_hof_call(
+                    b,
+                    &arg.value,
+                    &[elem],
+                    Some(bool_ty),
                     vec![self.mk(K::Local(x), elem, span)],
                     span,
-                );
+                )?;
                 let out_ty = recv.ty;
                 let body = self.mk(
                     K::SetOf {
                         value: Box::new(self.mk(K::Local(x), elem, span)),
                         binders: vec![(x, ir::Domain::Set(recv))],
-                        filter: Some(Box::new(cond)),
+                        filter: Some(Box::new(call.expr)),
                     },
                     out_ty,
                     span,
                 );
-                Ok(Some(self.mk(
-                    K::Let { local: f_local, value: Box::new(pred), body: Box::new(body) },
-                    out_ty,
-                    span,
-                )))
+                Ok(Some(self.wrap_hof_prelude(call.prelude, body, span)))
             }
             "flat_map" => {
                 self.positional(args)?;
                 let [arg] = args else {
                     return err(span, "`flat_map` takes one function argument");
                 };
-                let (f_val, out_ty) = self.lower_callable_arg(b, &arg.value, &[elem], None)?;
+                let x = b.fresh("__set_x", elem, span);
+                let call = self.lower_hof_call(
+                    b,
+                    &arg.value,
+                    &[elem],
+                    None,
+                    vec![self.mk(K::Local(x), elem, span)],
+                    span,
+                )?;
+                let out_ty = call.ret_ty;
                 let Type::Set(out_elem) = *self.program.ty(out_ty) else {
                     return err(
                         arg.value.span,
@@ -389,57 +534,43 @@ impl<'a> Lowerer<'a> {
                         ),
                     );
                 };
-                let f_local = b.fresh("__set_f", f_val.ty, span);
-                let x = b.fresh("__set_x", elem, span);
                 let y = b.fresh("__set_y", out_elem, span);
-                let inner_set = self.lower_fn_value_call_ir(
-                    self.mk(K::Local(f_local), f_val.ty, span),
-                    vec![self.mk(K::Local(x), elem, span)],
-                    span,
-                );
                 let body = self.mk(
                     K::SetOf {
                         value: Box::new(self.mk(K::Local(y), out_elem, span)),
-                        binders: vec![(x, ir::Domain::Set(recv)), (y, ir::Domain::Set(inner_set))],
+                        binders: vec![(x, ir::Domain::Set(recv)), (y, ir::Domain::Set(call.expr))],
                         filter: None,
                     },
                     out_ty,
                     span,
                 );
-                Ok(Some(self.mk(
-                    K::Let { local: f_local, value: Box::new(f_val), body: Box::new(body) },
-                    out_ty,
-                    span,
-                )))
+                Ok(Some(self.wrap_hof_prelude(call.prelude, body, span)))
             }
             "any" | "all" => {
                 self.positional(args)?;
                 let [arg] = args else {
                     return err(span, format!("`{}` takes one predicate argument", method.text));
                 };
-                let (pred, _) = self.lower_callable_arg(b, &arg.value, &[elem], Some(bool_ty))?;
-                let f_local = b.fresh("__set_p", pred.ty, span);
                 let x = b.fresh("__set_x", elem, span);
-                let cond = self.lower_fn_value_call_ir(
-                    self.mk(K::Local(f_local), pred.ty, span),
+                let call = self.lower_hof_call(
+                    b,
+                    &arg.value,
+                    &[elem],
+                    Some(bool_ty),
                     vec![self.mk(K::Local(x), elem, span)],
                     span,
-                );
+                )?;
                 let exists = method.text == "any";
                 let body = self.mk(
                     K::Quant {
                         exists,
                         binders: vec![(x, ir::Domain::Set(recv))],
-                        body: Box::new(cond),
+                        body: Box::new(call.expr),
                     },
                     bool_ty,
                     span,
                 );
-                Ok(Some(self.mk(
-                    K::Let { local: f_local, value: Box::new(pred), body: Box::new(body) },
-                    bool_ty,
-                    span,
-                )))
+                Ok(Some(self.wrap_hof_prelude(call.prelude, body, span)))
             }
             "count" => {
                 let filtered = self
@@ -739,9 +870,7 @@ impl<'a> Lowerer<'a> {
                 let [arg] = args else {
                     return err(span, format!("`{}` takes one predicate argument", method.text));
                 };
-                let (pred, _) = self.lower_callable_arg(b, &arg.value, &[elem], Some(bool_ty))?;
                 let xs_local = b.fresh("__seq_xs", recv.ty, span);
-                let f_local = b.fresh("__seq_p", pred.ty, span);
                 let i = b.fresh("__seq_i", int_ty, span);
                 let xs_ref = self.mk(K::Local(xs_local), recv.ty, span);
                 let n = self.mk(K::Builtin(B::Len, vec![xs_ref.clone()]), int_ty, span);
@@ -753,26 +882,19 @@ impl<'a> Lowerer<'a> {
                     elem,
                     span,
                 );
-                let cond = self.lower_fn_value_call_ir(
-                    self.mk(K::Local(f_local), pred.ty, span),
-                    vec![at_i],
-                    span,
-                );
+                let call =
+                    self.lower_hof_call(b, &arg.value, &[elem], Some(bool_ty), vec![at_i], span)?;
                 let exists = method.text == "any";
                 let q = self.mk(
                     K::Quant {
                         exists,
                         binders: vec![(i, ir::Domain::Set(idx_dom))],
-                        body: Box::new(cond),
+                        body: Box::new(call.expr),
                     },
                     bool_ty,
                     span,
                 );
-                let with_f = self.mk(
-                    K::Let { local: f_local, value: Box::new(pred), body: Box::new(q) },
-                    bool_ty,
-                    span,
-                );
+                let with_f = self.wrap_hof_prelude(call.prelude, q, span);
                 Ok(Some(self.mk(
                     K::Let { local: xs_local, value: Box::new(recv), body: Box::new(with_f) },
                     bool_ty,
@@ -816,9 +938,7 @@ impl<'a> Lowerer<'a> {
                 let [arg] = args else {
                     return err(span, "`map_values` takes one function argument");
                 };
-                let (f_val, out_v) = self.lower_callable_arg(b, &arg.value, &[v_ty], None)?;
                 let m_local = b.fresh("__map_m", recv.ty, span);
-                let f_local = b.fresh("__map_f", f_val.ty, span);
                 let k = b.fresh("__map_k", k_ty, span);
                 let m_ref = self.mk(K::Local(m_local), recv.ty, span);
                 let keys = self.mk(K::Builtin(B::Keys, vec![m_ref.clone()]), set_k, span);
@@ -827,26 +947,19 @@ impl<'a> Lowerer<'a> {
                     v_ty,
                     span,
                 );
-                let mapped = self.lower_fn_value_call_ir(
-                    self.mk(K::Local(f_local), f_val.ty, span),
-                    vec![val_at_k],
-                    span,
-                );
-                let out_ty = self.intern(Type::Map(k_ty, out_v));
+                let call =
+                    self.lower_hof_call(b, &arg.value, &[v_ty], None, vec![val_at_k], span)?;
+                let out_ty = self.intern(Type::Map(k_ty, call.ret_ty));
                 let body = self.mk(
                     K::MapOf {
                         local: k,
                         domain: Box::new(ir::Domain::Set(keys)),
-                        value: Box::new(mapped),
+                        value: Box::new(call.expr),
                     },
                     out_ty,
                     span,
                 );
-                let with_f = self.mk(
-                    K::Let { local: f_local, value: Box::new(f_val), body: Box::new(body) },
-                    out_ty,
-                    span,
-                );
+                let with_f = self.wrap_hof_prelude(call.prelude, body, span);
                 Ok(Some(self.mk(
                     K::Let { local: m_local, value: Box::new(recv), body: Box::new(with_f) },
                     out_ty,
@@ -856,10 +969,7 @@ impl<'a> Lowerer<'a> {
             "filter" => {
                 self.positional(args)?;
                 let [arg] = args else { return err(span, "`filter` takes one predicate argument") };
-                let (pred, _) =
-                    self.lower_callable_arg(b, &arg.value, &[k_ty, v_ty], Some(bool_ty))?;
                 let m_local = b.fresh("__map_m", recv.ty, span);
-                let f_local = b.fresh("__map_p", pred.ty, span);
                 let k1 = b.fresh("__map_k1", k_ty, span);
                 let k2 = b.fresh("__map_k2", k_ty, span);
                 let m_ref = self.mk(K::Local(m_local), recv.ty, span);
@@ -869,16 +979,19 @@ impl<'a> Lowerer<'a> {
                     v_ty,
                     span,
                 );
-                let cond = self.lower_fn_value_call_ir(
-                    self.mk(K::Local(f_local), pred.ty, span),
+                let call = self.lower_hof_call(
+                    b,
+                    &arg.value,
+                    &[k_ty, v_ty],
+                    Some(bool_ty),
                     vec![self.mk(K::Local(k1), k_ty, span), v1],
                     span,
-                );
+                )?;
                 let kept_keys = self.mk(
                     K::SetOf {
                         value: Box::new(self.mk(K::Local(k1), k_ty, span)),
                         binders: vec![(k1, ir::Domain::Set(keys))],
-                        filter: Some(Box::new(cond)),
+                        filter: Some(Box::new(call.expr)),
                     },
                     set_k,
                     span,
@@ -898,11 +1011,7 @@ impl<'a> Lowerer<'a> {
                     out_ty,
                     span,
                 );
-                let with_f = self.mk(
-                    K::Let { local: f_local, value: Box::new(pred), body: Box::new(body) },
-                    out_ty,
-                    span,
-                );
+                let with_f = self.wrap_hof_prelude(call.prelude, body, span);
                 Ok(Some(self.mk(
                     K::Let { local: m_local, value: Box::new(recv), body: Box::new(with_f) },
                     out_ty,
@@ -914,10 +1023,7 @@ impl<'a> Lowerer<'a> {
                 let [arg] = args else {
                     return err(span, format!("`{}` takes one predicate argument", method.text));
                 };
-                let (pred, _) =
-                    self.lower_callable_arg(b, &arg.value, &[k_ty, v_ty], Some(bool_ty))?;
                 let m_local = b.fresh("__map_m", recv.ty, span);
-                let f_local = b.fresh("__map_p", pred.ty, span);
                 let k = b.fresh("__map_k", k_ty, span);
                 let m_ref = self.mk(K::Local(m_local), recv.ty, span);
                 let keys = self.mk(K::Builtin(B::Keys, vec![m_ref.clone()]), set_k, span);
@@ -926,26 +1032,25 @@ impl<'a> Lowerer<'a> {
                     v_ty,
                     span,
                 );
-                let cond = self.lower_fn_value_call_ir(
-                    self.mk(K::Local(f_local), pred.ty, span),
+                let call = self.lower_hof_call(
+                    b,
+                    &arg.value,
+                    &[k_ty, v_ty],
+                    Some(bool_ty),
                     vec![self.mk(K::Local(k), k_ty, span), v],
                     span,
-                );
+                )?;
                 let exists = method.text == "any";
                 let q = self.mk(
                     K::Quant {
                         exists,
                         binders: vec![(k, ir::Domain::Set(keys))],
-                        body: Box::new(cond),
+                        body: Box::new(call.expr),
                     },
                     bool_ty,
                     span,
                 );
-                let with_f = self.mk(
-                    K::Let { local: f_local, value: Box::new(pred), body: Box::new(q) },
-                    bool_ty,
-                    span,
-                );
+                let with_f = self.wrap_hof_prelude(call.prelude, q, span);
                 Ok(Some(self.mk(
                     K::Let { local: m_local, value: Box::new(recv), body: Box::new(with_f) },
                     bool_ty,

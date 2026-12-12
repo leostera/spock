@@ -1,0 +1,298 @@
+//! Cross-backend differential verification for `v0.17` language features and optimizations.
+//!
+//! Verifies exact parity across:
+//! - Single-worker VM (optimized: COI + POR)
+//! - Single-worker VM (reference oracle: `coi = false`, `por = false`)
+//! - Multi-worker VM (`workers = 4`)
+//! - Cranelift JIT (`Backend::Jit`)
+//! - Formatter round-trip idempotency (`spock_syntax::format`)
+
+use spock_engine::{Backend, Options, Outcome, check_on};
+use spock_ir::Program;
+
+fn load(source: &str) -> Program {
+    spock_types::load("parity.spock", source, Some("m"))
+        .unwrap_or_else(|e| panic!("{}", e.render("parity.spock", source)))
+}
+
+fn assert_all_backends_agree(source: &str, expect_ok: bool) -> (u64, u64) {
+    let p = load(source);
+
+    let oracle = check_on(
+        &p,
+        &Options { coi: false, por: false, workers: 1, ..Options::default() },
+        Backend::Vm,
+    );
+    let vm_opt = check_on(
+        &p,
+        &Options { coi: true, por: true, workers: 1, ..Options::default() },
+        Backend::Vm,
+    );
+    let vm_par = check_on(
+        &p,
+        &Options { coi: true, por: true, workers: 4, ..Options::default() },
+        Backend::Vm,
+    );
+    let jit_opt = check_on(
+        &p,
+        &Options { coi: true, por: true, workers: 1, ..Options::default() },
+        Backend::MachineCode,
+    );
+    let jit_ref = check_on(
+        &p,
+        &Options { coi: false, por: false, workers: 1, ..Options::default() },
+        Backend::MachineCode,
+    );
+
+    if expect_ok {
+        assert_eq!(oracle.outcome, Outcome::Ok, "oracle VM failed");
+        assert_eq!(vm_opt.outcome, Outcome::Ok, "optimized VM failed");
+        assert_eq!(vm_par.outcome, Outcome::Ok, "parallel VM failed");
+        assert_eq!(jit_opt.outcome, Outcome::Ok, "optimized JIT failed");
+        assert_eq!(jit_ref.outcome, Outcome::Ok, "reference JIT failed");
+        assert_eq!(oracle.distinct, jit_ref.distinct, "VM vs JIT reference state count mismatch");
+        assert_eq!(vm_opt.distinct, jit_opt.distinct, "VM vs JIT optimized state count mismatch");
+        assert_eq!(vm_opt.distinct, vm_par.distinct, "1-worker vs 4-worker state count mismatch");
+    } else {
+        assert_ne!(oracle.outcome, Outcome::Ok, "oracle VM unexpectedly succeeded");
+        assert_eq!(
+            std::mem::discriminant(&oracle.outcome),
+            std::mem::discriminant(&vm_opt.outcome),
+            "oracle vs optimized VM outcome mismatch"
+        );
+        assert_eq!(
+            std::mem::discriminant(&oracle.outcome),
+            std::mem::discriminant(&jit_opt.outcome),
+            "oracle vs optimized JIT outcome mismatch"
+        );
+        assert_eq!(
+            std::mem::discriminant(&oracle.outcome),
+            std::mem::discriminant(&vm_par.outcome),
+            "oracle vs parallel VM outcome mismatch"
+        );
+    }
+
+    (oracle.distinct, vm_opt.distinct)
+}
+
+#[test]
+fn v017_ergonomics_generics_hofs_rel_parity_vm_jit_parallel() {
+    let src = r#"
+struct Item {
+    id: Int,
+    weight: Int,
+}
+
+fn transform<A, B>(xs: Seq<A>, f: fn(A) -> B) -> Seq<B> {
+    xs.map(f)
+}
+
+fn validate_weight(item: Item) -> Result<Int, Int> {
+    match item {
+        Item { weight, .. } if weight <= 0 => Err(0),
+        Item { id, weight } if weight <= 10 => Ok(id + weight),
+        Item { weight, .. } => Err(weight),
+    }
+}
+
+fn safe_sum(a: Item, b: Item) -> Result<Int, Int> {
+    let va = validate_weight(a)?;
+    let vb = validate_weight(b)?;
+    Ok(va + vb)
+}
+
+struct State {
+    a: Item,
+    b: Item,
+    edges: Set<(Int, Int)>,
+    scores: Map<Int, Int>,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            a: Item { id: 1, weight: 2 },
+            b: Item { id: 2, weight: 3 },
+            edges: {(1, 2), (2, 3)},
+            scores: {1 -> 2, 2 -> 3},
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            {
+                require self.a.weight < 5;
+                State { ..self, a: Item { id: self.a.id, weight: self.a.weight + 1 } }
+            },
+            {
+                require self.b.weight < 5;
+                State { ..self, b: Item { id: self.b.id, weight: self.b.weight + 1 } }
+            },
+            {
+                require !((3, 4) in self.edges);
+                State { ..self, edges: self.edges | {(3, 4)} }
+            },
+        }
+    }
+
+    fn invariants_hold(self) -> Bool {
+        let State { a, b, edges, scores } = self;
+        let doubled = transform([a.weight, b.weight], fn(w) { w * 2 });
+        let total = safe_sum(a, b).map(fn(s) { s * 10 }).unwrap_or(-1);
+        let reach = edges.reachable(1);
+        let tr = edges.closure();
+        let bumped = scores.map_values(fn(v) { v + a.weight });
+        let all_pos = {a.weight, b.weight}.all(fn(w) { w > 0 });
+        doubled.len() == 2
+            && total > 0
+            && 3 in reach
+            && (1, 3) in tr
+            && bumped[1] == 2 + a.weight
+            && all_pos
+    }
+}
+
+model m {
+    init = State::init;
+    next = State::next;
+    deadlock = false;
+    invariants = [State::invariants_hold];
+}
+"#;
+    let (oracle_n, opt_n) = assert_all_backends_agree(src, true);
+    assert!(oracle_n > 1);
+    assert_eq!(oracle_n, opt_n);
+}
+
+#[test]
+fn dead_ghost_coi_shrinks_state_space_and_unlocks_por_with_exact_parity() {
+    // Two disjoint observable counters (x, y) both increment a shared `#ops` ghost counter and
+    // record events in `#log`. Since `bounds` only checks observable fields via `State { x, y, .. }`,
+    // COI erases both `#ops` and `#log`, dramatically shrinking the state space AND letting POR
+    // commute the two independent observable actions — while matching the unoptimized oracle!
+    let src = r#"
+struct State {
+    x: Int,
+    y: Int,
+    #seen: Set<Int>,
+    #log: Seq<Int>,
+}
+
+impl State {
+    action init() -> State {
+        State { x: 0, y: 0, #seen: {}, #log: [] }
+    }
+
+    action next(self) -> State {
+        any {
+            {
+                require self.x < 3;
+                State {
+                    ..self,
+                    x: self.x + 1,
+                    #seen: self.#seen | {self.x},
+                    #log: self.#log.push(1),
+                }
+            },
+            {
+                require self.y < 3;
+                State {
+                    ..self,
+                    y: self.y + 1,
+                    #seen: self.#seen | {self.y},
+                    #log: self.#log.push(2),
+                }
+            },
+        }
+    }
+
+    fn bounds(self) -> Bool {
+        let State { x, y, .. } = self;
+        x >= 0 && x <= 3 && y >= 0 && y <= 3
+    }
+}
+
+model m {
+    init = State::init;
+    next = State::next;
+    deadlock = false;
+    invariants = [State::bounds];
+}
+"#;
+    let (oracle_n, opt_n) = assert_all_backends_agree(src, true);
+    // Without COI, `#log` distinguishes every interleaving of up to 3 x-steps and 3 y-steps:
+    // sum_{i=0..=3, j=0..=3} C(i+j, i) = C(8, 4) - 1 = 69 distinct states.
+    // With COI erasing `#ops` and `#log`, only (x, y) in [0..=3]x[0..=3] = 16 states exist!
+    assert_eq!(oracle_n, 69, "unoptimized oracle should explore all 69 interleaving logs");
+    assert_eq!(
+        opt_n, 16,
+        "COI must collapse the 70 ghost-distinguished states to 16 observable states"
+    );
+
+    // Also verify a real invariant violation is still caught identically when COI drops `#ops`/`#log`!
+    let buggy = src.replace("x <= 3", "x <= 2");
+    assert_all_backends_agree(&buggy, false);
+}
+
+#[test]
+fn sroa_opaque_trait_with_state_destructuring_stays_sound_across_vm_and_jit() {
+    let src = r#"
+trait Counter {
+    action init() -> Self;
+    fn count(&self) -> Int;
+    action tick(self) -> Self;
+}
+
+struct Simple { n: Int }
+
+impl Counter for Simple {
+    action init() -> Self { Simple { n: 0 } }
+    fn count(&self) -> Int { self.n }
+    action tick(self) -> Self {
+        require self.n < 3;
+        Simple { n: self.n + 1 }
+    }
+}
+
+struct State {
+    c: any Counter,
+    flag: Bool,
+}
+
+impl State {
+    action init() -> State {
+        let c = Counter::init();
+        State { c: c, flag: false }
+    }
+
+    action next(self) -> State {
+        any {
+            {
+                let c2 = self.c.tick();
+                State { c: c2, flag: self.flag }
+            },
+            {
+                require !self.flag;
+                State { ..self, flag: true }
+            },
+        }
+    }
+
+    fn ok(self) -> Bool {
+        match self {
+            State { flag, .. } => self.c.count() >= 0 && (flag || !flag),
+        }
+    }
+}
+
+model m {
+    init = State::init;
+    next = State::next;
+    deadlock = false;
+    invariants = [State::ok];
+}
+"#;
+    let (oracle_n, opt_n) = assert_all_backends_agree(src, true);
+    assert_eq!(oracle_n, 8);
+    assert_eq!(opt_n, 8);
+}
