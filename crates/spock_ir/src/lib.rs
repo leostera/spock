@@ -30,6 +30,7 @@ pub mod coi;
 pub mod float;
 mod past;
 mod probability;
+pub mod rational;
 pub mod sroa;
 mod trace;
 mod validate;
@@ -38,6 +39,7 @@ mod value;
 pub use branching::{BranchFormula, BranchOp};
 pub use past::PastFormula;
 pub use probability::ProbabilityOp;
+pub use rational::Rational;
 pub use trace::{Event, Seen, Trace};
 pub use validate::Invalid;
 pub use value::{Value, abstract_atom, positional};
@@ -181,6 +183,8 @@ pub enum Type {
     BitVec(bitvec::BitVecType),
     /// A sized floating-point scalar (`f8`, `f16`, `f32`, `f64`).
     Float(float::FloatType),
+    /// An exact `gcd`-normalized rational number (`p / q`, `q > 0`).
+    Rational,
     /// A Unicode scalar value (`'a'`, `'🖖'`).
     Char,
     /// A valid UTF-8 string (`"hello 🖖"`).
@@ -431,6 +435,8 @@ pub enum ExprKind {
     BitVec(bitvec::BitVec),
     /// A sized floating-point literal with canonical bits.
     Float(float::FloatVal),
+    /// An exact canonical rational literal.
+    Rational(rational::Rational),
     /// A Unicode scalar literal (`'a'`, `'🖖'`).
     Char(char),
     /// A UTF-8 string literal (`"hello"`).
@@ -525,8 +531,34 @@ pub enum Builtin {
     BitVec(bitvec::BvOp),
     /// Sized IEEE 754 / OCP FP8 floating-point operations.
     Float(float::FloatOp),
+    /// Exact rational arithmetic and conversion operations.
+    Rational(RationalOp),
     /// Unicode character and UTF-8 string operations.
     Text(TextOp),
+}
+
+/// Operations on exact [`Type::Rational`] values.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RationalOp {
+    New,
+    FromInt,
+    Num,
+    Den,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Neg,
+    Abs,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Floor,
+    Ceil,
+    Trunc,
+    Round,
+    IsInt,
 }
 
 /// Operations on Unicode [`Type::Char`] and UTF-8 [`Type::String`].
@@ -587,6 +619,7 @@ pub enum Pattern {
     Or(Vec<Pattern>),
     BitVec(bitvec::BitVec),
     Float(float::FloatVal),
+    Rational(rational::Rational),
     Char(char),
     Str(String),
 }
@@ -778,6 +811,7 @@ impl Expr {
             | ExprKind::Int(_)
             | ExprKind::BitVec(_)
             | ExprKind::Float(_)
+            | ExprKind::Rational(_)
             | ExprKind::Char(_)
             | ExprKind::Str(_)
             | ExprKind::Atom(..)
@@ -1019,6 +1053,7 @@ impl Program {
                 | Type::Seq(_)
                 | Type::BitVec(_)
                 | Type::Float(_)
+                | Type::Rational
                 | Type::Char
                 | Type::String => false,
                 Type::Set(t) => finite(p, *t, open),
@@ -1056,6 +1091,7 @@ impl Program {
                 | Type::Nat
                 | Type::BitVec(_)
                 | Type::Float(_)
+                | Type::Rational
                 | Type::Char
                 | Type::String => {}
                 Type::Range { lo, hi } => {
@@ -1156,6 +1192,7 @@ impl Program {
                     Type::Nat => write!(f, "Nat"),
                     Type::BitVec(ty) => write!(f, "{ty}"),
                     Type::Float(ty) => write!(f, "{ty}"),
+                    Type::Rational => write!(f, "Rational"),
                     Type::Char => write!(f, "Char"),
                     Type::String => write!(f, "String"),
                     Type::Range { lo, hi } => write!(
@@ -1208,6 +1245,7 @@ fn drain_ir_expr(work: &mut Vec<DropItem>, kind: ExprKind) {
         | ExprKind::Int(_)
         | ExprKind::BitVec(_)
         | ExprKind::Float(_)
+        | ExprKind::Rational(_)
         | ExprKind::Char(_)
         | ExprKind::Str(_)
         | ExprKind::Atom(..)
@@ -1399,6 +1437,7 @@ fn drain(mut work: Vec<DropItem>) {
                 | Pattern::Int(_)
                 | Pattern::BitVec(_)
                 | Pattern::Float(_)
+                | Pattern::Rational(_)
                 | Pattern::Char(_)
                 | Pattern::Str(_)
                 | Pattern::Bind(_)

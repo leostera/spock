@@ -352,3 +352,83 @@ model m {
         );
     }
 }
+
+#[test]
+fn theorem_rational_linear_lira_smt_proved_and_nonlinear_refused() {
+    // Part A: Exact linear Rational conservation + rounding + BFT threshold proof in Z3 & cvc5.
+    let linear = r#"
+const FEE_RATE: Rational = Rational::new(3, 100);
+
+struct State {
+    gross: Rational,
+    fee: Rational,
+    net: Rational,
+}
+
+impl State {
+    action init() -> State {
+        let g: Rational = 0.0;
+        State { gross: g, fee: g, net: g }
+    }
+
+    action next(self) -> State {
+        any deposit in 1..=10 {
+            let d = deposit.to_rational();
+            let f = d * FEE_RATE;
+            let n = d - f;
+            State {
+                gross: self.gross + d,
+                fee: self.fee + f,
+                net: self.net + n,
+            }
+        }
+    }
+
+    fn exact_conservation(self) -> Bool {
+        let third = Rational::new(1, 3);
+        self.fee + self.net == self.gross
+            && self.gross >= 0.0
+            && third + third + third == 1.0
+            && Rational::new(-3, 2).floor() == -2
+            && Rational::new(-3, 2).ceil() == -1
+            && Rational::new(-3, 2).trunc() == -1
+            && Rational::new(5, 2).round() == 3
+            && Rational::from_int(4).is_int()
+    }
+}
+
+model m {
+    init = State::init;
+    next = State::next;
+    inductive = [State::exact_conservation];
+}
+"#;
+    let p_lin = load(linear);
+    for s in solvers() {
+        let out = prove_with(&p_lin, s);
+        assert!(
+            matches!(out, ProveOutcome::Proved),
+            "exact linear Rational conservation failed under {s:?}: {out:?}"
+        );
+    }
+
+    // Part B: Soundness guard — nonlinear `x * x` must be REFUSED in SMT (since Q != R for
+    // nonlinear equations like `x * x == 2`), never falsely proved or disproved!
+    let nonlinear = r#"
+struct State { x: Rational }
+impl State {
+    action init() -> State { State { x: 1.0 } }
+    action next(self) -> State { State { x: self.x + 1.0 } }
+    fn sq(self) -> Bool { self.x * self.x != 2.0 }
+}
+model m { init = State::init; next = State::next; invariants = [State::sq]; }
+"#;
+    let p_nl = load(nonlinear);
+    for s in solvers() {
+        let out = prove_with(&p_nl, s);
+        assert!(
+            matches!(out, ProveOutcome::Error { ref message, .. } if message.contains("nonlinear")),
+            "expected nonlinear Rational refusal under {s:?}, got {out:?}"
+        );
+    }
+}

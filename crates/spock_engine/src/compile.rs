@@ -1245,6 +1245,10 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 let w = self.heap.float(*v);
                 self.konst(w)
             }
+            ExprKind::Rational(r) => {
+                let w = self.heap.rational(*r);
+                self.konst(w)
+            }
             ExprKind::Char(c) => self.konst(Word::char(*c)),
             ExprKind::Str(s) => {
                 let w = self.heap.string(s);
@@ -1439,6 +1443,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             | ExprKind::Int(_)
             | ExprKind::BitVec(_)
             | ExprKind::Float(_)
+            | ExprKind::Rational(_)
             | ExprKind::Char(_)
             | ExprKind::Str(_)
             | ExprKind::Atom(..) => true,
@@ -1513,6 +1518,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             ExprKind::Bool(b) => Word::bool(*b),
             ExprKind::BitVec(v) => self.heap.bitvec(*v),
             ExprKind::Float(v) => self.heap.float(*v),
+            ExprKind::Rational(r) => self.heap.rational(*r),
             ExprKind::Char(c) => Word::char(*c),
             ExprKind::Str(s) => self.heap.string(s),
             ExprKind::Atom(ty, i) => Word::atom(ty.0, *i),
@@ -1737,6 +1743,11 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             Builtin::Float(op) => {
                 let dst = self.reg();
                 self.emit(Inst::Float { op, dst, a: arg(0), b: regs.get(1).copied() });
+                dst
+            }
+            Builtin::Rational(op) => {
+                let dst = self.reg();
+                self.emit(Inst::Rational { op, dst, a: arg(0), b: regs.get(1).copied() });
                 dst
             }
             Builtin::Text(op) => {
@@ -2047,6 +2058,10 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 let w = self.heap.float(*f);
                 self.test_eq(v, w, fail);
             }
+            Pattern::Rational(r) => {
+                let w = self.heap.rational(*r);
+                self.test_eq(v, w, fail);
+            }
             Pattern::Char(c) => {
                 self.test_eq(v, Word::char(*c), fail);
             }
@@ -2139,7 +2154,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         let p = self.p;
         let mut values = match p.ty(ty) {
             Type::Bool => vec![Word::FALSE, Word::TRUE],
-            Type::BitVec(_) | Type::Float(_) | Type::Char | Type::String => {
+            Type::BitVec(_) | Type::Float(_) | Type::Rational | Type::Char | Type::String => {
                 return Err(
                     self.error(format!("{} can't be enumerated; use an explicit set", p.show(ty)))
                 );
@@ -2311,6 +2326,7 @@ fn pattern_binds(p: &Pattern, local: LocalId) -> bool {
         | Pattern::Int(_)
         | Pattern::BitVec(_)
         | Pattern::Float(_)
+        | Pattern::Rational(_)
         | Pattern::Char(_)
         | Pattern::Str(_)
         | Pattern::Atom(..) => false,

@@ -191,6 +191,7 @@ impl Encoded<'_> {
             | spock_ir::Type::Char => "Int".to_owned(),
             spock_ir::Type::String => "String".to_owned(),
             spock_ir::Type::Float(ft) => smt_float_sort(*ft).to_owned(),
+            spock_ir::Type::Rational => "Real".to_owned(),
             spock_ir::Type::Def(id) => format!("T_{}", id.0),
             spock_ir::Type::Tuple(_) => format!("Tup_{}", self.canonical_tys[ty.index()].0),
             spock_ir::Type::Set(elem) => format!("(Array {} Bool)", self.sort(*elem)),
@@ -348,6 +349,7 @@ enum ErasedTy {
     Int,
     String,
     Float(spock_ir::float::FloatType),
+    Rational,
     Def(TypeId),
     Set(Box<ErasedTy>),
     Map(Box<ErasedTy>, Box<ErasedTy>),
@@ -362,6 +364,7 @@ fn erase_ty(p: &Program, ty: Ty) -> ErasedTy {
         Type::Int | Type::Nat | Type::Range { .. } | Type::Char => ErasedTy::Int,
         Type::String => ErasedTy::String,
         Type::Float(ft) => ErasedTy::Float(*ft),
+        Type::Rational => ErasedTy::Rational,
         Type::Def(id) => ErasedTy::Def(*id),
         Type::Set(e) => ErasedTy::Set(Box::new(erase_ty(p, *e))),
         Type::Map(k, v) => ErasedTy::Map(Box::new(erase_ty(p, *k)), Box::new(erase_ty(p, *v))),
@@ -612,6 +615,7 @@ impl<'p> Encoder<'p> {
             Type::Int | Type::Nat | Type::Range { .. } | Type::Char => "Int".to_owned(),
             Type::String => "String".to_owned(),
             Type::Float(ft) => smt_float_sort(*ft).to_owned(),
+            Type::Rational => "Real".to_owned(),
             Type::Def(id) => format!("T_{}", id.0),
             Type::Set(elem) => format!("(Array {} Bool)", self.sort(*elem)),
             Type::Map(k, v) => format!("(Array {} Opt_{})", self.sort(*k), self.canon(*v).0),
@@ -845,6 +849,7 @@ impl<'p> Encoder<'p> {
             | Type::Nat
             | Type::Range { .. }
             | Type::Float(_)
+            | Type::Rational
             | Type::Char
             | Type::String => {}
             Type::Def(id) => {
@@ -975,7 +980,9 @@ impl<'p> Encoder<'p> {
                     continue;
                 }
                 let need = match &self.p.tys[i] {
-                    Type::Bool | Type::Int | Type::BitVec(_) | Type::Float(_) => false,
+                    Type::Bool | Type::Int | Type::BitVec(_) | Type::Float(_) | Type::Rational => {
+                        false
+                    }
                     // A `Nat` has no upper bound here: only `0 <= x` (RFD0018).
                     // A `Char` is a Unicode scalar value (`0..=0x10FFFF` excluding surrogates).
                     // A `String` must exclude UTF-16 surrogate code points (`0xD800..=0xDFFF`)
@@ -1073,7 +1080,7 @@ impl<'p> Encoder<'p> {
                     None,
                 ));
             }
-            Type::Float(_) => {}
+            Type::Float(_) | Type::Rational => {}
             Type::Bool | Type::Int | Type::Nat | Type::Range { .. } | Type::Char | Type::String => {
             }
         }
@@ -1088,7 +1095,7 @@ impl<'p> Encoder<'p> {
     fn typeok_expr(&self, ty: Ty, var: &str) -> String {
         match &self.p.tys[ty.index()] {
             Type::BitVec(_) => unreachable!("{BITVEC_UNSUPPORTED}"),
-            Type::Bool | Type::Int | Type::Float(_) => "true".to_owned(),
+            Type::Bool | Type::Int | Type::Float(_) | Type::Rational => "true".to_owned(),
             Type::Nat => format!("(<= 0 {var})"),
             Type::Char => format!(
                 "(and (<= 0 {var}) (<= {var} 1114111) (not (and (<= 55296 {var}) (<= {var} 57343))))"
@@ -2089,6 +2096,7 @@ impl<'p> Encoder<'p> {
             Pattern::Char(c) => format!("(= {scr} {})", *c as u32),
             Pattern::Str(s) => format!("(= {scr} {})", smt_string_checked(s, None)?),
             Pattern::Float(v) => format!("(= {scr} {})", smt_float(*v)),
+            Pattern::Rational(r) => format!("(= {scr} {})", smt_rational(*r)),
             Pattern::Atom(tid, a) => format!("(= {scr} T_{}_a{a})", tid.0),
             Pattern::Ctor(tid, ci, pats) => {
                 let mut conds = vec![format!("((_ is T_{}_c{ci}) {scr})", tid.0)];
@@ -2177,6 +2185,7 @@ impl<'p> Encoder<'p> {
             | Type::Nat
             | Type::BitVec(_)
             | Type::Float(_)
+            | Type::Rational
             | Type::Seq(_)
             | Type::Char
             | Type::String => None,
@@ -2346,6 +2355,7 @@ impl<'p> Encoder<'p> {
             Type::Float(_) => Some(format!(
                 "(or (and (not (fp.isNaN {a})) (fp.isNaN {b})) (fp.lt {a} {b}) (and (fp.isZero {a}) (fp.isZero {b}) (fp.isNegative {a}) (fp.isPositive {b})))"
             )),
+            Type::Rational => Some(format!("(< {a} {b})")),
             Type::Tuple(es) => {
                 let ct = self.canon(ty).0;
                 let fields: Vec<(Ty, String, String)> = es
@@ -3283,6 +3293,7 @@ impl<'a, 'p> ExprCtx<'a, 'p> {
                 }
                 Ok(smt_float(*v))
             }
+            ExprKind::Rational(r) => Ok(smt_rational(*r)),
             ExprKind::Atom(tid, a) => Ok(format!("T_{}_a{a}", tid.0)),
             ExprKind::Const(id) => Ok(format!("c_{}", id.0)),
             ExprKind::Local(id) => Ok(self.env.get(id).cloned().expect("local bound before use")),
@@ -4648,6 +4659,7 @@ impl<'a, 'p> ExprCtx<'a, 'p> {
         match b {
             Builtin::BitVec(_) => Err(bitvec_error(args.first().map(|arg| arg.span))),
             Builtin::Float(op) => self.encode_float_op(op, args, span),
+            Builtin::Rational(op) => self.encode_rational_op(op, args, span),
             Builtin::Text(op) => self.encode_text_op(op, args, ret_ty, span),
             Builtin::Len => {
                 let target = &args[0];
@@ -4979,6 +4991,135 @@ impl<'a, 'p> ExprCtx<'a, 'p> {
             }
             T::StrByteLen | T::StrChars | T::StrBytes | T::StrFromChars => Err(EncodeError::new(
                 "SMT does not support UTF-8 byte/char-sequence conversions yet",
+                Some(span),
+            )),
+        }
+    }
+
+    fn encode_rational_op(
+        &mut self,
+        op: spock_ir::RationalOp,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<String, EncodeError> {
+        use spock_ir::RationalOp as RO;
+        let is_const_rat = |e: &Expr| -> Option<spock_ir::Rational> {
+            match &e.kind {
+                ExprKind::Rational(r) => Some(*r),
+                ExprKind::Const(cid) => match self.enc.p.consts[cid.index()].value.as_ref() {
+                    Some(Expr { kind: ExprKind::Rational(r), .. }) => Some(*r),
+                    _ => None,
+                },
+                ExprKind::Builtin(Builtin::Rational(RO::FromInt), inner) if inner.len() == 1 => {
+                    if let ExprKind::Int(n) = inner[0].kind {
+                        Some(spock_ir::Rational::from_i64(n))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        };
+        match op {
+            RO::New => {
+                // Keep SMT inside linear LIRA and total (no variable divisor / div-by-zero).
+                let ExprKind::Int(d) = args[1].kind else {
+                    return Err(EncodeError::new(
+                        "SMT requires a constant nonzero denominator in Rational::new",
+                        Some(span),
+                    ));
+                };
+                if d == 0 {
+                    return Err(EncodeError::new("division by zero in Rational::new", Some(span)));
+                }
+                let a = self.expr(&args[0])?;
+                Ok(format!("(/ (to_real {a}) {})", smt_real_int(d)))
+            }
+            RO::FromInt => {
+                let a = self.expr(&args[0])?;
+                Ok(format!("(to_real {a})"))
+            }
+            RO::Add | RO::Sub => {
+                let a = self.expr(&args[0])?;
+                let b = self.expr(&args[1])?;
+                let sym = if op == RO::Add { "+" } else { "-" };
+                Ok(format!("({sym} {a} {b})"))
+            }
+            RO::Mul => {
+                // Soundness guard: Q and R are elementarily equivalent for linear arithmetic,
+                // but diverge for nonlinear constraints (e.g. x * x == 2). Require at least one
+                // constant operand so the encoded formula stays strictly inside linear LIRA.
+                if is_const_rat(&args[0]).is_none() && is_const_rat(&args[1]).is_none() {
+                    return Err(EncodeError::new(
+                        "nonlinear Rational multiplication is not supported in SMT (to preserve soundness between Q and R)",
+                        Some(span),
+                    ));
+                }
+                let a = self.expr(&args[0])?;
+                let b = self.expr(&args[1])?;
+                Ok(format!("(* {a} {b})"))
+            }
+            RO::Div => {
+                let Some(rhs) = is_const_rat(&args[1]) else {
+                    return Err(EncodeError::new(
+                        "SMT requires a constant nonzero divisor for Rational division",
+                        Some(span),
+                    ));
+                };
+                if rhs.num() == 0 {
+                    return Err(EncodeError::new(
+                        "division by zero in Rational division",
+                        Some(span),
+                    ));
+                }
+                let a = self.expr(&args[0])?;
+                let b = self.expr(&args[1])?;
+                Ok(format!("(/ {a} {b})"))
+            }
+            RO::Neg => {
+                let a = self.expr(&args[0])?;
+                Ok(format!("(- {a})"))
+            }
+            RO::Abs => {
+                let a = self.expr(&args[0])?;
+                Ok(format!("(ite (< {a} 0.0) (- {a}) {a})"))
+            }
+            RO::Lt | RO::Le | RO::Gt | RO::Ge => {
+                let a = self.expr(&args[0])?;
+                let b = self.expr(&args[1])?;
+                let sym = match op {
+                    RO::Lt => "<",
+                    RO::Le => "<=",
+                    RO::Gt => ">",
+                    RO::Ge => ">=",
+                    _ => unreachable!(),
+                };
+                Ok(format!("({sym} {a} {b})"))
+            }
+            RO::Floor => {
+                let a = self.expr(&args[0])?;
+                Ok(format!("(to_int {a})"))
+            }
+            RO::Ceil => {
+                let a = self.expr(&args[0])?;
+                Ok(format!("(- (to_int (- {a})))"))
+            }
+            RO::Trunc => {
+                let a = self.expr(&args[0])?;
+                Ok(format!("(ite (>= {a} 0.0) (to_int {a}) (- (to_int (- {a}))))"))
+            }
+            RO::Round => {
+                let a = self.expr(&args[0])?;
+                Ok(format!(
+                    "(ite (>= {a} 0.0) (to_int (+ {a} (/ 1.0 2.0))) (- (to_int (+ (- {a}) (/ 1.0 2.0)))))"
+                ))
+            }
+            RO::IsInt => {
+                let a = self.expr(&args[0])?;
+                Ok(format!("(is_int {a})"))
+            }
+            RO::Num | RO::Den => Err(EncodeError::new(
+                "Rational::num and Rational::den are not supported in SMT",
                 Some(span),
             )),
         }
@@ -5980,6 +6121,18 @@ fn smt_float_sort(ft: spock_ir::float::FloatType) -> &'static str {
     }
 }
 
+fn smt_real_int(n: i64) -> String {
+    if n < 0 { format!("(- {}.0)", n.unsigned_abs()) } else { format!("{n}.0") }
+}
+
+fn smt_rational(r: spock_ir::Rational) -> String {
+    if r.den() == 1 {
+        smt_real_int(r.num())
+    } else {
+        format!("(/ {} {})", smt_real_int(r.num()), smt_real_int(r.den()))
+    }
+}
+
 /// Encodes a canonical IEEE 754 `f16`/`f32`/`f64` as an exact SMT-LIB2 `(fp #bS #bE #bM)` literal.
 fn smt_float(v: spock_ir::float::FloatVal) -> String {
     use spock_ir::float::FloatType as FT;
@@ -6583,6 +6736,7 @@ fn expr_uses_unbound_const(p: &Program, e: &Expr) -> bool {
             | ExprKind::Int(_)
             | ExprKind::BitVec(_)
             | ExprKind::Float(_)
+            | ExprKind::Rational(_)
             | ExprKind::Char(_)
             | ExprKind::Str(_)
             | ExprKind::Atom(..)
@@ -6681,6 +6835,7 @@ fn expr_may_eval_error(p: &Program, e: &Expr, mode: EvalCheckMode) -> bool {
             | ExprKind::Int(_)
             | ExprKind::BitVec(_)
             | ExprKind::Float(_)
+            | ExprKind::Rational(_)
             | ExprKind::Char(_)
             | ExprKind::Str(_)
             | ExprKind::Atom(..)
@@ -6782,6 +6937,7 @@ fn expr_needs_skolem(e: &Expr) -> bool {
         | ExprKind::Local(_)
         | ExprKind::BitVec(_)
         | ExprKind::Float(_)
+        | ExprKind::Rational(_)
         | ExprKind::Char(_)
         | ExprKind::Str(_) => false,
         ExprKind::Field(x, _) | ExprKind::Component(x, _) | ExprKind::Unary(_, x) => {
@@ -6846,6 +7002,7 @@ fn collect_callees(e: &Expr, out: &mut Vec<FnId>) {
         | ExprKind::Local(_)
         | ExprKind::BitVec(_)
         | ExprKind::Float(_)
+        | ExprKind::Rational(_)
         | ExprKind::Char(_)
         | ExprKind::Str(_) => {}
         ExprKind::Field(x, _) | ExprKind::Component(x, _) | ExprKind::Unary(_, x) => {
@@ -6980,6 +7137,7 @@ fn ty_abstract_arity(
         | Type::Nat
         | Type::BitVec(_)
         | Type::Float(_)
+        | Type::Rational
         | Type::Range { .. }
         | Type::Char
         | Type::String => SortArity::Finite(0),

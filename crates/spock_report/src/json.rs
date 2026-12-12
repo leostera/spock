@@ -754,6 +754,7 @@ impl Serialize for JsonValue<'_> {
                 }
             }
             Value::Char(c) => s.serialize_str(&c.to_string()),
+            Value::Rational(r) => s.serialize_str(&r.to_string()),
             Value::String(text) => s.serialize_str(text),
             Value::Atom(ty, index) => {
                 let def = program.def(*ty);

@@ -640,6 +640,7 @@ fn remap_expr(e: &mut ir::Expr, map: &[LocalId]) {
         | K::Const(_)
         | K::BitVec(_)
         | K::Float(_)
+        | K::Rational(_)
         | K::Char(_)
         | K::Str(_) => {}
         K::Local(id) => *id = map[id.index()],
@@ -739,6 +740,7 @@ fn remap_pattern(p: &mut ir::Pattern, map: &[LocalId]) {
         | P::Atom(_, _)
         | P::BitVec(_)
         | P::Float(_)
+        | P::Rational(_)
         | P::Char(_)
         | P::Str(_) => {}
         P::Bind(id) => *id = map[id.index()],

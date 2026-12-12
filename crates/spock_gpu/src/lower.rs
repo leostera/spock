@@ -512,6 +512,7 @@ fn program_may_shrink_maps(program: &Program) -> bool {
             | ExprKind::Int(_)
             | ExprKind::BitVec(_)
             | ExprKind::Float(_)
+            | ExprKind::Rational(_)
             | ExprKind::Char(_)
             | ExprKind::Str(_)
             | ExprKind::Atom(..)
@@ -2555,7 +2556,9 @@ impl<'a> LowerCtx<'a> {
             ExprKind::Bool(b) => Ok(Sym::Const(Value::Bool(*b))),
             ExprKind::Int(n) => Ok(Sym::Const(Value::Int(*n))),
             ExprKind::BitVec(_) => Err(Ineligible::new(crate::layout::BITVEC_REQUIRES_CPU)),
-            ExprKind::Float(_) => Err(Ineligible::new("floating-point types require CPU checking")),
+            ExprKind::Float(_) | ExprKind::Rational(_) => {
+                Err(Ineligible::new("floating-point types require CPU checking"))
+            }
             ExprKind::Char(_) | ExprKind::Str(_) => {
                 Err(Ineligible::new("Char and String require CPU checking"))
             }
@@ -4086,7 +4089,9 @@ impl<'a> LowerCtx<'a> {
     ) -> Result<Sym, Ineligible> {
         match b {
             Builtin::BitVec(_) => Err(Ineligible::new(crate::layout::BITVEC_REQUIRES_CPU)),
-            Builtin::Float(_) => Err(Ineligible::new("floating-point types require CPU checking")),
+            Builtin::Float(_) | Builtin::Rational(_) => {
+                Err(Ineligible::new("floating-point types require CPU checking"))
+            }
             Builtin::Text(_) => Err(Ineligible::new("Char and String require CPU checking")),
             Builtin::ToNat => Err(Ineligible::new(crate::layout::NAT_REQUIRES_CPU)),
             Builtin::Len => {
@@ -7406,7 +7411,9 @@ impl<'a> LowerCtx<'a> {
                 env2,
             )),
             Pattern::BitVec(_) => Err(Ineligible::new(crate::layout::BITVEC_REQUIRES_CPU)),
-            Pattern::Float(_) => Err(Ineligible::new("floating-point types require CPU checking")),
+            Pattern::Float(_) | Pattern::Rational(_) => {
+                Err(Ineligible::new("floating-point types require CPU checking"))
+            }
             Pattern::Char(_) | Pattern::Str(_) => {
                 Err(Ineligible::new("Char and String require CPU checking"))
             }
@@ -7654,7 +7661,11 @@ pub fn program_prefers_unsigned3(program: &Program, init_states: &[Vec<Value>]) 
     fn val_fits_u3(v: &Value) -> bool {
         match v {
             Value::Int(n) => (0..=7).contains(n),
-            Value::BitVec(_) | Value::Float(_) | Value::Char(_) | Value::String(_) => false,
+            Value::BitVec(_)
+            | Value::Float(_)
+            | Value::Rational(_)
+            | Value::Char(_)
+            | Value::String(_) => false,
             Value::Struct(_, fs)
             | Value::Tuple(fs)
             | Value::Ctor(_, _, fs)
@@ -7667,7 +7678,11 @@ pub fn program_prefers_unsigned3(program: &Program, init_states: &[Vec<Value>]) 
     fn expr_has_neg_or_sub(e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Int(n) => *n < 0,
-            ExprKind::BitVec(_) | ExprKind::Float(_) | ExprKind::Char(_) | ExprKind::Str(_) => true,
+            ExprKind::BitVec(_)
+            | ExprKind::Float(_)
+            | ExprKind::Rational(_)
+            | ExprKind::Char(_)
+            | ExprKind::Str(_) => true,
             ExprKind::Unary(UnOp::Neg, _) | ExprKind::Binary(BinOp::Sub, _, _) => true,
             ExprKind::Field(a, _) | ExprKind::Component(a, _) | ExprKind::Unary(_, a) => {
                 expr_has_neg_or_sub(a)

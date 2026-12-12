@@ -40,6 +40,8 @@ pub enum Tag {
     String = 12,
     /// A sized floating-point scalar (`f8`, `f16`, `f32`, `f64`), in the store.
     Float = 13,
+    /// An exact canonical rational number (`num / den`), in the store.
+    Rational = 14,
 }
 
 const TAG_SHIFT: u32 = 56;
@@ -115,6 +117,7 @@ impl Word {
             11 => Tag::Char,
             12 => Tag::String,
             13 => Tag::Float,
+            14 => Tag::Rational,
             tag => unreachable!("a word with tag {tag}"),
         }
     }

@@ -216,6 +216,10 @@ impl<'s> Heap<'s> {
         self.writer.intern(Kind::Float, &crate::float::entry(value))
     }
 
+    pub(crate) fn rational(&mut self, value: spock_ir::Rational) -> Word {
+        self.writer.intern(Kind::Rational, &crate::rational::entry(value))
+    }
+
     pub(crate) fn intern_raw(&mut self, kind: Kind, words: &[Word]) -> Word {
         self.writer.intern(kind, words)
     }

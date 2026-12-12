@@ -34,6 +34,8 @@ pub enum Value {
     BitVec(crate::bitvec::BitVec),
     /// A sized IEEE/OCP floating-point scalar.
     Float(crate::float::FloatVal),
+    /// An exact canonical rational number.
+    Rational(crate::rational::Rational),
     /// A Unicode scalar value.
     Char(char),
     /// A valid UTF-8 string.
@@ -75,6 +77,9 @@ fn write_value(out: &mut String, program: &Program, value: &Value) {
         }
         Value::Float(v) => {
             let _ = write!(out, "{v}");
+        }
+        Value::Rational(r) => {
+            let _ = write!(out, "{r}");
         }
         Value::Char(c) => {
             let _ = write!(out, "{c:?}");

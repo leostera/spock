@@ -188,6 +188,7 @@ fn expr_has_index(e: &Expr) -> bool {
         | ExprKind::Int(_)
         | ExprKind::BitVec(_)
         | ExprKind::Float(_)
+        | ExprKind::Rational(_)
         | ExprKind::Char(_)
         | ExprKind::Str(_)
         | ExprKind::Atom(..)
@@ -265,6 +266,7 @@ fn all_map_indices_proved_total(program: &Program, proved_total_indices: &[usize
             | spock_ir::Pattern::Int(_)
             | spock_ir::Pattern::BitVec(_)
             | spock_ir::Pattern::Float(_)
+            | Pattern::Rational(_)
             | spock_ir::Pattern::Char(_)
             | spock_ir::Pattern::Str(_)
             | spock_ir::Pattern::Atom(..) => {}
@@ -290,9 +292,11 @@ fn all_map_indices_proved_total(program: &Program, proved_total_indices: &[usize
             return false;
         }
         match &e.kind {
-            ExprKind::BitVec(_) | ExprKind::Float(_) | ExprKind::Char(_) | ExprKind::Str(_) => {
-                false
-            }
+            ExprKind::BitVec(_)
+            | ExprKind::Float(_)
+            | ExprKind::Rational(_)
+            | ExprKind::Char(_)
+            | ExprKind::Str(_) => false,
             ExprKind::Bool(_)
             | ExprKind::Int(_)
             | ExprKind::Atom(..)
@@ -656,6 +660,7 @@ fn ty_in_epr(
         | Type::Nat
         | Type::BitVec(_)
         | Type::Float(_)
+        | Type::Rational
         | Type::Char
         | Type::String
         | Type::Range { .. }
@@ -698,6 +703,7 @@ fn key_ty_in_epr(program: &Program, ty: Ty, visiting: &mut FxHashSet<TypeId>) ->
         | Type::Nat
         | Type::BitVec(_)
         | Type::Float(_)
+        | Type::Rational
         | Type::Char
         | Type::String
         | Type::Range { .. }
@@ -768,6 +774,7 @@ fn pattern_in_epr(p: &Pattern) -> bool {
         Pattern::Int(_)
         | Pattern::BitVec(_)
         | Pattern::Float(_)
+        | Pattern::Rational(_)
         | Pattern::Char(_)
         | Pattern::Str(_) => false,
         Pattern::Ctor(_, _, pats)
@@ -786,6 +793,7 @@ fn expr_in_epr(program: &Program, e: &Expr) -> bool {
         ExprKind::Int(_)
         | ExprKind::BitVec(_)
         | ExprKind::Float(_)
+        | ExprKind::Rational(_)
         | ExprKind::Char(_)
         | ExprKind::Str(_)
         | ExprKind::Seq(_)
@@ -1387,6 +1395,7 @@ fn ty_contains_abstract(program: &Program, ty: Ty) -> bool {
         | Type::Nat
         | Type::BitVec(_)
         | Type::Float(_)
+        | Type::Rational
         | Type::Char
         | Type::String
         | Type::Range { .. }
@@ -2383,6 +2392,7 @@ impl<'a> EprCtx<'a> {
             Pattern::Int(_)
             | Pattern::BitVec(_)
             | Pattern::Float(_)
+            | Pattern::Rational(_)
             | Pattern::Char(_)
             | Pattern::Str(_) => None,
         }

@@ -247,6 +247,7 @@ fn state_used_as_domain_type(program: &Program) -> bool {
                 | Type::Range { .. }
                 | Type::BitVec(_)
                 | Type::Float(_)
+                | Type::Rational
                 | Type::Char
                 | Type::String => {}
             }
@@ -894,6 +895,7 @@ impl<'a> StateRewriteCtx<'a> {
             | ExprKind::Int(_)
             | ExprKind::BitVec(_)
             | ExprKind::Float(_)
+            | ExprKind::Rational(_)
             | ExprKind::Char(_)
             | ExprKind::Str(_)
             | ExprKind::Atom(..)
@@ -1684,6 +1686,7 @@ fn collect_bound_locals_pat(p: &Pattern, out: &mut Vec<LocalId>) {
         | Pattern::Atom(..)
         | Pattern::BitVec(_)
         | Pattern::Float(_)
+        | Pattern::Rational(_)
         | Pattern::Char(_)
         | Pattern::Str(_) => {}
     }
@@ -2528,6 +2531,7 @@ impl<'a> Reducer<'a> {
             | ExprKind::Int(_)
             | ExprKind::BitVec(_)
             | ExprKind::Float(_)
+            | ExprKind::Rational(_)
             | ExprKind::Char(_)
             | ExprKind::Str(_)
             | ExprKind::Atom(..)

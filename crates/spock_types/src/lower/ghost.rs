@@ -377,17 +377,13 @@ fn check_update_path(
     None
 }
 
-fn expr_is_tainted(
-    p: &Program,
-    info: &GhostInfo,
-    e: &Expr,
-    tainted: &HashSet<LocalId>,
-) -> bool {
+fn expr_is_tainted(p: &Program, info: &GhostInfo, e: &Expr, tainted: &HashSet<LocalId>) -> bool {
     match &e.kind {
         K::Bool(_)
         | K::Int(_)
         | K::BitVec(_)
         | K::Float(_)
+        | K::Rational(_)
         | K::Char(_)
         | K::Str(_)
         | K::Atom(_, _)
@@ -396,9 +392,7 @@ fn expr_is_tainted(
         K::Field(base, idx) => {
             field_is_ghost(p, base.ty, *idx) || expr_is_tainted(p, info, base, tainted)
         }
-        K::Component(base, _) | K::Unary(_, base) => {
-            expr_is_tainted(p, info, base, tainted)
-        }
+        K::Component(base, _) | K::Unary(_, base) => expr_is_tainted(p, info, base, tainted),
         K::Index(a, b) => {
             let map_key_ghost = matches!(
                 p.ty(a.ty),
@@ -411,15 +405,19 @@ fn expr_is_tainted(
         K::Binary(op, a, b) => {
             if matches!(
                 op,
-                BinOp::Eq | BinOp::Ne | BinOp::In | BinOp::Subset | BinOp::Union
-                    | BinOp::Intersect | BinOp::Diff
+                BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::In
+                    | BinOp::Subset
+                    | BinOp::Union
+                    | BinOp::Intersect
+                    | BinOp::Diff
             ) && (ty_has_ghost(p, a.ty, &mut HashSet::new())
                 || ty_has_ghost(p, b.ty, &mut HashSet::new()))
             {
                 return true;
             }
-            expr_is_tainted(p, info, a, tainted)
-                || expr_is_tainted(p, info, b, tainted)
+            expr_is_tainted(p, info, a, tainted) || expr_is_tainted(p, info, b, tainted)
         }
         K::Ctor(tid, ci, xs) => {
             info.ghost_ctors.contains(&(*tid, *ci))
@@ -450,15 +448,14 @@ fn expr_is_tainted(
             if expr_is_tainted(p, info, base, tainted) {
                 return true;
             }
-            updates
-                .iter()
-                .any(|(steps, val)| check_update_path(p, info, base.ty, steps, val, tainted).is_some())
+            updates.iter().any(|(steps, val)| {
+                check_update_path(p, info, base.ty, steps, val, tainted).is_some()
+            })
         }
         K::Map(ps) => {
             matches!(p.ty(e.ty), Type::Map(k, _) if ty_has_ghost(p, *k, &mut HashSet::new()))
                 || ps.iter().any(|(k, v)| {
-                    expr_is_tainted(p, info, k, tainted)
-                        || expr_is_tainted(p, info, v, tainted)
+                    expr_is_tainted(p, info, k, tainted) || expr_is_tainted(p, info, v, tainted)
                 })
         }
         K::Call(fid, args) => {
@@ -559,7 +556,8 @@ fn check_return_expr(
         K::Update { base, updates } => {
             check_return_expr(p, info, base, tainted)?;
             for (steps, val) in updates {
-                if let Some((span, msg)) = check_update_path(p, info, base.ty, steps, val, tainted) {
+                if let Some((span, msg)) = check_update_path(p, info, base.ty, steps, val, tainted)
+                {
                     return Err(ghost_err(p, span, msg));
                 }
             }
@@ -607,7 +605,11 @@ fn check_return_expr(
         }
         _ => {
             if expr_is_tainted(p, info, e, tainted) {
-                return Err(ghost_err(p, e.span, "action result cannot depend on a ghost `#field`"));
+                return Err(ghost_err(
+                    p,
+                    e.span,
+                    "action result cannot depend on a ghost `#field`",
+                ));
             }
             Ok(())
         }

@@ -1659,6 +1659,7 @@ fn collect_max_abstract_atom(
         | Value::Int(_)
         | Value::BitVec(_)
         | Value::Float(_)
+        | Value::Rational(_)
         | Value::Char(_)
         | Value::String(_) => {}
         Value::Atom(tid, idx) => {

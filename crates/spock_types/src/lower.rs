@@ -1157,6 +1157,10 @@ impl<'a> Lowerer<'a> {
         self.intern(Type::String)
     }
 
+    fn rational_ty(&mut self) -> Ty {
+        self.intern(Type::Rational)
+    }
+
     fn show(&self, ty: Ty) -> String {
         format!("`{}`", self.program.show(ty))
     }
@@ -1703,6 +1707,9 @@ impl<'a> Lowerer<'a> {
                     "String" if !self.types.contains_key(&qkey) => {
                         arity(0).map(|_| self.string_ty())
                     }
+                    "Rational" if !self.types.contains_key(&qkey) => {
+                        arity(0).map(|_| self.rational_ty())
+                    }
                     "Set" | "Seq" | "Option" => {
                         arity(1)?;
                         self.forbid_any_trait_nested(&args[0], &format!("`{}`", name.text))?;
@@ -1884,6 +1891,7 @@ impl<'a> Lowerer<'a> {
             | Type::Int
             | Type::BitVec(_)
             | Type::Float(_)
+            | Type::Rational
             | Type::Char
             | Type::String => ty,
             Type::Set(t) => {
@@ -2623,6 +2631,13 @@ impl<'a> Lowerer<'a> {
                 Ok(self.mk(K::BitVec(value), ty, span))
             }
             ExprKind::Float(raw) => {
+                if matches!(want.map(|w| self.program.ty(w)), Some(Type::Rational)) {
+                    let r = ir::Rational::parse_decimal(raw).ok_or_else(|| {
+                        Diagnostic::new(span, format!("`{raw}` is not a valid Rational literal"))
+                    })?;
+                    let ty = self.rational_ty();
+                    return Ok(self.mk(K::Rational(r), ty, span));
+                }
                 let default_ty = match want.map(|w| self.program.ty(w)) {
                     Some(Type::Float(ft)) => *ft,
                     _ => ir::float::FloatType::F64,
@@ -2904,6 +2919,25 @@ impl<'a> Lowerer<'a> {
                     };
                     let ty = operand.ty;
                     return Ok(self.bv(kind, vec![operand], ty, span));
+                }
+                if matches!(self.program.ty(operand.ty), Type::Rational) {
+                    if op != ir::UnOp::Neg {
+                        return err(
+                            span,
+                            format!("`!` doesn't apply to {}", self.show(operand.ty)),
+                        );
+                    }
+                    let ty = operand.ty;
+                    if let K::Rational(r) = operand.kind
+                        && let Some(neg) = r.checked_neg()
+                    {
+                        return Ok(self.mk(K::Rational(neg), ty, span));
+                    }
+                    return Ok(self.mk(
+                        K::Builtin(ir::Builtin::Rational(ir::RationalOp::Neg), vec![operand]),
+                        ty,
+                        span,
+                    ));
                 }
                 if matches!(self.program.ty(operand.ty), Type::Float(_)) {
                     if op != ir::UnOp::Neg {
@@ -3741,6 +3775,36 @@ impl<'a> Lowerer<'a> {
                         span,
                     ));
                 }
+                ("Rational", "new") => {
+                    let int_ty = self.int_ty();
+                    let lowered =
+                        self.call_args(b, args, &[int_ty, int_ty], "Rational::new", span)?;
+                    let rat_ty = self.rational_ty();
+                    if let [ir::Expr { kind: K::Int(n), .. }, ir::Expr { kind: K::Int(d), .. }] =
+                        lowered.as_slice()
+                        && let Some(r) = ir::Rational::new(*n as i128, *d as i128)
+                    {
+                        return Ok(self.mk(K::Rational(r), rat_ty, span));
+                    }
+                    return Ok(self.mk(
+                        K::Builtin(ir::Builtin::Rational(ir::RationalOp::New), lowered),
+                        rat_ty,
+                        span,
+                    ));
+                }
+                ("Rational", "from_int") => {
+                    let int_ty = self.int_ty();
+                    let lowered = self.call_args(b, args, &[int_ty], "Rational::from_int", span)?;
+                    let rat_ty = self.rational_ty();
+                    if let [ir::Expr { kind: K::Int(n), .. }] = lowered.as_slice() {
+                        return Ok(self.mk(K::Rational(ir::Rational::from_i64(*n)), rat_ty, span));
+                    }
+                    return Ok(self.mk(
+                        K::Builtin(ir::Builtin::Rational(ir::RationalOp::FromInt), lowered),
+                        rat_ty,
+                        span,
+                    ));
+                }
                 _ => {}
             }
         }
@@ -4161,6 +4225,34 @@ impl<'a> Lowerer<'a> {
                 let ret = if matches!(self.program.ty(inner), Type::Nat) { inner } else { int };
                 builtin(self, b, if name == "min" { B::Min } else { B::Max }, &[], ret, recv)
             }
+            (Type::Rational, "num") => {
+                builtin(self, b, B::Rational(ir::RationalOp::Num), &[], int, recv)
+            }
+            (Type::Rational, "den") => {
+                builtin(self, b, B::Rational(ir::RationalOp::Den), &[], int, recv)
+            }
+            (Type::Rational, "abs") => {
+                builtin(self, b, B::Rational(ir::RationalOp::Abs), &[], recv_ty, recv)
+            }
+            (Type::Rational, "floor") => {
+                builtin(self, b, B::Rational(ir::RationalOp::Floor), &[], int, recv)
+            }
+            (Type::Rational, "ceil") => {
+                builtin(self, b, B::Rational(ir::RationalOp::Ceil), &[], int, recv)
+            }
+            (Type::Rational, "trunc") => {
+                builtin(self, b, B::Rational(ir::RationalOp::Trunc), &[], int, recv)
+            }
+            (Type::Rational, "round") => {
+                builtin(self, b, B::Rational(ir::RationalOp::Round), &[], int, recv)
+            }
+            (Type::Rational, "is_int") => {
+                builtin(self, b, B::Rational(ir::RationalOp::IsInt), &[], bool_ty, recv)
+            }
+            (Type::Int | Type::Nat | Type::Range { .. }, "to_rational") => {
+                let rat = self.rational_ty();
+                builtin(self, b, B::Rational(ir::RationalOp::FromInt), &[], rat, recv)
+            }
             (Type::Int | Type::Range { .. }, "to_nat") => {
                 let nat = self.nat_ty();
                 builtin(self, b, B::ToNat, &[], nat, recv)
@@ -4302,49 +4394,6 @@ impl<'a> Lowerer<'a> {
         res
     }
 
-    /// Lowers a left-associated `+`/`*`/`/`/`%` chain iteratively so long chains use O(1) stack
-    /// while charging exact IR depth to the leftmost operand and every RHS.
-    fn int_chain(
-        &mut self,
-        b: &mut Body,
-        op: BinaryOp,
-        lhs: &Expr,
-        rhs: &Expr,
-        span: Span,
-    ) -> R<ir::Expr> {
-        let int = self.int_ty();
-        let mut tail = vec![(rhs, span)];
-        let mut cur = lhs;
-        while let ExprKind::Binary { op: op2, lhs: l2, rhs: r2 } = &cur.kind
-            && *op2 == op
-        {
-            if self.depth + tail.len() * COST_CHAIN >= MAX_EXPR_DEPTH {
-                return err(cur.span, too_deep_message());
-            }
-            tail.push((r2, cur.span));
-            cur = l2;
-        }
-        let saved = self.depth;
-        self.depth += tail.len() * COST_CHAIN;
-        let res = (|| {
-            let mut acc = self.expr(b, cur, None)?;
-            let operand = if matches!(self.program.ty(acc.ty), Type::BitVec(_)) {
-                acc.ty
-            } else {
-                self.expect_ty(acc.ty, int, cur.span)?;
-                int
-            };
-            for (r, s) in tail.into_iter().rev() {
-                self.depth -= COST_CHAIN;
-                let r = self.expr(b, r, Some(operand))?;
-                acc = self.binary_values(op, acc, r, s)?;
-            }
-            Ok(acc)
-        })();
-        self.depth = saved;
-        res
-    }
-
     /// Lowers an `if ... else if ... else ...` expression chain iteratively, preserving
     /// exact IR depth accounting, branch type soundness, and left-to-right error order.
     fn if_expr(&mut self, b: &mut Body, root: &Expr, want: Option<Ty>) -> R<ir::Expr> {
@@ -4470,10 +4519,16 @@ impl<'a> Lowerer<'a> {
         };
         match op {
             BinaryOp::And | BinaryOp::Or => self.bool_chain(b, op, lhs, rhs, span),
-            BinaryOp::Add | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem if matches!(&lhs.kind, ExprKind::Binary { op: op2, .. } if *op2 == op) => {
-                self.int_chain(b, op, lhs, rhs, span)
-            }
-            BinaryOp::Sub | BinaryOp::Union | BinaryOp::Intersect | BinaryOp::Concat if matches!(&lhs.kind, ExprKind::Binary { op: op2, .. } if *op2 == op) => {
+            BinaryOp::Add
+            | BinaryOp::Sub
+            | BinaryOp::Mul
+            | BinaryOp::Div
+            | BinaryOp::Rem
+            | BinaryOp::Union
+            | BinaryOp::Intersect
+            | BinaryOp::Concat
+                if matches!(&lhs.kind, ExprKind::Binary { op: op2, .. } if *op2 == op) =>
+            {
                 self.typed_chain(b, op, lhs, rhs, want, span)
             }
             BinaryOp::Implies => {
@@ -4616,6 +4671,48 @@ impl<'a> Lowerer<'a> {
                 ty,
                 span,
             ));
+        }
+        if matches!(self.program.ty(l.ty), Type::Rational) {
+            use ir::RationalOp as RO;
+            let bool_ty = self.bool_ty();
+            return match op {
+                BinaryOp::Eq => Ok(self.mk(
+                    ir::ExprKind::Binary(ir::BinOp::Eq, Box::new(l), Box::new(r)),
+                    bool_ty,
+                    span,
+                )),
+                BinaryOp::Ne => Ok(self.mk(
+                    ir::ExprKind::Binary(ir::BinOp::Ne, Box::new(l), Box::new(r)),
+                    bool_ty,
+                    span,
+                )),
+                BinaryOp::Add
+                | BinaryOp::Sub
+                | BinaryOp::Mul
+                | BinaryOp::Div
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge => {
+                    let (rop, ty) = match op {
+                        BinaryOp::Add => (RO::Add, l.ty),
+                        BinaryOp::Sub => (RO::Sub, l.ty),
+                        BinaryOp::Mul => (RO::Mul, l.ty),
+                        BinaryOp::Div => (RO::Div, l.ty),
+                        BinaryOp::Lt => (RO::Lt, bool_ty),
+                        BinaryOp::Le => (RO::Le, bool_ty),
+                        BinaryOp::Gt => (RO::Gt, bool_ty),
+                        BinaryOp::Ge => (RO::Ge, bool_ty),
+                        _ => unreachable!(),
+                    };
+                    Ok(self.mk(
+                        ir::ExprKind::Builtin(ir::Builtin::Rational(rop), vec![l, r]),
+                        ty,
+                        span,
+                    ))
+                }
+                _ => err(span, format!("`{}` doesn't apply to a {}", op.text(), self.show(l.ty))),
+            };
         }
         if matches!(self.program.ty(l.ty), Type::Char | Type::String) {
             match op {
@@ -5232,6 +5329,12 @@ impl<'a> Lowerer<'a> {
                 Ok(ir::Pattern::BitVec(value))
             }
             PatternKind::Float(raw) => {
+                if matches!(self.program.ty(ty), Type::Rational) {
+                    let r = ir::Rational::parse_decimal(raw).ok_or_else(|| {
+                        Diagnostic::new(span, format!("`{raw}` is not a valid Rational pattern"))
+                    })?;
+                    return Ok(ir::Pattern::Rational(r));
+                }
                 let default_ty = match self.program.ty(ty) {
                     Type::Float(ft) => *ft,
                     _ => ir::float::FloatType::F64,
@@ -5788,11 +5891,8 @@ impl<'a> Lowerer<'a> {
                     b.leave();
                     lowered.push(result?);
                 }
-                let unguarded_patterns: Vec<&ir::Pattern> = lowered
-                    .iter()
-                    .filter(|(_, g, _)| g.is_none())
-                    .map(|(p, _, _)| p)
-                    .collect();
+                let unguarded_patterns: Vec<&ir::Pattern> =
+                    lowered.iter().filter(|(_, g, _)| g.is_none()).map(|(p, _, _)| p).collect();
                 self.exhaustive(scrutinee.ty, &unguarded_patterns, e.span)?;
                 if !lowered.iter().any(|(_, g, _)| g.is_some()) {
                     let plain: Vec<(ir::Pattern, ir::Step)> =
@@ -7635,6 +7735,7 @@ fn strip_expr_spans_inner(e: &mut ir::Expr) {
         | ir::ExprKind::Int(_)
         | ir::ExprKind::BitVec(_)
         | ir::ExprKind::Float(_)
+        | ir::ExprKind::Rational(_)
         | ir::ExprKind::Char(_)
         | ir::ExprKind::Str(_)
         | ir::ExprKind::Atom(_, _)

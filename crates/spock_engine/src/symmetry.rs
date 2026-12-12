@@ -170,6 +170,7 @@ impl Mentions {
             | Type::Range { .. }
             | Type::BitVec(_)
             | Type::Float(_)
+            | Type::Rational
             | Type::Char
             | Type::String => false,
             Type::Def(id) => self.defs[id.index()],
@@ -289,6 +290,7 @@ impl Renamer {
             | Tag::Ctor
             | Tag::BitVec
             | Tag::Float
+            | Tag::Rational
             | Tag::Char
             | Tag::String => return w,
             Tag::Atom => return perm.atom(w),
@@ -321,6 +323,7 @@ impl Renamer {
             | Tag::Atom
             | Tag::BitVec
             | Tag::Float
+            | Tag::Rational
             | Tag::Char
             | Tag::String => unreachable!(),
         };

@@ -239,6 +239,7 @@ impl<'p> Hoist<'p> {
                 | ExprKind::Int(_)
                 | ExprKind::BitVec(_)
                 | ExprKind::Float(_)
+                | ExprKind::Rational(_)
                 | ExprKind::Char(_)
                 | ExprKind::Str(_)
                 | ExprKind::Atom(..)
@@ -314,6 +315,7 @@ impl<'p> Hoist<'p> {
                     | Builtin::ToNat
                     | Builtin::BitVec(_)
                     | Builtin::Float(_)
+                    | Builtin::Rational(_)
                     | Builtin::Text(_) => true,
                 },
                 ExprKind::Call(f, _) => {

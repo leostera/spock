@@ -40,6 +40,7 @@ The hosted playground has its own build and example list. See the
 | [Order pipeline](order_pipeline.spock) | Can stacked discounts drive an order total below zero? Uses `Result<T, E>`, `?`, `match` guards, and struct destructuring. | `validated_orders` | `unchecked_discount` charges a negative net total. |
 | [Generic pipeline](generic_pipeline.spock) | Does a generic calibration pipeline keep readings within bounds? Uses generic `fn`s, `fn(...) { ... }` closures, and collection HOFs. | `calibrated_batch` | `unclipped_gain` overflows the reading limit on gain bump. |
 | [Protocol frames](protocol_frames.spock) | Does a telemetry frame keep valid UTF-8 header tags and safe temperatures? Uses `String`, `Char`, and sized `f32` floats. | `bounded_telemetry` | `unchecked_drift` leaves the tag `"OK"` above the threshold. |
+| [Quorum rational](quorum_rational.spock) | Do any two BFT supermajority quorums (`> 2/3` of nodes) overlap by at least one honest node? Uses exact `Rational` arithmetic. | `supermajority_intersects` | `half_quorum_splits` lets two `> 1/2` quorums overlap only on a Byzantine node. |
 
 ## A bug-hunting pattern: swap the order, read both views
 

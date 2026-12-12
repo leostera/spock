@@ -39,6 +39,7 @@ pub fn cmp_value(a: &Value, b: &Value) -> Ordering {
             Value::Char(_) => 10,
             Value::String(_) => 11,
             Value::Float(_) => 12,
+            Value::Rational(_) => 13,
         }
     };
     let cmp_slice = |xs: &[Value], ys: &[Value]| -> Ordering {
@@ -59,6 +60,7 @@ pub fn cmp_value(a: &Value, b: &Value) -> Ordering {
         (Value::Char(x), Value::Char(y)) => x.cmp(y),
         (Value::String(x), Value::String(y)) => x.cmp(y),
         (Value::Float(x), Value::Float(y)) => x.total_cmp(*y),
+        (Value::Rational(x), Value::Rational(y)) => x.cmp(y),
         (Value::Atom(_, x), Value::Atom(_, y)) => x.cmp(y),
         (Value::Ctor(_, cx, fx), Value::Ctor(_, cy, fy)) => {
             cx.cmp(cy).then_with(|| cmp_slice(fx, fy))
@@ -556,6 +558,7 @@ pub fn plan_ty(
         Type::Bool => Ok(PackedTy::Bool),
         Type::BitVec(_) => Err(Ineligible::new(BITVEC_REQUIRES_CPU)),
         Type::Float(_) => Err(Ineligible::new("floating-point types require CPU checking")),
+        Type::Rational => Err(Ineligible::new("Rational requires CPU checking")),
         Type::Char | Type::String => Err(Ineligible::new("Char and String require CPU checking")),
         Type::Nat => Err(Ineligible::new(NAT_REQUIRES_CPU)),
         Type::Int => {

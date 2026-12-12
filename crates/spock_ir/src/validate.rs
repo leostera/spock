@@ -159,6 +159,7 @@ impl<'p> Validator<'p> {
             | Type::Nat
             | Type::BitVec(_)
             | Type::Float(_)
+            | Type::Rational
             | Type::Char
             | Type::String => Ok(()),
             Type::Range { lo, hi } => {
@@ -422,6 +423,7 @@ impl<'p> Validator<'p> {
                 | Pattern::Int(_)
                 | Pattern::BitVec(_)
                 | Pattern::Float(_)
+                | Pattern::Rational(_)
                 | Pattern::Char(_)
                 | Pattern::Str(_) => {}
                 Pattern::Bind(id) => self.local(*id, span, scope)?,
@@ -543,6 +545,7 @@ impl<'p> Validator<'p> {
             ExprKind::Bool(_)
             | ExprKind::Int(_)
             | ExprKind::Float(_)
+            | ExprKind::Rational(_)
             | ExprKind::Char(_)
             | ExprKind::Str(_) => Ok(()),
             ExprKind::BitVec(n) => {
@@ -924,6 +927,7 @@ fn collect_ty_consts(p: &Program, ty: Ty, seen: &mut [bool], mut f: impl FnMut(C
             | Type::Nat
             | Type::BitVec(_)
             | Type::Float(_)
+            | Type::Rational
             | Type::Char
             | Type::String => {}
             Type::Range { lo, hi } => {

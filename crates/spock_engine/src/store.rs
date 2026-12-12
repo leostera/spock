@@ -46,10 +46,12 @@ pub enum Kind {
     String = 7,
     /// A sized floating-point scalar: `[type_code, canonical_bits]`.
     Float = 8,
+    /// An exact canonical rational: `[num_bits, den_bits]`.
+    Rational = 9,
 }
 
 impl Kind {
-    const ALL: [Kind; 9] = [
+    const ALL: [Kind; 10] = [
         Kind::Big,
         Kind::Data,
         Kind::Tuple,
@@ -59,6 +61,7 @@ impl Kind {
         Kind::BitVec,
         Kind::String,
         Kind::Float,
+        Kind::Rational,
     ];
 
     pub fn tag(self) -> Tag {
@@ -72,6 +75,7 @@ impl Kind {
             Kind::BitVec => Tag::BitVec,
             Kind::String => Tag::String,
             Kind::Float => Tag::Float,
+            Kind::Rational => Tag::Rational,
         }
     }
 }

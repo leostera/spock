@@ -706,6 +706,7 @@ impl RawSeed<'_> {
             | crate::word::Tag::Map
             | crate::word::Tag::BitVec
             | crate::word::Tag::Float
+            | crate::word::Tag::Rational
             | crate::word::Tag::Char
             | crate::word::Tag::String => RawScalar::Compound,
         }
@@ -789,6 +790,7 @@ impl RawSeed<'_> {
                 crate::word::Tag::Big => (lo..=hi).contains(&(store.words(w)[0].raw() as i64)),
                 crate::word::Tag::BitVec
                 | crate::word::Tag::Float
+                | crate::word::Tag::Rational
                 | crate::word::Tag::Char
                 | crate::word::Tag::String => false,
                 crate::word::Tag::Data => {

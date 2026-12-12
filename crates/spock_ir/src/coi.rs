@@ -226,6 +226,7 @@ impl<'p> CoiAnalyzer<'p> {
             | ExprKind::Local(_)
             | ExprKind::BitVec(_)
             | ExprKind::Float(_)
+            | ExprKind::Rational(_)
             | ExprKind::Char(_)
             | ExprKind::Str(_) => {}
             ExprKind::Unary(_, e) | ExprKind::Field(e, _) | ExprKind::Component(e, _) => {
@@ -885,6 +886,7 @@ impl<'p> CoiAnalyzer<'p> {
             | ExprKind::Const(_)
             | ExprKind::BitVec(_)
             | ExprKind::Float(_)
+            | ExprKind::Rational(_)
             | ExprKind::Char(_)
             | ExprKind::Str(_) => {}
             ExprKind::Unary(_, e) | ExprKind::Field(e, _) | ExprKind::Component(e, _) => {
@@ -1091,6 +1093,17 @@ fn expr_can_fail_inner(p: &Program, expr: &Expr, seen_fns: &mut HashSet<FnId>) -
                         | Builtin::BitVec(_)
                         | Builtin::Float(crate::float::FloatOp::ToInt)
                         | Builtin::Text(crate::TextOp::StrIndex | crate::TextOp::StrSlice)
+                        | Builtin::Rational(
+                            crate::RationalOp::New
+                                | crate::RationalOp::Add
+                                | crate::RationalOp::Sub
+                                | crate::RationalOp::Mul
+                                | crate::RationalOp::Div
+                                | crate::RationalOp::Neg
+                                | crate::RationalOp::Abs
+                                | crate::RationalOp::Ceil
+                                | crate::RationalOp::Round,
+                        )
                 ) {
                     fails = true;
                 }
@@ -1144,9 +1157,13 @@ fn type_is_unconstrained(p: &Program, ty: Ty) -> bool {
 
 fn type_is_unconstrained_inner(p: &Program, ty: Ty, seen: &mut HashSet<TypeId>) -> bool {
     match p.ty(ty) {
-        Type::Bool | Type::Int | Type::BitVec(_) | Type::Float(_) | Type::Char | Type::String => {
-            true
-        }
+        Type::Bool
+        | Type::Int
+        | Type::BitVec(_)
+        | Type::Float(_)
+        | Type::Rational
+        | Type::Char
+        | Type::String => true,
         Type::Range { .. } | Type::Nat => false,
         Type::Set(e) | Type::Seq(e) => type_is_unconstrained_inner(p, *e, seen),
         Type::Map(k, v) => {
@@ -1634,6 +1651,7 @@ fn rewrite_pat(
         | Pattern::Atom(_, _)
         | Pattern::BitVec(_)
         | Pattern::Float(_)
+        | Pattern::Rational(_)
         | Pattern::Char(_)
         | Pattern::Str(_) => {}
     }
@@ -1718,6 +1736,7 @@ fn rewrite_expr(
         | ExprKind::Local(_)
         | ExprKind::BitVec(_)
         | ExprKind::Float(_)
+        | ExprKind::Rational(_)
         | ExprKind::Char(_)
         | ExprKind::Str(_) => {}
         ExprKind::Unary(_, e) | ExprKind::Field(e, _) | ExprKind::Component(e, _) => {

@@ -218,6 +218,7 @@ fn holds_range(program: &Program, ty: Ty, holds: &[bool]) -> bool {
         | Type::Nat
         | Type::BitVec(_)
         | Type::Float(_)
+        | Type::Rational
         | Type::Char
         | Type::String => false,
         Type::Range { .. } => true,
@@ -246,6 +247,7 @@ impl<B: Fn(ConstId) -> i64> Planner<'_, B> {
             | Type::Nat
             | Type::BitVec(_)
             | Type::Float(_)
+            | Type::Rational
             | Type::Char
             | Type::String => None,
             Type::Range { lo, hi } => Some(Plan::Range((self.bound)(*lo), (self.bound)(*hi))),

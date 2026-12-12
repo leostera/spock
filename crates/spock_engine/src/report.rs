@@ -253,6 +253,7 @@ pub(crate) fn decode(program: &Program, store: &Store, w: Word, ty: Ty) -> Value
         Type::Int | Type::Nat | Type::Range { .. } => Value::Int(int_of(store, w)),
         Type::BitVec(_) => Value::BitVec(crate::bitvec::read(store, w)),
         Type::Float(_) => Value::Float(crate::float::read(store, w)),
+        Type::Rational => Value::Rational(crate::rational::read(store, w)),
         Type::Char => Value::Char(w.as_char()),
         Type::String => Value::String(crate::text::read_str(store, w)),
         Type::Def(id) => match &program.def(*id).kind {

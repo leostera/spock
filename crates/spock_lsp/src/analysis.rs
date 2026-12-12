@@ -354,6 +354,7 @@ fn builtin_name(builtin: &ir::Builtin) -> &str {
         B::ToNat => "to_nat",
         B::BitVec(_) => "fixed-width",
         B::Float(_) => "float",
+        B::Rational(_) => "rational",
         B::Text(_) => "text",
     }
 }

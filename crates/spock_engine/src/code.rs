@@ -321,6 +321,12 @@ pub(crate) enum Inst {
         a: Reg,
         b: Option<Reg>,
     },
+    Rational {
+        op: spock_ir::RationalOp,
+        dst: Reg,
+        a: Reg,
+        b: Option<Reg>,
+    },
     Text {
         op: spock_ir::TextOp,
         dst: Reg,
@@ -393,6 +399,7 @@ impl Inst {
             | Inst::Op3 { dst, .. }
             | Inst::BitVec { dst, .. }
             | Inst::Float { dst, .. }
+            | Inst::Rational { dst, .. }
             | Inst::Text { dst, .. }
             | Inst::Field { dst, .. }
             | Inst::SetField { dst, .. }

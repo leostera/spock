@@ -144,6 +144,7 @@ impl<'a, 'p> Decoder<'a, 'p> {
                 Ok(Value::String(decode_smt_string(raw)))
             }
             Type::Float(ft) => Ok(Value::Float(parse_float(sexp, *ft)?)),
+            Type::Rational => Ok(Value::Rational(parse_rational(sexp)?)),
             Type::Def(id) => self.decode_def(sexp, *id, smt_path),
             Type::Tuple(elems) => {
                 let elems = elems.clone();
@@ -720,7 +721,12 @@ impl<'a, 'p> Decoder<'a, 'p> {
     fn ty_has_int(&self, ty: Ty) -> bool {
         match &self.program().tys[ty.index()] {
             Type::Int | Type::Nat | Type::Range { .. } => true,
-            Type::Bool | Type::BitVec(_) | Type::Float(_) | Type::Char | Type::String => false,
+            Type::Bool
+            | Type::BitVec(_)
+            | Type::Float(_)
+            | Type::Rational
+            | Type::Char
+            | Type::String => false,
             Type::Tuple(elems) => elems.iter().any(|&t| self.ty_has_int(t)),
             Type::Set(e) | Type::Seq(e) => self.ty_has_int(*e),
             Type::Map(k, v) => self.ty_has_int(*k) || self.ty_has_int(*v),
@@ -1006,6 +1012,7 @@ impl<'a, 'p> Decoder<'a, 'p> {
             | Type::Nat
             | Type::BitVec(_)
             | Type::Float(_)
+            | Type::Rational
             | Type::Char
             | Type::String
             | Type::Set(_)
@@ -1125,7 +1132,11 @@ fn collect_expr_ints(e: &spock_ir::Expr, out: &mut Vec<i64>) {
     use spock_ir::{Domain, ExprKind, PathStep};
     match &e.kind {
         ExprKind::Int(n) => out.push(*n),
-        ExprKind::BitVec(_) | ExprKind::Float(_) | ExprKind::Char(_) | ExprKind::Str(_) => {}
+        ExprKind::BitVec(_)
+        | ExprKind::Float(_)
+        | ExprKind::Rational(_)
+        | ExprKind::Char(_)
+        | ExprKind::Str(_) => {}
         ExprKind::Bool(_) | ExprKind::Atom(..) | ExprKind::Const(_) | ExprKind::Local(_) => {}
         ExprKind::Field(x, _) | ExprKind::Component(x, _) | ExprKind::Unary(_, x) => {
             collect_expr_ints(x, out);
@@ -1286,6 +1297,7 @@ fn cmp_value(a: &Value, b: &Value) -> std::cmp::Ordering {
             Value::Char(_) => 10,
             Value::String(_) => 11,
             Value::Float(_) => 12,
+            Value::Rational(_) => 13,
         }
     };
     match (a, b) {
@@ -1297,6 +1309,7 @@ fn cmp_value(a: &Value, b: &Value) -> std::cmp::Ordering {
         (Value::Char(x), Value::Char(y)) => x.cmp(y),
         (Value::String(x), Value::String(y)) => x.cmp(y),
         (Value::Float(x), Value::Float(y)) => x.total_cmp(*y),
+        (Value::Rational(x), Value::Rational(y)) => x.cmp(y),
         (Value::Atom(t1, i1), Value::Atom(t2, i2)) => (t1, i1).cmp(&(t2, i2)),
         (Value::Struct(t1, f1), Value::Struct(t2, f2)) => {
             t1.cmp(t2).then_with(|| cmp_slice(f1, f2))
@@ -1516,6 +1529,29 @@ fn collect_abstract_atoms(
             }
         }
     }
+}
+
+fn parse_rational(sexp: &Sexp) -> Result<spock_ir::Rational, String> {
+    if let Some(atom) = sexp.as_atom() {
+        return spock_ir::Rational::parse_decimal(atom)
+            .ok_or_else(|| format!("expected Rational from solver, got {atom}"));
+    }
+    if let Some(items) = sexp.as_list() {
+        if items.len() == 2 && items[0].as_atom() == Some("-") {
+            let inner = parse_rational(&items[1])?;
+            return inner
+                .checked_neg()
+                .ok_or_else(|| "rational negation overflow from solver".into());
+        }
+        if items.len() == 3 && items[0].as_atom() == Some("/") {
+            let num = parse_rational(&items[1])?;
+            let den = parse_rational(&items[2])?;
+            return num
+                .checked_div(den)
+                .ok_or_else(|| "invalid rational quotient from solver".into());
+        }
+    }
+    Err(format!("expected Rational from solver, got {sexp:?}"))
 }
 
 fn array_const_default(sexp: &Sexp) -> Option<&Sexp> {

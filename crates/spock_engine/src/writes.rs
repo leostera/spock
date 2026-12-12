@@ -919,6 +919,7 @@ fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
         | ExprKind::Local(_)
         | ExprKind::BitVec(_)
         | ExprKind::Float(_)
+        | ExprKind::Rational(_)
         | ExprKind::Char(_)
         | ExprKind::Str(_) => vec![],
         ExprKind::Field(a, _) | ExprKind::Component(a, _) | ExprKind::Unary(_, a) => vec![a],

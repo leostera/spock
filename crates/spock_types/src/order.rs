@@ -99,6 +99,7 @@ fn collect_ty_consts(p: &Program, ty: ir::Ty, seen: &mut [bool], mut f: impl FnM
             | ir::Type::Nat
             | ir::Type::BitVec(_)
             | ir::Type::Float(_)
+            | ir::Type::Rational
             | ir::Type::Char
             | ir::Type::String => {}
             ir::Type::Range { lo, hi } => {
@@ -244,6 +245,7 @@ fn expr_inner(e: &mut Expr, new: &[ConstId]) {
         | ExprKind::Int(_)
         | ExprKind::BitVec(_)
         | ExprKind::Float(_)
+        | ExprKind::Rational(_)
         | ExprKind::Char(_)
         | ExprKind::Str(_)
         | ExprKind::Atom(..)

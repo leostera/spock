@@ -327,6 +327,7 @@ impl<'p> MaskAnalyzer<'p> {
             | ExprKind::Local(_)
             | ExprKind::BitVec(_)
             | ExprKind::Float(_)
+            | ExprKind::Rational(_)
             | ExprKind::Char(_)
             | ExprKind::Str(_) => {}
             ExprKind::Unary(op, e) => {

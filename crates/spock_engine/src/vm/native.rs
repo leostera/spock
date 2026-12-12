@@ -1039,6 +1039,9 @@ impl Gen<'_, '_> {
             Inst::Float { .. } => {
                 self.fallible(H::Float, &[at]);
             }
+            Inst::Rational { .. } => {
+                self.fallible(H::Rational, &[at]);
+            }
             Inst::Text { .. } => {
                 self.fallible(H::Text, &[at]);
             }
@@ -1471,6 +1474,7 @@ enum H {
     BitVec,
     Text,
     Float,
+    Rational,
 }
 
 type Helper = (&'static str, *const u8, usize);
@@ -1506,6 +1510,7 @@ const HELPERS: &[Helper] = &[
     ("spock_bitvec", h_bitvec as *const u8, 1),
     ("spock_text", h_text as *const u8, 1),
     ("spock_float", h_float as *const u8, 1),
+    ("spock_rational", h_rational as *const u8, 1),
 ];
 
 /// A run's state, as a helper sees it.
@@ -1839,6 +1844,18 @@ extern "C" fn h_float(ctx: *mut Ctx, at: i64) -> i64 {
     })
 }
 
+extern "C" fn h_rational(ctx: *mut Ctx, at: i64) -> i64 {
+    helper(ctx, |r| {
+        let Inst::Rational { op, dst, a, b } = r.vm.code.insts[at as usize] else {
+            unreachable!("the rational helper is called only for a rational instruction");
+        };
+        let a = r.reg(a.into());
+        let b = b.map(|b| r.reg(b.into()));
+        let value = crate::rational::eval(r.heap, op, a, b);
+        r.tri(value, dst.into(), at)
+    })
+}
+
 const OP3S: [Op3; 5] = [Op3::Put, Op3::SetIndex, Op3::Slice, Op3::MapAt, Op3::InMaps];
 
 extern "C" fn h_op3(ctx: *mut Ctx, op: i64, dst: i64, a: i64, b: i64, c: i64, at: i64) -> i64 {
@@ -1909,6 +1926,7 @@ mod tests {
         assert_eq!(HELPERS[H::BitVec as usize], ("spock_bitvec", h_bitvec as *const u8, 1));
         assert_eq!(HELPERS[H::Text as usize], ("spock_text", h_text as *const u8, 1));
         assert_eq!(HELPERS[H::Float as usize], ("spock_float", h_float as *const u8, 1));
-        assert_eq!(HELPERS.len(), H::Float as usize + 1);
+        assert_eq!(HELPERS[H::Rational as usize], ("spock_rational", h_rational as *const u8, 1));
+        assert_eq!(HELPERS.len(), H::Rational as usize + 1);
     }
 }

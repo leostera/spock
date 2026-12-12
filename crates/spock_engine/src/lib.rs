@@ -23,6 +23,7 @@ pub(crate) mod order;
 pub(crate) mod past;
 pub(crate) mod por;
 pub(crate) mod properties;
+mod rational;
 pub mod requires;
 pub(crate) mod rt;
 pub(crate) mod search;

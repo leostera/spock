@@ -1,0 +1,82 @@
+// Do any two BFT supermajority quorums (> 2/3 of nodes) always overlap by at least one honest node?
+// Demonstrates exact `Rational` arithmetic (`Rational::new`, decimal literals, `.to_rational()`).
+
+type Node;
+
+struct State {
+    quorum_a: Set<Node>,
+    quorum_b: Set<Node>,
+    byzantine: Set<Node>,
+}
+
+impl State {
+    action init() -> State {
+        let all_nodes: Set<Node> = {n for n: Node};
+        let n = all_nodes.len().to_rational();
+        any byz in all_nodes.subsets() {
+            // At most < 1/3 of nodes are Byzantine.
+            require byz.len().to_rational() < Rational::new(1, 3) * n;
+            State { quorum_a: {}, quorum_b: {}, byzantine: byz }
+        }
+    }
+
+    action pick_supermajority(self) -> State {
+        let all_nodes: Set<Node> = {n for n: Node};
+        let n = all_nodes.len().to_rational();
+        let threshold = Rational::new(2, 3) * n;
+        any qa in all_nodes.subsets() {
+            require qa.len().to_rational() > threshold;
+            any qb in all_nodes.subsets() {
+                require qb.len().to_rational() > threshold;
+                State {
+                    ..self,
+                    quorum_a: qa,
+                    quorum_b: qb,
+                }
+            }
+        }
+    }
+
+    action pick_half_quorum(self) -> State {
+        let all_nodes: Set<Node> = {n for n: Node};
+        let n = all_nodes.len().to_rational();
+        let half: Rational = 0.5;
+        let threshold = half * n;
+        any qa in all_nodes.subsets() {
+            require qa.len().to_rational() >= threshold;
+            any qb in all_nodes.subsets() {
+                require qb.len().to_rational() >= threshold;
+                State {
+                    ..self,
+                    quorum_a: qa,
+                    quorum_b: qb,
+                }
+            }
+        }
+    }
+
+    fn honest_intersection(self) -> Bool {
+        if self.quorum_a.len() == 0 {
+            true
+        } else {
+            let overlap = self.quorum_a & self.quorum_b;
+            let honest_overlap = overlap - self.byzantine;
+            honest_overlap.len() >= 1
+        }
+    }
+}
+
+model supermajority_intersects {
+    type Node = {n1, n2, n3, n4};
+    init = State::init;
+    next = State::pick_supermajority;
+    invariants = [State::honest_intersection];
+}
+
+model half_quorum_splits {
+    type Node = {n1, n2, n3, n4};
+    init = State::init;
+    next = State::pick_half_quorum;
+    invariants = [State::honest_intersection];
+    expect = invariant(State::honest_intersection);
+}

@@ -1,3 +1,49 @@
+# Moving from 0.16.0 to 0.17.0
+
+This section covers upgrading `.spock` specifications from **0.16.0** to **0.17.0**.
+
+## Breaking change: `|...|` closures replaced by `fn(...) { ... }`
+
+Spock 0.17.0 removes `|x| expr` and `|| expr` pipe-closure syntax everywhere (temporal properties,
+fairness, `changes(...)`, and higher-order calls). **`fn(...) { ... }` is now the sole closure
+syntax.**
+
+### Automatic migration (recommended for humans and agents)
+
+Run `spock fmt` across your specs before running `spock check`:
+
+```sh
+spock fmt spec/ examples/
+spock fmt --check spec/ examples/
+spock check spec/
+```
+
+`spock fmt` parses legacy `|...|` and `||` closures and rewrites them in place:
+
+| 0.16 syntax (rejected by `spock check`) | 0.17 syntax (written by `spock fmt`) |
+| --- | --- |
+| `eventually(\|s: State\| s.done)` | `eventually(fn(s: State) { s.done })` |
+| `weakly_fair(\|s: State\| s.step(p))` | `weakly_fair(fn(s: State) { s.step(p) })` |
+| `always(\|s: State, t: State\| t.x >= s.x)` | `always(fn(s: State, t: State) { t.x >= s.x })` |
+| `\|\| default_val()` | `fn() { default_val() }` |
+| `xs.map(\|x\| { let y = x + 1; y * 2 })` | `xs.map(fn(x) { let y = x + 1; y * 2 })` |
+
+If any file still contains a legacy pipe closure, `spock check` rejects it with:
+
+```text
+`|...|` closure syntax was replaced by `fn(...) { ... }`; run `spock fmt` to migrate automatically
+```
+
+## New language features in 0.17.0
+
+- **Higher-order functions & generic `fn`s**: `fn(A) -> B` function values, `fn foo<A, B>(...)` with bidirectional inference, and collection/Option/Result combinators (`.map`, `.filter`, `.fold`, `.flat_map`, `.find`, `.any`, `.all`, `.count`, `.map_values`, `.and_then`, `.map_err`).
+- **Relational & transitive-closure ops** on `Set<(A, B)>` / `Set<(A, A)>`: `.domain()`, `.range()`, `.transpose()`, `.join(r)`, `.closure()`, `.rclosure()`, `.reachable(start)`.
+- **`#field` ghost fields**: non-interfering proof state on `State` (e.g. `#total_deposited`, `#history`) with static non-interference checking, automatic evolution in `spock trace`, and COI erasure when unread by invariants.
+- **Ergonomics**: built-in `Result<T, E>` (`Ok`/`Err`) & `?`, `match` guards (`Pat if cond => expr`), and struct destructuring (`let State { x, #ghost, .. } = self;`).
+- **Numbers & text**: exact `Rational` (`Rational::new(1, 3)`, `n.to_rational()`, decimal literals, linear SMT `LIRA`), sized floats (`f8`, `f16`, `f32`, `f64`), and Unicode `Char` / UTF-8 `String`.
+
+---
+
 # Moving from 0.13.0 to 0.14.0
 
 This guide targets **0.14.0**. Use the 0.14.0 CLI and `v0.14.0` examples together;

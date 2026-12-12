@@ -459,6 +459,14 @@ impl Reader<'_> {
             }
             (ExprKind::Char(c), Type::Char) => whole(Value::Char(*c)),
             (ExprKind::Str(s), Type::String) => whole(Value::String(s.clone())),
+            (ExprKind::Int(n), Type::Rational) => {
+                whole(Value::Rational(spock_ir::Rational::from_i64(*n)))
+            }
+            (ExprKind::Float(raw), Type::Rational) => {
+                let r = spock_ir::Rational::parse_decimal(raw)
+                    .ok_or_else(|| at.error(e.span, format!("invalid Rational literal `{raw}`")))?;
+                whole(Value::Rational(r))
+            }
             (ExprKind::Float(raw), Type::Float(ft)) => {
                 let v = spock_ir::float::parse_literal(raw, *ft)
                     .map_err(|err| at.error(e.span, err))?;
@@ -838,6 +846,21 @@ impl Reader<'_> {
                 _ => Err(format!("{path}: expected {ft}, found {s:?}")),
             },
             (J::String(s), Type::String) => whole(Value::String(s.clone())),
+            (J::String(s), Type::Rational) => {
+                let r = spock_ir::Rational::parse_decimal(s).ok_or_else(|| {
+                    format!("{path}: expected Rational (e.g. \"1/3\" or \"0.25\"), found {s:?}")
+                })?;
+                whole(Value::Rational(r))
+            }
+            (J::Number(n), Type::Rational) => {
+                let r = if let Some(i) = n.as_i64() {
+                    spock_ir::Rational::from_i64(i)
+                } else {
+                    spock_ir::Rational::parse_decimal(&n.to_string())
+                        .ok_or_else(|| format!("{path}: expected Rational, found {n}"))?
+                };
+                whole(Value::Rational(r))
+            }
             (J::String(s), Type::Char) => {
                 let mut chars = s.chars();
                 match (chars.next(), chars.next()) {
