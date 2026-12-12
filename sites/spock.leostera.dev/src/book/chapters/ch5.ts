@@ -47,7 +47,7 @@ impl State {
 
     fn served() -> Temporal {
         all p: Proc {
-            leads_to(|s: State| s.pc[p] == Waiting, |s: State| s.pc[p] == Critical)
+            leads_to(fn(s: State) { s.pc[p] == Waiting }, fn(s: State) { s.pc[p] == Critical })
         }
     }
 }
@@ -66,12 +66,12 @@ model unfair {
 
 model weak {
     ..unfair;
-    fairness = [all p: Proc { weakly_fair(|s: State| s.step(p)) }];
+    fairness = [all p: Proc { weakly_fair(fn(s: State) { s.step(p) }) }];
 }
 
 model strong {
     ..unfair;
-    fairness = [all p: Proc { strongly_fair(|s: State| s.step(p)) }];
+    fairness = [all p: Proc { strongly_fair(fn(s: State) { s.step(p) }) }];
 }`;
 
 export const ch5: Chapter = {
@@ -171,7 +171,7 @@ export const ch5: Chapter = {
       a: ['Write a **closure**. Between the bars, `s: State` names its input. After the bars, look up the diner’s place in that state.'],
       aCode: {
         look: 'editor',
-        text: `|s: State| s.pc[p] == Waiting`,
+        text: `fn(s: State) { s.pc[p] == Waiting }`,
       },
     },
     {
@@ -238,8 +238,8 @@ export const ch5: Chapter = {
         text: `fn served() -> Temporal {
     all p: Proc {
         leads_to(
-            |s: State| s.pc[p] == Waiting,
-            |s: State| s.pc[p] == Critical,
+            fn(s: State) { s.pc[p] == Waiting },
+            fn(s: State) { s.pc[p] == Critical },
         )
     }
 }`,
@@ -311,7 +311,7 @@ export const ch5: Chapter = {
       kind: 'qa',
       id: 'f14a',
       q: ['How do we write that assumption on diner `p`?'],
-      a: ['Write `weakly_fair(|s: State| s.step(p))` in a fairness declaration. The closure names an action on a state, unlike the Boolean closures in `served`.'],
+      a: ['Write `weakly_fair(fn(s: State) { s.step(p) })` in a fairness declaration. The closure names an action on a state, unlike the Boolean closures in `served`.'],
     },
     {
       kind: 'qa',
@@ -320,7 +320,7 @@ export const ch5: Chapter = {
       a: ['In `fairness`, with `all p: Proc` so that each diner gets a separate assumption.'],
       aCode: {
         look: 'editor',
-        text: `fairness = [all p: Proc { weakly_fair(|s: State| s.step(p)) }];`,
+        text: `fairness = [all p: Proc { weakly_fair(fn(s: State) { s.step(p) }) }];`,
       },
     },
     {
@@ -394,7 +394,7 @@ export const ch5: Chapter = {
       kind: 'qa',
       id: 'f22',
       q: ['What assumption forbids ignoring a move whose opportunity comes back infinitely often?'],
-      a: ['**Strong fairness**. Use `strongly_fair(|s: State| s.step(p))` for each diner. A move cannot be passed over forever if it is enabled infinitely often.'],
+      a: ['**Strong fairness**. Use `strongly_fair(fn(s: State) { s.step(p) })` for each diner. A move cannot be passed over forever if it is enabled infinitely often.'],
     },
     {
       kind: 'qa',
