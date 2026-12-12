@@ -376,3 +376,58 @@ model M { init = S::init; next = S::step; }
     let err = type_error(src);
     assert!(err.contains("doesn't cover"), "got {err}");
 }
+
+#[test]
+fn try_operator_hoisting_is_hygienic_and_preserves_left_to_right_order() {
+    let hygiene = r#"
+fn ok1(x: Int) -> Result<Int, Int> { Ok(x) }
+fn collide() -> Result<Int, Int> {
+    let __try_tmp_0 = 100;
+    let __try_tmp_1 = 50;
+    Ok(ok1(1)? + (__try_tmp_0 + ok1(2)?) + __try_tmp_1)
+}
+struct S { x: Int }
+impl S {
+    action init() -> S { S { x: 0 } }
+    action step(self) -> S { self }
+    fn ok(self) -> Bool { collide() == Ok(153) }
+}
+model M { init = S::init; next = S::step; invariants = [S::ok]; }
+"#;
+    let report = check_ok(hygiene, "M");
+    assert_eq!(report.distinct, 1);
+
+    let eval_cases = [
+        ("binary", "Ok((1 / x) + err_fn()?)"),
+        ("tuple", "Ok((1 / x, err_fn()?).0)"),
+        ("method_recv", "Ok(bad_seq(x).push(err_fn()?).len())"),
+        ("struct_spread", "Ok(Pair { ..bad_pair(x), a: err_fn()? }.a)"),
+    ];
+    for (label, body) in eval_cases {
+        let src = format!(
+            r#"
+struct Pair {{ a: Int, b: Int }}
+fn bad_seq(x: Int) -> Seq<Int> {{ if 1 / x == 0 {{ [1] }} else {{ [] }} }}
+fn bad_pair(x: Int) -> Pair {{ Pair {{ a: 1 / x, b: 0 }} }}
+fn err_fn() -> Result<Int, Int> {{ Err(9) }}
+fn f(x: Int) -> Result<Int, Int> {{ {body} }}
+struct S {{ x: Int }}
+impl S {{
+    action init() -> S {{ S {{ x: 0 }} }}
+    action step(self) -> S {{ self }}
+    fn ok(self) -> Bool {{ f(self.x) == Err(9) }}
+}}
+model M {{ init = S::init; next = S::step; invariants = [S::ok]; }}
+"#
+        );
+        let program = load(&src, "M");
+        let report = check(&program, &Options { workers: 1, progress: false, ..Options::default() });
+        match &report.outcome {
+            Outcome::Error { message, .. } => assert!(
+                message.contains("zero"),
+                "{label}: expected div-by-zero before `?`, got: {message}"
+            ),
+            other => panic!("{label}: expected Error, got {other:?}"),
+        }
+    }
+}

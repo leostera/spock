@@ -546,11 +546,12 @@ impl<'a> Lowerer<'a> {
                 ))
             }
             _ => {
-                // Hoist direct `?`-bearing subexpressions left-to-right into fresh AST bindings
-                // and lower the resulting `?`-free expression inside their `match` chain.
-                let mut hoisted: Vec<(ast::Ident, Expr)> = Vec::new();
-                let rewritten = hoist_subexprs(e, &mut hoisted);
-                if hoisted.is_empty() {
+                // Hoist direct `?`-bearing subexpressions — plus any preceding fallible
+                // subexpressions so left-to-right evaluation order is preserved — into
+                // fresh hygienic bindings (`$try_N`, impossible to collide with user names).
+                let mut hoisted: Vec<Hoisted> = Vec::new();
+                let rewritten = hoist_subexprs(e, &mut self.try_tmp_counter, &mut hoisted);
+                if !hoisted.iter().any(|h| h.has_try) {
                     return err(
                         span,
                         "`?` cannot be used inside this expression position; bind it with `let` first",
@@ -606,26 +607,49 @@ impl<'a> Lowerer<'a> {
     fn lower_hoisted_chain(
         &mut self,
         b: &mut Body,
-        hoisted: &[(ast::Ident, Expr)],
+        hoisted: &[Hoisted],
         rewritten: &Expr,
         want: Option<Ty>,
         kind: TryKind,
     ) -> R<ir::Expr> {
-        let Some(((ident, sub), rest)) = hoisted.split_first() else {
+        let Some((first, rest)) = hoisted.split_first() else {
             let v = self.expr(b, rewritten, want)?;
             return Ok(self.wrap_ok(v, kind, rewritten.span));
         };
-        let wrapped = self.lower_try_value(b, sub, None, kind)?;
-        let (val_ty, scr_id) = self.unpack_try_operand(wrapped.ty, kind, sub.span)?;
+        if !first.has_try {
+            let val = self.expr(b, &first.expr, None)?;
+            b.enter();
+            let local = b.bind(&first.ident.text, val.ty, first.ident.span);
+            let body = self.lower_hoisted_chain(b, rest, rewritten, want, kind);
+            b.leave();
+            let body = body?;
+            let out_ty = body.ty;
+            return Ok(self.mk(
+                K::Let { local, value: Box::new(val), body: Box::new(body) },
+                out_ty,
+                first.expr.span,
+            ));
+        }
+        let wrapped = self.lower_try_value(b, &first.expr, None, kind)?;
+        let (val_ty, scr_id) = self.unpack_try_operand(wrapped.ty, kind, first.expr.span)?;
         b.enter();
-        let ok_local = b.bind(&ident.text, val_ty, ident.span);
+        let ok_local = b.bind(&first.ident.text, val_ty, first.ident.span);
         let on_ok = self.lower_hoisted_chain(b, rest, rewritten, want, kind);
         b.leave();
         let on_ok = on_ok?;
         let out_ty = on_ok.ty;
         let Type::Def(out_id) = *self.program.ty(out_ty) else { unreachable!() };
-        Ok(self
-            .match_try_branch(b, wrapped, scr_id, ok_local, on_ok, out_ty, out_id, kind, sub.span))
+        Ok(self.match_try_branch(
+            b,
+            wrapped,
+            scr_id,
+            ok_local,
+            on_ok,
+            out_ty,
+            out_id,
+            kind,
+            first.expr.span,
+        ))
     }
 
     fn wrap_ty(&mut self, inner: Ty, kind: TryKind) -> Ty {
@@ -659,73 +683,211 @@ impl<'a> Lowerer<'a> {
     }
 }
 
-/// Replaces direct `?`-bearing child expressions of `e` with fresh temporary identifiers,
-/// recording each `(ident, child_expr)` in left-to-right evaluation order.
-fn hoist_subexprs(e: &Expr, out: &mut Vec<(ast::Ident, Expr)>) -> Expr {
-    let mut take = |sub: &Expr| -> Expr {
-        if expr_has_try(sub) {
-            let name = format!("__try_tmp_{}", out.len());
-            let ident = ast::Ident { text: name, span: sub.span };
-            out.push((ident.clone(), sub.clone()));
-            Expr {
-                kind: ExprKind::Path(ast::Path { segments: vec![ident], span: sub.span }),
-                span: sub.span,
-            }
-        } else {
-            sub.clone()
+struct Hoisted {
+    ident: ast::Ident,
+    expr: Expr,
+    has_try: bool,
+}
+
+/// Returns `true` if `e` is a pure leaf or a context-dependent literal (such as `{}`, `[]`,
+/// `None`, `Ok(...)`, `Err(...)`, or a closure) that cannot fail on its own or requires an
+/// expected type from its parent position.
+fn skip_plain_hoist(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Bool(_)
+        | ExprKind::Int(_)
+        | ExprKind::BitVec(_)
+        | ExprKind::Float(_)
+        | ExprKind::Char(_)
+        | ExprKind::Str(_)
+        | ExprKind::Path(_)
+        | ExprKind::GenericPath { .. }
+        | ExprKind::SelfValue
+        | ExprKind::Hole
+        | ExprKind::Closure { .. } => true,
+        ExprKind::Set(xs) | ExprKind::Seq(xs) => xs.is_empty(),
+        ExprKind::Map(ps) => ps.is_empty(),
+        _ => false,
+    }
+}
+
+fn is_result_ctor_call(e: &Expr) -> bool {
+    matches!(
+        &e.kind,
+        ExprKind::Call { callee, .. }
+            if matches!(&callee.kind, ExprKind::Path(p) if p.segments.len() == 1 && matches!(p.segments[0].text.as_str(), "Ok" | "Err"))
+    )
+}
+
+/// Replaces direct `?`-bearing child expressions of `e` — and any preceding fallible child
+/// expressions so strict left-to-right evaluation order is preserved — with fresh hygienic
+/// temporary identifiers (`$try_N`).
+fn hoist_subexprs(e: &Expr, counter: &mut u32, out: &mut Vec<Hoisted>) -> Expr {
+    fn fresh(sub: &Expr, has_try: bool, counter: &mut u32, out: &mut Vec<Hoisted>) -> Expr {
+        let id = *counter;
+        *counter += 1;
+        let ident = ast::Ident { text: format!("$try_{id}"), span: sub.span };
+        out.push(Hoisted { ident: ident.clone(), expr: sub.clone(), has_try });
+        Expr {
+            kind: ExprKind::Path(ast::Path { segments: vec![ident], span: sub.span }),
+            span: sub.span,
         }
-    };
+    }
+    fn hoist_plain_or_ctor(sub: &Expr, counter: &mut u32, out: &mut Vec<Hoisted>) -> Expr {
+        if skip_plain_hoist(sub) {
+            return sub.clone();
+        }
+        if is_result_ctor_call(sub)
+            && let ExprKind::Call { callee, args } = &sub.kind
+        {
+            let args = args
+                .iter()
+                .map(|a| ast::Arg {
+                    name: a.name.clone(),
+                    value: hoist_plain_or_ctor(&a.value, counter, out),
+                })
+                .collect();
+            return Expr {
+                kind: ExprKind::Call { callee: callee.clone(), args },
+                span: sub.span,
+            };
+        }
+        fresh(sub, false, counter, out)
+    }
+    fn hoist_seq(subs: &[&Expr], counter: &mut u32, out: &mut Vec<Hoisted>) -> Vec<Expr> {
+        let last_try = subs.iter().rposition(|s| expr_has_try(s));
+        subs.iter()
+            .enumerate()
+            .map(|(i, sub)| {
+                if expr_has_try(sub) {
+                    fresh(sub, true, counter, out)
+                } else if last_try.is_some_and(|lt| i < lt) {
+                    hoist_plain_or_ctor(sub, counter, out)
+                } else {
+                    (*sub).clone()
+                }
+            })
+            .collect()
+    }
+
     let kind = match &e.kind {
         ExprKind::Unary { op, operand } => {
-            ExprKind::Unary { op: *op, operand: Box::new(take(operand)) }
+            let operand = if expr_has_try(operand) {
+                fresh(operand, true, counter, out)
+            } else {
+                operand.as_ref().clone()
+            };
+            ExprKind::Unary { op: *op, operand: Box::new(operand) }
         }
         ExprKind::Binary { op, lhs, rhs } => {
-            let lhs = Box::new(take(lhs));
-            let rhs = Box::new(take(rhs));
+            let mut r = hoist_seq(&[lhs.as_ref(), rhs.as_ref()], counter, out);
+            let rhs = Box::new(r.pop().unwrap());
+            let lhs = Box::new(r.pop().unwrap());
             ExprKind::Binary { op: *op, lhs, rhs }
         }
         ExprKind::Call { callee, args } => {
-            let callee = Box::new(take(callee));
+            let callee_try = expr_has_try(callee);
+            let arg_refs: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
+            let callee_out = if callee_try {
+                fresh(callee, true, counter, out)
+            } else if arg_refs.iter().any(|a| expr_has_try(a)) && !skip_plain_hoist(callee) {
+                hoist_plain_or_ctor(callee, counter, out)
+            } else {
+                callee.as_ref().clone()
+            };
+            let arg_outs = hoist_seq(&arg_refs, counter, out);
             let args = args
                 .iter()
-                .map(|a| ast::Arg { name: a.name.clone(), value: take(&a.value) })
+                .zip(arg_outs)
+                .map(|(a, value)| ast::Arg { name: a.name.clone(), value })
                 .collect();
-            ExprKind::Call { callee, args }
+            ExprKind::Call { callee: Box::new(callee_out), args }
         }
         ExprKind::Method { receiver, method, args } => {
-            let receiver = Box::new(take(receiver));
+            let mut refs: Vec<&Expr> = Vec::with_capacity(1 + args.len());
+            refs.push(receiver.as_ref());
+            for a in args {
+                refs.push(&a.value);
+            }
+            let mut outs = hoist_seq(&refs, counter, out).into_iter();
+            let receiver = Box::new(outs.next().unwrap());
             let args = args
                 .iter()
-                .map(|a| ast::Arg { name: a.name.clone(), value: take(&a.value) })
+                .zip(outs)
+                .map(|(a, value)| ast::Arg { name: a.name.clone(), value })
                 .collect();
             ExprKind::Method { receiver, method: method.clone(), args }
         }
         ExprKind::Field { base, field } => {
-            ExprKind::Field { base: Box::new(take(base)), field: field.clone() }
+            let base = if expr_has_try(base) {
+                fresh(base, true, counter, out)
+            } else {
+                base.as_ref().clone()
+            };
+            ExprKind::Field { base: Box::new(base), field: field.clone() }
         }
-        ExprKind::Component { base, index, index_span } => ExprKind::Component {
-            base: Box::new(take(base)),
-            index: *index,
-            index_span: *index_span,
-        },
+        ExprKind::Component { base, index, index_span } => {
+            let base = if expr_has_try(base) {
+                fresh(base, true, counter, out)
+            } else {
+                base.as_ref().clone()
+            };
+            ExprKind::Component { base: Box::new(base), index: *index, index_span: *index_span }
+        }
         ExprKind::Index { base, index } => {
-            let base = Box::new(take(base));
-            let index = Box::new(take(index));
+            let mut r = hoist_seq(&[base.as_ref(), index.as_ref()], counter, out);
+            let index = Box::new(r.pop().unwrap());
+            let base = Box::new(r.pop().unwrap());
             ExprKind::Index { base, index }
         }
-        ExprKind::Tuple(xs) => ExprKind::Tuple(xs.iter().map(&mut take).collect()),
-        ExprKind::Set(xs) => ExprKind::Set(xs.iter().map(&mut take).collect()),
-        ExprKind::Seq(xs) => ExprKind::Seq(xs.iter().map(&mut take).collect()),
-        ExprKind::Map(ps) => ExprKind::Map(ps.iter().map(|(k, v)| (take(k), take(v))).collect()),
+        ExprKind::Tuple(xs) => {
+            let refs: Vec<&Expr> = xs.iter().collect();
+            ExprKind::Tuple(hoist_seq(&refs, counter, out))
+        }
+        ExprKind::Set(xs) => {
+            let refs: Vec<&Expr> = xs.iter().collect();
+            ExprKind::Set(hoist_seq(&refs, counter, out))
+        }
+        ExprKind::Seq(xs) => {
+            let refs: Vec<&Expr> = xs.iter().collect();
+            ExprKind::Seq(hoist_seq(&refs, counter, out))
+        }
+        ExprKind::Map(ps) => {
+            let mut refs: Vec<&Expr> = Vec::with_capacity(ps.len() * 2);
+            for (k, v) in ps {
+                refs.push(k);
+                refs.push(v);
+            }
+            let mut outs = hoist_seq(&refs, counter, out).into_iter();
+            let pairs = ps
+                .iter()
+                .map(|_| (outs.next().unwrap(), outs.next().unwrap()))
+                .collect();
+            ExprKind::Map(pairs)
+        }
         ExprKind::Range { lo, hi, inclusive } => {
-            let lo = Box::new(take(lo));
-            let hi = Box::new(take(hi));
+            let mut r = hoist_seq(&[lo.as_ref(), hi.as_ref()], counter, out);
+            let hi = Box::new(r.pop().unwrap());
+            let lo = Box::new(r.pop().unwrap());
             ExprKind::Range { lo, hi, inclusive: *inclusive }
         }
         ExprKind::Struct { path, type_args, fields, base } => {
-            let fields =
-                fields.iter().map(|(id, v)| (id.clone(), v.as_ref().map(&mut take))).collect();
-            let base = base.as_ref().map(|b| Box::new(take(b)));
+            // Evaluate spread `..base` FIRST, then explicit field values left-to-right.
+            let mut refs: Vec<&Expr> = Vec::new();
+            if let Some(b) = base {
+                refs.push(b.as_ref());
+            }
+            for (_, v) in fields {
+                if let Some(val) = v {
+                    refs.push(val);
+                }
+            }
+            let mut outs = hoist_seq(&refs, counter, out).into_iter();
+            let base = base.as_ref().map(|_| Box::new(outs.next().unwrap()));
+            let fields = fields
+                .iter()
+                .map(|(id, v)| (id.clone(), v.as_ref().map(|_| outs.next().unwrap())))
+                .collect();
             ExprKind::Struct { path: path.clone(), type_args: type_args.clone(), fields, base }
         }
         other => other.clone(),

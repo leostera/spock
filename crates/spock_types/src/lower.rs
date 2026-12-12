@@ -252,6 +252,7 @@ fn lower_prepared(
         fn_types: Vec::new(),
         fn_type_by_sig: HashMap::new(),
         fn_type_by_ty: HashMap::new(),
+        try_tmp_counter: 0,
     };
     lowerer.run()?;
     let program = &mut lowerer.program;
@@ -813,6 +814,8 @@ struct Lowerer<'a> {
     fn_types: Vec<defunc::FnTypeEntry>,
     fn_type_by_sig: HashMap<defunc::FnSig, usize>,
     fn_type_by_ty: HashMap<Ty, usize>,
+    /// Monotonic counter for hygienic temporary bindings created during `?` hoisting.
+    try_tmp_counter: u32,
 }
 
 #[cfg(target_arch = "wasm32")]
