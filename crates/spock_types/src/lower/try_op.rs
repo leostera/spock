@@ -747,10 +747,7 @@ fn hoist_subexprs(e: &Expr, counter: &mut u32, out: &mut Vec<Hoisted>) -> Expr {
                     value: hoist_plain_or_ctor(&a.value, counter, out),
                 })
                 .collect();
-            return Expr {
-                kind: ExprKind::Call { callee: callee.clone(), args },
-                span: sub.span,
-            };
+            return Expr { kind: ExprKind::Call { callee: callee.clone(), args }, span: sub.span };
         }
         fresh(sub, false, counter, out)
     }
@@ -859,10 +856,7 @@ fn hoist_subexprs(e: &Expr, counter: &mut u32, out: &mut Vec<Hoisted>) -> Expr {
                 refs.push(v);
             }
             let mut outs = hoist_seq(&refs, counter, out).into_iter();
-            let pairs = ps
-                .iter()
-                .map(|_| (outs.next().unwrap(), outs.next().unwrap()))
-                .collect();
+            let pairs = ps.iter().map(|_| (outs.next().unwrap(), outs.next().unwrap())).collect();
             ExprKind::Map(pairs)
         }
         ExprKind::Range { lo, hi, inclusive } => {

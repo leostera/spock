@@ -7,7 +7,10 @@
 use std::cmp::Ordering;
 use std::fmt;
 
-use spock_ir::{ConstId, Program, Rational, Ty, Type, TypeDefKind, TypeId, Value, float::{FloatType, FloatVal}};
+use spock_ir::{
+    ConstId, Program, Rational, Ty, Type, TypeDefKind, TypeId, Value,
+    float::{FloatType, FloatVal},
+};
 
 /// Maximum universe size for a finite `Set<T>` bitset or finite `Map<K, V>` key domain.
 pub const MAX_BITSET_ELEMS: usize = 512;
@@ -1038,9 +1041,7 @@ pub fn pack_value(
 pub fn unpack_value(words: &[u32], offset: u32, ty: &PackedTy) -> Value {
     match ty {
         PackedTy::Bool => Value::Bool(read_bits(words, offset, 1) != 0),
-        PackedTy::Char => {
-            Value::Char(char::from_u32(read_bits(words, offset, 21)).unwrap_or('\0'))
-        }
+        PackedTy::Char => Value::Char(char::from_u32(read_bits(words, offset, 21)).unwrap_or('\0')),
         PackedTy::Float(ft) => {
             Value::Float(FloatVal::from_bits(*ft, u64::from(read_bits(words, offset, ft.bits()))))
         }

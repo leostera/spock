@@ -1671,7 +1671,13 @@ fn reachable_items(p: &Program) -> (HashSet<FnId>, HashSet<ActionId>) {
         }
     }
     for prop in &m.properties {
-        collect_temporal_calls(&prop.formula, &mut fns, &mut fn_queue, &mut actions, &mut act_queue);
+        collect_temporal_calls(
+            &prop.formula,
+            &mut fns,
+            &mut fn_queue,
+            &mut actions,
+            &mut act_queue,
+        );
     }
     for fair in &m.fairness {
         if actions.insert(fair.action) {

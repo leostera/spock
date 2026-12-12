@@ -421,7 +421,8 @@ model M {{ init = S::init; next = S::step; invariants = [S::ok]; }}
 "#
         );
         let program = load(&src, "M");
-        let report = check(&program, &Options { workers: 1, progress: false, ..Options::default() });
+        let report =
+            check(&program, &Options { workers: 1, progress: false, ..Options::default() });
         match &report.outcome {
             Outcome::Error { message, .. } => assert!(
                 message.contains("zero"),

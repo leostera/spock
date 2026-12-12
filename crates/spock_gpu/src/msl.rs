@@ -3474,7 +3474,11 @@ fn emit_write_scalar(
 fn pexpr_uses_numeric(e: &PExpr) -> bool {
     match e {
         PExpr::FloatOp { .. } | PExpr::RationalOp { .. } => true,
-        PExpr::Bool(_) | PExpr::Int(_) | PExpr::Bits(_) | PExpr::Var(_) | PExpr::Read { .. }
+        PExpr::Bool(_)
+        | PExpr::Int(_)
+        | PExpr::Bits(_)
+        | PExpr::Var(_)
+        | PExpr::Read { .. }
         | PExpr::MapLen { .. } => false,
         PExpr::ReadIndexed { index, .. }
         | PExpr::HasKey { index, .. }
@@ -3748,10 +3752,18 @@ fn emit_float_op_call(op: FloatOp, ty: FloatType, a: &str, b: Option<&str>) -> S
     let b = b.unwrap_or("Val(0)");
     match op {
         FloatOp::FromInt(_) => format!("spock_f_store(float(int64_t({a})), {f16})"),
-        FloatOp::Add => format!("spock_f_store(spock_f_load({a}, {f16}) + spock_f_load({b}, {f16}), {f16})"),
-        FloatOp::Sub => format!("spock_f_store(spock_f_load({a}, {f16}) - spock_f_load({b}, {f16}), {f16})"),
-        FloatOp::Mul => format!("spock_f_store(spock_f_load({a}, {f16}) * spock_f_load({b}, {f16}), {f16})"),
-        FloatOp::Div => format!("spock_f_store(spock_f_load({a}, {f16}) / spock_f_load({b}, {f16}), {f16})"),
+        FloatOp::Add => {
+            format!("spock_f_store(spock_f_load({a}, {f16}) + spock_f_load({b}, {f16}), {f16})")
+        }
+        FloatOp::Sub => {
+            format!("spock_f_store(spock_f_load({a}, {f16}) - spock_f_load({b}, {f16}), {f16})")
+        }
+        FloatOp::Mul => {
+            format!("spock_f_store(spock_f_load({a}, {f16}) * spock_f_load({b}, {f16}), {f16})")
+        }
+        FloatOp::Div => {
+            format!("spock_f_store(spock_f_load({a}, {f16}) / spock_f_load({b}, {f16}), {f16})")
+        }
         FloatOp::Neg => format!("spock_f_neg({a}, {f16})"),
         FloatOp::Abs => format!("spock_f_abs({a}, {f16})"),
         FloatOp::Min => format!("spock_f_min({a}, {b}, {f16})"),
@@ -3760,12 +3772,24 @@ fn emit_float_op_call(op: FloatOp, ty: FloatType, a: &str, b: Option<&str>) -> S
         FloatOp::Ceil => format!("spock_f_store(ceil(spock_f_load({a}, {f16})), {f16})"),
         FloatOp::Round => format!("spock_f_store(spock_f_rint(spock_f_load({a}, {f16})), {f16})"),
         FloatOp::Trunc => format!("spock_f_store(trunc(spock_f_load({a}, {f16})), {f16})"),
-        FloatOp::Eq => format!("Val((spock_f_load({a}, {f16}) == spock_f_load({b}, {f16})) ? 1 : 0)"),
-        FloatOp::Ne => format!("Val((spock_f_load({a}, {f16}) != spock_f_load({b}, {f16})) ? 1 : 0)"),
-        FloatOp::Lt => format!("Val((spock_f_load({a}, {f16}) < spock_f_load({b}, {f16})) ? 1 : 0)"),
-        FloatOp::Le => format!("Val((spock_f_load({a}, {f16}) <= spock_f_load({b}, {f16})) ? 1 : 0)"),
-        FloatOp::Gt => format!("Val((spock_f_load({a}, {f16}) > spock_f_load({b}, {f16})) ? 1 : 0)"),
-        FloatOp::Ge => format!("Val((spock_f_load({a}, {f16}) >= spock_f_load({b}, {f16})) ? 1 : 0)"),
+        FloatOp::Eq => {
+            format!("Val((spock_f_load({a}, {f16}) == spock_f_load({b}, {f16})) ? 1 : 0)")
+        }
+        FloatOp::Ne => {
+            format!("Val((spock_f_load({a}, {f16}) != spock_f_load({b}, {f16})) ? 1 : 0)")
+        }
+        FloatOp::Lt => {
+            format!("Val((spock_f_load({a}, {f16}) < spock_f_load({b}, {f16})) ? 1 : 0)")
+        }
+        FloatOp::Le => {
+            format!("Val((spock_f_load({a}, {f16}) <= spock_f_load({b}, {f16})) ? 1 : 0)")
+        }
+        FloatOp::Gt => {
+            format!("Val((spock_f_load({a}, {f16}) > spock_f_load({b}, {f16})) ? 1 : 0)")
+        }
+        FloatOp::Ge => {
+            format!("Val((spock_f_load({a}, {f16}) >= spock_f_load({b}, {f16})) ? 1 : 0)")
+        }
         FloatOp::TotalEq => format!("Val(({a} == {b}) ? 1 : 0)"),
         FloatOp::IsNan => format!("spock_f_is_nan({a}, {f16})"),
         FloatOp::IsInfinite => format!("spock_f_is_inf({a}, {f16})"),

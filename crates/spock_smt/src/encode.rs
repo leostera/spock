@@ -4336,8 +4336,8 @@ impl<'a, 'p> ExprCtx<'a, 'p> {
                     // earlier branch succeeded. Emit `b.eval_checks` and `b.choose_defined`
                     // under that reachability guard so partial ops / empty `choose` inside
                     // `enabled()` are never silently dropped.
-                    let reached_guard = (!disj.is_empty())
-                        .then(|| format!("(not {})", smt_or(&disj)));
+                    let reached_guard =
+                        (!disj.is_empty()).then(|| format!("(not {})", smt_or(&disj)));
                     let close_over_branch = |formula: String, include_guard: bool| -> String {
                         let mut prem = Vec::new();
                         if include_guard && b.guard != "true" {
@@ -5052,20 +5052,18 @@ impl<'a, 'p> ExprCtx<'a, 'p> {
             match &e.kind {
                 ExprKind::Int(n) => Some(*n),
                 ExprKind::Unary(spock_ir::UnOp::Neg, x) => eval_const_int(p, x)?.checked_neg(),
-                ExprKind::Const(cid) => p.consts[cid.index()]
-                    .value
-                    .as_ref()
-                    .and_then(|v| eval_const_int(p, v)),
+                ExprKind::Const(cid) => {
+                    p.consts[cid.index()].value.as_ref().and_then(|v| eval_const_int(p, v))
+                }
                 _ => None,
             }
         }
         fn eval_const_rat(p: &Program, e: &Expr) -> Option<spock_ir::Rational> {
             match &e.kind {
                 ExprKind::Rational(r) => Some(*r),
-                ExprKind::Const(cid) => p.consts[cid.index()]
-                    .value
-                    .as_ref()
-                    .and_then(|v| eval_const_rat(p, v)),
+                ExprKind::Const(cid) => {
+                    p.consts[cid.index()].value.as_ref().and_then(|v| eval_const_rat(p, v))
+                }
                 ExprKind::Builtin(Builtin::Rational(RO::FromInt), xs) if xs.len() == 1 => {
                     Some(spock_ir::Rational::from_i64(eval_const_int(p, &xs[0])?))
                 }
@@ -6937,9 +6935,7 @@ fn expr_may_eval_error(p: &Program, e: &Expr, mode: EvalCheckMode) -> bool {
             | ExprKind::Ctor(_, _, xs)
             | ExprKind::Tuple(xs)
             | ExprKind::Set(xs)
-            | ExprKind::Seq(xs) => {
-                xs.iter().any(|x| go(p, x, check_map_idx, check_int_ov, seen))
-            }
+            | ExprKind::Seq(xs) => xs.iter().any(|x| go(p, x, check_map_idx, check_int_ov, seen)),
             ExprKind::Map(ps) => ps.iter().any(|(k, v)| {
                 go(p, k, check_map_idx, check_int_ov, seen)
                     || go(p, v, check_map_idx, check_int_ov, seen)

@@ -322,10 +322,24 @@ model m {{ init = S::init; next = S::step; invariants = [S::ok]; }}
         );
         let program = spock_types::load("coi_err.spock", &src, Some("m"))
             .unwrap_or_else(|d| panic!("{label}: {}", d.render("coi_err.spock", &src)));
-        let exact = spock_engine::check(&program, &Options { workers: 1, progress: false, coi: false, por: false, ..Options::default() });
-        let coi = spock_engine::check(&program, &Options { workers: 1, progress: false, coi: true, por: true, ..Options::default() });
-        assert!(matches!(exact.outcome, Outcome::Error { .. }), "{label}: exact should error, got {:?}", exact.outcome);
-        assert!(matches!(coi.outcome, Outcome::Error { .. }), "{label}: COI swallowed eval error, got {:?}", coi.outcome);
+        let exact = spock_engine::check(
+            &program,
+            &Options { workers: 1, progress: false, coi: false, por: false, ..Options::default() },
+        );
+        let coi = spock_engine::check(
+            &program,
+            &Options { workers: 1, progress: false, coi: true, por: true, ..Options::default() },
+        );
+        assert!(
+            matches!(exact.outcome, Outcome::Error { .. }),
+            "{label}: exact should error, got {:?}",
+            exact.outcome
+        );
+        assert!(
+            matches!(coi.outcome, Outcome::Error { .. }),
+            "{label}: COI swallowed eval error, got {:?}",
+            coi.outcome
+        );
     }
 }
 
@@ -359,7 +373,10 @@ model m {{ init = S::init; next = S::step; invariants = [S::ok]; }}
         );
         let program = spock_types::load("eval_order.spock", &src, Some("m"))
             .unwrap_or_else(|d| panic!("{label}: {}", d.render("eval_order.spock", &src)));
-        let report = spock_engine::check(&program, &Options { workers: 1, progress: false, ..Options::default() });
+        let report = spock_engine::check(
+            &program,
+            &Options { workers: 1, progress: false, ..Options::default() },
+        );
         match &report.outcome {
             Outcome::Error { message, .. } => assert!(
                 message.contains("zero"),

@@ -439,12 +439,9 @@ fn eval_float_op(op: FloatOp, ty: FloatType, va: i64, vb: Option<i64>) -> Result
     };
     let res = match op {
         FloatOp::FromInt(ft) => FloatVal::from_f64(ft, va as f64).bits as i64,
-        FloatOp::Add
-        | FloatOp::Sub
-        | FloatOp::Mul
-        | FloatOp::Div
-        | FloatOp::Min
-        | FloatOp::Max => fa().eval_binary(op, fb()).bits as i64,
+        FloatOp::Add | FloatOp::Sub | FloatOp::Mul | FloatOp::Div | FloatOp::Min | FloatOp::Max => {
+            fa().eval_binary(op, fb()).bits as i64
+        }
         FloatOp::Neg
         | FloatOp::Abs
         | FloatOp::Floor

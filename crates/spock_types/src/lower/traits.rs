@@ -1091,14 +1091,10 @@ impl<'a> Lowerer<'a> {
                         }
                         let mut uses_spec = false;
                         arm_body.visit(&mut |e| match e.kind {
-                            ir::ExprKind::Call(callee, _)
-                                if reaches_spec.contains(&callee) =>
-                            {
+                            ir::ExprKind::Call(callee, _) if reaches_spec.contains(&callee) => {
                                 uses_spec = true;
                             }
-                            ir::ExprKind::Ctor(t, c, _)
-                                if spec_ctors.contains(&(t, c)) =>
-                            {
+                            ir::ExprKind::Ctor(t, c, _) if spec_ctors.contains(&(t, c)) => {
                                 uses_spec = true;
                             }
                             _ => {}

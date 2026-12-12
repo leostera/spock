@@ -4168,10 +4168,23 @@ impl<'a> LowerCtx<'a> {
                 (FloatOp::IsFinite, Value::Float(fa), None) => {
                     return Ok(Sym::Const(Value::Bool(fa.is_finite())));
                 }
-                (FloatOp::Add | FloatOp::Sub | FloatOp::Mul | FloatOp::Div | FloatOp::Min | FloatOp::Max, Value::Float(fa), Some(Sym::Const(Value::Float(fb)))) => {
+                (
+                    FloatOp::Add
+                    | FloatOp::Sub
+                    | FloatOp::Mul
+                    | FloatOp::Div
+                    | FloatOp::Min
+                    | FloatOp::Max,
+                    Value::Float(fa),
+                    Some(Sym::Const(Value::Float(fb))),
+                ) => {
                     return Ok(Sym::Const(Value::Float(fa.eval_binary(op, *fb))));
                 }
-                (FloatOp::Floor | FloatOp::Ceil | FloatOp::Round | FloatOp::Trunc, Value::Float(fa), None) => {
+                (
+                    FloatOp::Floor | FloatOp::Ceil | FloatOp::Round | FloatOp::Trunc,
+                    Value::Float(fa),
+                    None,
+                ) => {
                     return Ok(Sym::Const(Value::Float(fa.eval_unary(op))));
                 }
                 (FloatOp::Eq, Value::Float(fa), Some(Sym::Const(Value::Float(fb)))) => {
@@ -4333,7 +4346,10 @@ impl<'a> LowerCtx<'a> {
                         }),
                     }),
                 };
-                Ok(Sym::Expr(PExpr::Let { var: v, val: Box::new(ea), body: Box::new(body) }, ret_ty))
+                Ok(Sym::Expr(
+                    PExpr::Let { var: v, val: Box::new(ea), body: Box::new(body) },
+                    ret_ty,
+                ))
             }
             TextOp::Lt | TextOp::Le | TextOp::Gt | TextOp::Ge
                 if matches!(self.program.ty(args[0].ty), Type::Char) =>
@@ -7712,9 +7728,8 @@ impl<'a> LowerCtx<'a> {
             )),
             Pattern::Float(_) => Err(Ineligible::new("f8 and f64 require CPU checking")),
             Pattern::Rational(r) => {
-                let bits = pack_rational_u64(*r).ok_or_else(|| {
-                    Ineligible::new("rational pattern exceeds 32-bit GPU range")
-                })?;
+                let bits = pack_rational_u64(*r)
+                    .ok_or_else(|| Ineligible::new("rational pattern exceeds 32-bit GPU range"))?;
                 Ok((
                     Some(PExpr::Bin {
                         op: PBinOp::Eq,
