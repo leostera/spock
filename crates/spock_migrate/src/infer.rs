@@ -2747,43 +2747,116 @@ fn infer_const_expr_ty(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ConstIntExpr {
+    Int(i64),
+    Const(String),
+    Add(Box<ConstIntExpr>, Box<ConstIntExpr>),
+    Sub(Box<ConstIntExpr>, Box<ConstIntExpr>),
+    Mul(Box<ConstIntExpr>, Box<ConstIntExpr>),
+}
+
+impl ConstIntExpr {
+    fn parse(
+        expr: &Expr,
+        defs: &HashMap<String, &OpDef>,
+        env: &TypeEnv,
+        depth: usize,
+    ) -> Option<Self> {
+        if depth > 32 {
+            return None;
+        }
+        match &expr.kind {
+            ExprKind::Int(n) => Some(Self::Int(*n)),
+            ExprKind::Ident(s) => {
+                if let Some(c) = env.consts.get(s) {
+                    // Opaque model values (such as PlusCal process IDs) are not integers.
+                    return (!matches!(c.ty, Ty::Atom(_)))
+                        .then(|| Self::Const(c.spock_name.clone()));
+                }
+                if let Some(d) = defs.get(s)
+                    && !d.is_recursive
+                    && d.params.is_empty()
+                {
+                    return Self::parse(&d.body, defs, env, depth + 1);
+                }
+                None
+            }
+            ExprKind::Infix(InfixOp::Add, a, b) => Some(Self::Add(
+                Box::new(Self::parse(a, defs, env, depth + 1)?),
+                Box::new(Self::parse(b, defs, env, depth + 1)?),
+            )),
+            ExprKind::Infix(InfixOp::Sub, a, b) => Some(Self::Sub(
+                Box::new(Self::parse(a, defs, env, depth + 1)?),
+                Box::new(Self::parse(b, defs, env, depth + 1)?),
+            )),
+            ExprKind::Infix(InfixOp::Mul, a, b) => Some(Self::Mul(
+                Box::new(Self::parse(a, defs, env, depth + 1)?),
+                Box::new(Self::parse(b, defs, env, depth + 1)?),
+            )),
+            _ => None,
+        }
+    }
+
+    fn eval(&self) -> Option<i64> {
+        match self {
+            Self::Int(n) => Some(*n),
+            Self::Const(_) => None,
+            Self::Add(a, b) => a.eval()?.checked_add(b.eval()?),
+            Self::Sub(a, b) => a.eval()?.checked_sub(b.eval()?),
+            Self::Mul(a, b) => a.eval()?.checked_mul(b.eval()?),
+        }
+    }
+
+    fn prec(&self) -> u8 {
+        match self {
+            Self::Int(_) | Self::Const(_) => 3,
+            Self::Mul(_, _) => 2,
+            Self::Add(_, _) | Self::Sub(_, _) => 1,
+        }
+    }
+
+    fn render(&self) -> String {
+        match self {
+            Self::Int(n) => n.to_string(),
+            Self::Const(s) => s.clone(),
+            Self::Add(a, b) => {
+                let rhs = if b.prec() <= 1 { format!("({})", b.render()) } else { b.render() };
+                format!("{} + {rhs}", a.render())
+            }
+            Self::Sub(a, b) => {
+                let rhs = if b.prec() <= 1 { format!("({})", b.render()) } else { b.render() };
+                format!("{} - {rhs}", a.render())
+            }
+            Self::Mul(a, b) => {
+                let lhs = if a.prec() < 2 { format!("({})", a.render()) } else { a.render() };
+                let rhs = if b.prec() <= 2 { format!("({})", b.render()) } else { b.render() };
+                format!("{lhs} * {rhs}")
+            }
+        }
+    }
+
+    fn same_value(&self, other: &Self) -> bool {
+        match (self.eval(), other.eval()) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => self == other,
+            _ => false,
+        }
+    }
+
+    fn plus_one(&self) -> Option<Self> {
+        // A symbolic lower bound may be i64::MAX. Leave the set
+        // difference intact unless the successor is representable.
+        Some(Self::Int(self.eval()?.checked_add(1)?))
+    }
+}
+
 fn try_render_const_int_expr(
     expr: &Expr,
     defs: &HashMap<String, &OpDef>,
     env: &TypeEnv,
 ) -> Option<String> {
-    match &expr.kind {
-        ExprKind::Int(n) => Some(n.to_string()),
-        ExprKind::Ident(s) => {
-            if let Some(c) = env.consts.get(s) {
-                // A set of opaque model values is not an integer domain.
-                // In particular PlusCal's ProcSet can be a union of singletons.
-                return (!matches!(c.ty, Ty::Atom(_))).then(|| c.spock_name.clone());
-            }
-            if let Some(d) = defs.get(s)
-                && d.params.is_empty()
-            {
-                return try_render_const_int_expr(&d.body, defs, env);
-            }
-            None
-        }
-        ExprKind::Infix(InfixOp::Sub, a, b) => Some(format!(
-            "{} - {}",
-            try_render_const_int_expr(a, defs, env)?,
-            try_render_const_int_expr(b, defs, env)?
-        )),
-        ExprKind::Infix(InfixOp::Add, a, b) => Some(format!(
-            "{} + {}",
-            try_render_const_int_expr(a, defs, env)?,
-            try_render_const_int_expr(b, defs, env)?
-        )),
-        ExprKind::Infix(InfixOp::Mul, a, b) => Some(format!(
-            "{} * {}",
-            try_render_const_int_expr(a, defs, env)?,
-            try_render_const_int_expr(b, defs, env)?
-        )),
-        _ => None,
-    }
+    ConstIntExpr::parse(expr, defs, env, 0).map(|e| e.render())
 }
 
 fn discover_named_types(
@@ -3004,19 +3077,77 @@ pub(crate) fn try_range_type(
     defs: &HashMap<String, &OpDef>,
     env: &TypeEnv,
 ) -> Option<Ty> {
-    if let ExprKind::Infix(InfixOp::Range, lo, hi) = &expr.kind {
-        let lo_s = try_render_const_int_expr(lo, defs, env)?;
-        // Idiomatic Spock optimization: `0 .. N - 1` -> `0..N` (half-open)!
-        if let ExprKind::Infix(InfixOp::Sub, base, one) = &hi.kind
-            && matches!(one.kind, ExprKind::Int(1))
-        {
-            let hi_s = try_render_const_int_expr(base, defs, env)?;
-            return Some(Ty::Range { lo: lo_s, hi: hi_s, inclusive: false });
-        }
-        let hi_s = try_render_const_int_expr(hi, defs, env)?;
-        return Some(Ty::Range { lo: lo_s, hi: hi_s, inclusive: true });
+    // Follow references only inside a range difference. A bare alias
+    // must not acquire a new type or an independent numeric domain.
+    if !matches!(expr.kind, ExprKind::Infix(InfixOp::Range | InfixOp::SetMinus, _, _)) {
+        return None;
     }
-    None
+    let (lo, hi, inclusive) = try_range_expr_rec(expr, defs, env, 0)?;
+    Some(Ty::Range { lo: lo.render(), hi: hi.render(), inclusive })
+}
+
+fn try_range_expr_rec(
+    expr: &Expr,
+    defs: &HashMap<String, &OpDef>,
+    env: &TypeEnv,
+    depth: usize,
+) -> Option<(ConstIntExpr, ConstIntExpr, bool)> {
+    if depth > 16 {
+        return None;
+    }
+    match &expr.kind {
+        ExprKind::NatSet => {
+            if let Some(ov) = env.cfg_overrides.get("Nat")
+                && let Some(d) = defs.get(ov.as_str())
+                && d.params.is_empty()
+            {
+                return try_range_expr_rec(&d.body, defs, env, depth + 1);
+            }
+            None
+        }
+        ExprKind::Ident(name) => {
+            if let Some(ov) = env.cfg_overrides.get(name)
+                && let Some(d) = defs.get(ov.as_str())
+                && d.params.is_empty()
+            {
+                return try_range_expr_rec(&d.body, defs, env, depth + 1);
+            }
+            if let Some(d) = defs.get(name.as_str())
+                && !d.is_recursive
+                && d.params.is_empty()
+            {
+                return try_range_expr_rec(&d.body, defs, env, depth + 1);
+            }
+            None
+        }
+        ExprKind::Infix(InfixOp::Range, lo, hi) => {
+            let lo_e = ConstIntExpr::parse(lo, defs, env, 0)?;
+            // Idiomatic Spock optimization: `0 .. N - 1` -> `0..N` (half-open)!
+            if let ExprKind::Infix(InfixOp::Sub, base, one) = &hi.kind
+                && matches!(one.kind, ExprKind::Int(1))
+            {
+                let hi_e = ConstIntExpr::parse(base, defs, env, 0)?;
+                return Some((lo_e, hi_e, false));
+            }
+            let hi_e = ConstIntExpr::parse(hi, defs, env, 0)?;
+            Some((lo_e, hi_e, true))
+        }
+        ExprKind::Infix(InfixOp::SetMinus, base, removed) => {
+            let (lo_e, hi_e, inclusive) = try_range_expr_rec(base, defs, env, depth + 1)?;
+            let ExprKind::SetLit(items) = &removed.kind else {
+                return None;
+            };
+            let [item] = items.as_slice() else {
+                return None;
+            };
+            let item_e = ConstIntExpr::parse(item, defs, env, 0)?;
+            if !item_e.same_value(&lo_e) {
+                return None;
+            }
+            Some((lo_e.plus_one()?, hi_e, inclusive))
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn extract_string_set(
