@@ -3,6 +3,7 @@
 mod enabled;
 mod fixed_function;
 mod guard_order;
+mod init_fields;
 mod model_types;
 mod recursive_maps;
 
@@ -109,6 +110,8 @@ struct Emitter<'a> {
     extra_helpers: Vec<(String, String)>,
     /// Synthesized helper methods emitted inside `impl State` (`(name, full_source)`).
     state_extra_helpers: Vec<(String, String)>,
+    /// Predicate name to helper name and its ordered state arguments.
+    init_state_helpers: HashMap<String, (String, Vec<String>)>,
 }
 
 /// Scope context while emitting expressions inside a function/action.
@@ -116,6 +119,8 @@ struct Emitter<'a> {
 struct Scope {
     in_state_method: bool,
     in_init: bool,
+    /// Field arguments are distinct from TLA+ parameters that shadow a variable.
+    state_var_locals: HashMap<String, String>,
     print_depth: usize,
     in_step_prop: bool,
     /// Local variable renames: TLA+ name -> Spock name.
@@ -194,6 +199,7 @@ impl Scope {
         Self {
             in_state_method,
             in_init: false,
+            state_var_locals: HashMap::new(),
             print_depth: 0,
             in_step_prop: false,
             locals: HashMap::new(),
@@ -569,6 +575,7 @@ fn emit_layout(
         tree_root_helpers: BTreeMap::new(),
         extra_helpers: Vec::new(),
         state_extra_helpers: Vec::new(),
+        init_state_helpers: HashMap::new(),
     };
 
     let raw = em.render_file();
@@ -936,15 +943,6 @@ impl<'a> Emitter<'a> {
         if self.cfg.symmetry.is_none() {
             let mut used_consts: HashSet<String> =
                 self.env.consts.values().map(|c| c.spock_name.clone()).collect();
-            fn has_unknown(t: &Ty) -> bool {
-                match t {
-                    Ty::Unknown(_) | Ty::Var(_) => true,
-                    Ty::Set(x) | Ty::Seq(x) | Ty::Option(x) => has_unknown(x),
-                    Ty::Map(k, v) => has_unknown(k) || has_unknown(v),
-                    Ty::Tuple(ts) => ts.iter().any(has_unknown),
-                    _ => false,
-                }
-            }
             fn is_expensive_const_expr(e: &Expr) -> bool {
                 match &e.kind {
                     ExprKind::Choose { domain: Some(d), .. } => {
@@ -4753,6 +4751,15 @@ impl<'a> Emitter<'a> {
         }
         if post_state_guards.is_empty() {
             body_lines.push(format!("State {{ {} }}", fields.join(", ")));
+        } else if let Some(field_scope) =
+            self.try_prepare_init_state_helpers(&post_state_guards, &scope)
+        {
+            // Keep guard and assignment order. In particular, a failed
+            // guard must still suppress any later partial expressions.
+            for (guard, _) in post_state_guards {
+                body_lines.push(self.emit_init_guard(guard, &field_scope, false));
+            }
+            body_lines.push(format!("State {{ {} }}", fields.join(", ")));
         } else {
             let state = fresh_local_name("init_state", &scope);
             body_lines.push(format!("let {state} = State {{ {} }};", fields.join(", ")));
@@ -7822,6 +7829,9 @@ impl<'a> Emitter<'a> {
                     && self.env.ops.get(name).is_some_and(|s| s.uses_state && s.params.is_empty())
                     && let Some(&sub) = self.defs.get(name.as_str())
                 {
+                    if let Some(call) = self.init_helper_call(name, &[], scope) {
+                        return call;
+                    }
                     return format!("({})", self.emit_expr(&sub.body, scope, expected));
                 }
                 // `Init` is an `action` in Spock; inline its predicate body when referenced in a fn!
@@ -9569,6 +9579,9 @@ impl<'a> Emitter<'a> {
         }
         if let Some(l) = scope.locals.get(name) {
             return l.clone();
+        }
+        if let Some(local) = scope.state_var_locals.get(name) {
+            return local.clone();
         }
         if self.env.sentinels.contains_key(name) {
             return "None".into();
@@ -12842,6 +12855,9 @@ impl<'a> Emitter<'a> {
                 && !is_action_expr(&def.body, self.env)
             {
                 return self.inline_print_helper(def, args, scope, expected);
+            }
+            if let Some(call) = self.init_helper_call(fname, args, scope) {
+                return call;
             }
             // Inline structurally-polymorphic pure operators AND state-reading helpers called
             // inside `Init` (e.g. `ChooseFreeNode` -> `IsFree(n)` in btree)!
@@ -16997,6 +17013,16 @@ fn integer_sum_args(domain: &Expr) -> [Expr; 3] {
         body: Box::new(Expr::new(add, span)),
     };
     [Expr::new(lambda, span), Expr::new(ExprKind::Int(0), span), domain.clone()]
+}
+
+fn has_unknown(t: &Ty) -> bool {
+    match t {
+        Ty::Unknown(_) | Ty::Var(_) => true,
+        Ty::Set(x) | Ty::Seq(x) | Ty::Option(x) => has_unknown(x),
+        Ty::Map(k, v) => has_unknown(k) || has_unknown(v),
+        Ty::Tuple(ts) => ts.iter().any(has_unknown),
+        _ => false,
+    }
 }
 
 fn fresh_local_name(raw: &str, scope: &Scope) -> String {
