@@ -3526,6 +3526,13 @@ fn type_from_set_expr(
                     || matches!((a, b), (Ty::Tuple(xs), Ty::Tuple(ys)) if xs.len() != ys.len())
             };
             if is_heterogeneous_pair(&lt, &rt) {
+                // The named sum hides its payload from the later storage
+                // widening pass. An unchecked TypeOK supplies only its shape.
+                let (mut lt, mut rt) = (lt, rt);
+                if solver.unchecked_record_hint {
+                    widen_inferred_numbers(&mut lt, &env.aliases);
+                    widen_inferred_numbers(&mut rt, &env.aliases);
+                }
                 return find_or_create_sum_type(&lt, &rt, hint_name, env);
             }
             // Unification prefers a specific range over Int or an unresolved
