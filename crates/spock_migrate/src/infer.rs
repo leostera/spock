@@ -278,6 +278,8 @@ pub struct Diagnostic {
 /// Complete inferred type environment for a migrated module.
 #[derive(Clone, Debug, Default)]
 pub struct TypeEnv {
+    /// Unconfigured variable memberships in source traversal order.
+    pub(crate) unchecked_hints: usize,
     pub atom_types: BTreeMap<String, AtomTypeInfo>,
     pub aliases: BTreeMap<String, Ty>,
     /// Named TLA+ set definitions that correspond to a Spock type (e.g. `Node` -> `Ty::Alias("Node")`,
@@ -1158,14 +1160,22 @@ pub(super) fn infer_with_string_enums(
     cfg: &TlcConfig,
     string_enums: bool,
 ) -> TypeEnv {
-    infer_layout(module, cfg, string_enums, false)
+    infer_layout(module, cfg, string_enums, false, &BTreeSet::new())
 }
 
 // After specializing configured branches, the dead code that revealed a
 // shared domain may be gone. Give model values one carrier, preserving the
 // explicitly configured subsets and leaving sentinels to Option lowering.
 pub(super) fn infer_specialized(module: &TlaModule, cfg: &TlcConfig) -> TypeEnv {
-    infer_layout(module, cfg, false, true)
+    infer_layout(module, cfg, false, true, &BTreeSet::new())
+}
+
+pub(super) fn infer_without_hints(
+    module: &TlaModule,
+    cfg: &TlcConfig,
+    ignored: &BTreeSet<usize>,
+) -> TypeEnv {
+    infer_layout(module, cfg, true, false, ignored)
 }
 
 fn infer_layout(
@@ -1173,6 +1183,7 @@ fn infer_layout(
     cfg: &TlcConfig,
     string_enums: bool,
     shared_atoms: bool,
+    ignored: &BTreeSet<usize>,
 ) -> TypeEnv {
     let mut env = TypeEnv::default();
     let mut solver = Solver::new(string_enums);
@@ -1445,6 +1456,7 @@ fn infer_layout(
             &var_set,
             &mut env,
             &mut solver,
+            ignored,
             // Field bounds run before user invariants. Bounds from a
             // later invariant must stay inside that predicate so they
             // cannot hide an earlier failure or evaluation error.
@@ -4173,16 +4185,38 @@ fn extract_typeok_constraints(
     var_set: &HashSet<String>,
     env: &mut TypeEnv,
     solver: &mut Solver,
+    ignored: &BTreeSet<usize>,
     checked: bool,
 ) {
     for c in split_conjuncts(expr) {
+        // Number candidates even on retries so ignoring one never renumbers
+        // the rest. A configured invariant is never optional, even when its
+        // bounds cannot be stored on the state (checked == false).
+        if solver.unchecked_record_hint
+            && let ExprKind::Infix(InfixOp::In | InfixOp::SubsetEq, lhs, _) = &c.kind
+            && matches!(&lhs.kind, ExprKind::Ident(v) if var_set.contains(v))
+        {
+            let hint = env.unchecked_hints;
+            env.unchecked_hints += 1;
+            if ignored.contains(&hint) {
+                continue;
+            }
+        }
         match &c.kind {
             // Recursively expand sub-type-invariants (e.g. `InChan_TypeInvariant` in `InnerFIFO`).
             ExprKind::Ident(name) if is_type_invariant_name(name) => {
                 if let Some(sub_def) = defs.get(name)
                     && sub_def.params.is_empty()
                 {
-                    extract_typeok_constraints(&sub_def.body, defs, var_set, env, solver, checked);
+                    extract_typeok_constraints(
+                        &sub_def.body,
+                        defs,
+                        var_set,
+                        env,
+                        solver,
+                        ignored,
+                        checked,
+                    );
                 }
             }
             ExprKind::Infix(InfixOp::In, lhs, rhs) => {

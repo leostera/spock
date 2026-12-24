@@ -145,3 +145,40 @@ fn migrate_unchecked_union_of_tuples_does_not_narrow_its_payload() {
     assert!(matches!(report.outcome, Outcome::InvariantViolated { .. }), "{report:?}\n{code}");
     assert_eq!(report.depth, 2, "{code}");
 }
+
+#[test]
+fn migrate_drops_only_the_unchecked_hints_that_are_wrong() {
+    // `args` needs its shape from `Mapping!TypeOK`, and `bad` and `worse` are integers whatever
+    // the unchecked `TypeInvariant` says of them.
+    let with_bad = TREE
+        .replace("VARIABLES args,", "VARIABLES bad, worse, args,")
+        .replace("vars == <<args,", "vars == <<bad, worse, args,")
+        .replace("Init == args", "Init == bad = 3 /\\ worse = 3 /\\ args")
+        .replace("UNCHANGED dict", "UNCHANGED <<bad, worse, dict>>")
+        .replace("UNCHANGED <<args,", "UNCHANGED <<bad, worse, args,");
+    let hints = [
+        "bad \\in BOOLEAN",
+        "bad \\in Seq(1..2)",
+        "bad \\in BOOLEAN /\\ worse \\in Seq(1..2)",
+        "bad \\in BOOLEAN /\\ args \\in BOOLEAN",
+    ];
+    // Unrelated variables, and then ones whose wrong hints agree with each other.
+    let related = with_bad.replace(
+        "UNCHANGED <<bad, worse, args, dict>>",
+        "UNCHANGED <<args, dict>> /\\ bad' = worse /\\ worse' = bad",
+    );
+    assert_ne!(related, with_bad);
+    let cases = hints
+        .map(|hint| (&with_bad, hint))
+        .into_iter()
+        .chain([(&related, "bad \\in BOOLEAN /\\ worse \\in BOOLEAN")]);
+    for (tree, hint) in cases {
+        let tree = tree.replace("Mapping ==", &format!("TypeInvariant == {hint}\nMapping =="));
+        let (code, report) =
+            migrate_modules_and_check("wrong_hint", &[("Tree", &tree), ("Store", STORE)], TREE_CFG);
+        assert_eq!(report.outcome, Outcome::Ok, "{hint}:\n{code}");
+        assert_eq!((report.distinct, report.depth), TREE_COUNTS, "{hint}:\n{code}");
+        assert!(code.contains("args: Option<ArgsVal>,"), "{hint}:\n{code}");
+        assert!(code.contains("bad: Int,"), "{hint}:\n{code}");
+    }
+}

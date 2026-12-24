@@ -250,6 +250,53 @@ pub(super) fn emit_configured(
     output
 }
 
+/// An unused TypeOK can supply the only usable layout for one variable
+/// and contradict the assignments to another. Change inference seeds only,
+/// keeping every definition, predicate and configured obligation in place.
+/// Only replace the original diagnostics with a clean, typechecked model.
+fn retry_unchecked_hints(
+    module: &TlaModule,
+    cfg: &TlcConfig,
+    opts: &EmitOptions,
+    hints: usize,
+    errors: usize,
+) -> Option<EmitOutput> {
+    let emit = |ignored: &BTreeSet<usize>| {
+        let env = crate::infer::infer_without_hints(module, cfg, ignored);
+        emit_layout(module, cfg, &env, opts, None)
+    };
+    let improve = |mut ignored: BTreeSet<usize>, mut best: usize| {
+        for hint in 0..hints {
+            let mut candidate = ignored.clone();
+            if !candidate.remove(&hint) {
+                candidate.insert(hint);
+            }
+            let result = emit(&candidate);
+            if result.typecheck_errors.is_empty() && result.diagnostics.is_empty() {
+                return Some(result);
+            }
+            if result.typecheck_errors.len() < best {
+                (ignored, best) = (candidate, result.typecheck_errors.len());
+            }
+        }
+        None
+    };
+    if let Some(result) = improve(BTreeSet::new(), errors) {
+        return Some(result);
+    }
+    // Two wrong hints can agree with each other. Start without either
+    // and restore only hints that reduce the number of type errors.
+    if hints == 1 {
+        return None;
+    }
+    let ignored = (0..hints).collect();
+    let none = emit(&ignored);
+    if none.typecheck_errors.is_empty() && none.diagnostics.is_empty() {
+        return Some(none);
+    }
+    improve(ignored, none.typecheck_errors.len())
+}
+
 /// Use the same left-biased union for executable expressions and configured
 /// constants. Keep each operand outside the comprehension so it runs once.
 pub(crate) fn render_function_override(l: &str, r: &str, args: &str, key: &str) -> String {
@@ -716,6 +763,15 @@ fn emit_layout(
                 return retry;
             }
         }
+    }
+    if original.is_some()
+        && !typecheck_errors.is_empty()
+        && em.unsupported_errors.is_empty()
+        && env.unchecked_hints > 0
+        && let Some(retry) =
+            retry_unchecked_hints(module, cfg, opts, env.unchecked_hints, typecheck_errors.len())
+    {
+        return retry;
     }
     typecheck_errors.extend(em.unsupported_errors);
 
