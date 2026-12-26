@@ -58,32 +58,43 @@ impl Mdp {
     /// The outer index is the source state, including states with no enabled
     /// choices. An empty enabled support is invalid, not a deadlock or a stutter.
     pub fn new(rows: &[Vec<Choice>]) -> Result<Self, InvalidMdp> {
-        let mut mdp = Self {
-            enabled_counts: vec![0; rows.len()],
-            choice_sources: Vec::new(),
-            incoming_choices: vec![Vec::new(); rows.len()],
-        };
+        let mut mdp = Self::empty(rows.len());
         for (state, choices) in rows.iter().enumerate() {
-            for (choice, candidate) in choices.iter().enumerate() {
-                let Choice::Enabled(outcomes) = candidate else {
-                    continue;
-                };
-                if outcomes.is_empty() {
-                    return Err(InvalidMdp::EmptySupport { state, choice });
-                }
-                let id = mdp.choice_sources.len();
-                mdp.choice_sources.push(state);
-                mdp.enabled_counts[state] += 1;
-                for &outcome in outcomes {
-                    let incoming = mdp
-                        .incoming_choices
-                        .get_mut(outcome)
-                        .ok_or(InvalidMdp::UnknownOutcome { state, choice, outcome })?;
-                    incoming.push(id);
-                }
-            }
+            mdp.add_row(state, choices)?;
         }
         Ok(mdp)
+    }
+
+    pub(crate) fn empty(states: usize) -> Self {
+        Self {
+            enabled_counts: vec![0; states],
+            choice_sources: Vec::new(),
+            incoming_choices: vec![Vec::new(); states],
+        }
+    }
+
+    /// Build the reverse index as each source is replayed. The caller may
+    /// discard its supports immediately and must discard the MDP on error.
+    pub(crate) fn add_row(&mut self, state: usize, choices: &[Choice]) -> Result<(), InvalidMdp> {
+        for (choice, candidate) in choices.iter().enumerate() {
+            let Choice::Enabled(outcomes) = candidate else {
+                continue;
+            };
+            if outcomes.is_empty() {
+                return Err(InvalidMdp::EmptySupport { state, choice });
+            }
+            let id = self.choice_sources.len();
+            self.choice_sources.push(state);
+            self.enabled_counts[state] += 1;
+            for &outcome in outcomes {
+                let incoming = self
+                    .incoming_choices
+                    .get_mut(outcome)
+                    .ok_or(InvalidMdp::UnknownOutcome { state, choice, outcome })?;
+                incoming.push(id);
+            }
+        }
+        Ok(())
     }
 
     /// Compute all three qualitative regions in time linear in the size of the MDP.

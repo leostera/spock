@@ -27,6 +27,19 @@ fn disabled_choices_do_not_create_stuttering_or_failures() {
 }
 
 #[test]
+fn streamed_rows_keep_forward_references_distinct_from_deadlocks() {
+    let mut mdp = Mdp::empty(4);
+    mdp.add_row(0, &[Enabled(vec![1, 2])]).unwrap();
+    mdp.add_row(1, &[]).unwrap();
+    mdp.add_row(2, &[Enabled(vec![2, 3])]).unwrap();
+    mdp.add_row(3, &[Disabled]).unwrap();
+    let hit = mdp.reachability(|s| s == 3);
+    assert_eq!(hit.positively_exists, [true, false, true, true]);
+    assert_eq!(hit.positively_all, [true, false, true, true]);
+    assert_eq!(hit.almost_surely, [false, false, true, true]);
+}
+
+#[test]
 fn random_retry_differs_from_demonic_stutter() {
     let random = Mdp::new(&[vec![Enabled(vec![0, 1])], vec![]]).unwrap();
     let demonic = Mdp::new(&[vec![Enabled(vec![0]), Enabled(vec![1])], vec![]]).unwrap();

@@ -82,11 +82,11 @@ impl Search<'_, '_> {
         let shared = self.shared;
         let compiled = shared.compiled;
         let numbers: HashMap<_, _> = ids.iter().enumerate().map(|(n, &id)| (id, n)).collect();
-        let mut rows = Vec::with_capacity(ids.len());
+        let mut mdp = Mdp::empty(ids.len());
         let mut budget = MAX_OUTCOMES;
         let mut cur_buf = Vec::new();
         let mut pack_buf = vec![Word::FALSE; shared.packer.as_ref().map_or(0, |p| p.packed_words)];
-        for &source in ids {
+        for (state, &source) in ids.iter().enumerate() {
             // SAFETY: the completed search's frontiers name published entries.
             let cur = unsafe { shared.read_state(source, &mut cur_buf) };
             let mut row = Row::default();
@@ -117,9 +117,9 @@ impl Search<'_, '_> {
                     Ok(true)
                 })
                 .map_err(|err| err.context("probability choices"))?;
-            rows.push(row.choices);
+            mdp.add_row(state, &row.choices).map_err(|err| Error::new(err.to_string()))?;
         }
-        Mdp::new(&rows).map_err(|err| Error::new(err.to_string()))
+        Ok(mdp)
     }
 }
 
