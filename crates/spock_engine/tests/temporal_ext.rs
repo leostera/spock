@@ -2196,6 +2196,79 @@ fn guarantees_intersects_integer_predicates_only_within_a_single_letter() {
 }
 
 #[test]
+fn integer_guards_preserve_boolean_structure_across_closures_and_fields() {
+    let src = r#"
+        struct State { n: Nat, x: Int }
+        impl State {
+            action init() -> State { Self { n: 0, x: 0 } }
+            action next(self) -> State { self }
+        }
+        fn impossible() -> Temporal {
+            guarantees(fn(s: State){true}, eventually(fn(s: State){s.n<2} && fn(s: State){s.n>=2}))
+        }
+        fn not_implies() -> Temporal {
+            guarantees(fn(s: State){true}, eventually(!(fn(s: State){s.n<2} ==> fn(s: State){s.n<=2})))
+        }
+        fn fields() -> Temporal {
+            guarantees(fn(s: State){true}, eventually(fn(s: State){
+                (s.n<2 && s.n>=2) || (s.x<0 && s.x>=0)
+            }))
+        }
+        fn restricted() -> Temporal {
+            guarantees(fn(s: State){true}, always(fn(s: State){s.n==0} || fn(s: State){s.n==2}) &&
+                eventually(fn(s: State){s.n==1}))
+        }
+        fn vacuous() -> Temporal {
+            guarantees(!(fn(s: State){s.n<2} || fn(s: State){s.n>=2}), fn(s: State){false})
+        }
+        fn different() -> Temporal {
+            guarantees(fn(s: State){true}, eventually(fn(s: State){s.n<2} && fn(s: State){s.x>=2}))
+        }
+        fn move_later() -> Temporal {
+            guarantees(fn(s: State){true}, eventually(fn(s: State,t: State){s.n<2 && t.n>=2}))
+        }
+        model ok { init=State::init; next=State::next; properties=[vacuous,different,move_later]; }
+        model bad { ..ok; properties=[impossible]; }
+        model multiple { ..ok; properties=[fields]; }
+        model negated { ..ok; properties=[not_implies]; }
+        model gap { ..ok; properties=[restricted]; }
+    "#;
+    assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
+    for model in ["bad", "multiple", "negated", "gap"] {
+        let r = run_both_backends(src, model);
+        assert!(
+            matches!(r.outcome, Outcome::TemporalViolated { ending: Ending::Prefix, .. }),
+            "{model}: {:?}",
+            r.outcome
+        );
+    }
+}
+
+#[test]
+fn integer_guard_keeps_the_last_bit_of_a_full_partition() {
+    // The lower endpoint plus 63 singleton cuts fill the entire mask.
+    let src = r#"
+        struct State { n: Nat }
+        impl State {
+            action init() -> State { Self { n: 0 } }
+            action next(self) -> State { self }
+        }
+        fn tail() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State) { CONDITION }))
+        }
+        model m { init=State::init; next=State::next; properties=[tail]; }
+    "#;
+    let guard = (0..63).map(|k| format!("s.n != {k}")).collect::<Vec<_>>().join(" && ");
+    let possible = src.replace("CONDITION", &guard);
+    assert_eq!(run_both_backends(&possible, "m").outcome, Outcome::Ok);
+    let impossible = src.replace("CONDITION", &format!("{guard} && s.n <= 62"));
+    assert!(matches!(
+        run_both_backends(&impossible, "m").outcome,
+        Outcome::TemporalViolated { .. }
+    ));
+}
+
+#[test]
 fn guarantees_checks_multiple_integer_bounds_on_one_projection() {
     let src = r#"
         struct State { x: Int, y: Int }

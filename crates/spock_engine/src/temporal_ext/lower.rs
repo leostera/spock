@@ -1,7 +1,11 @@
 //! Lowering for `Temporal::Guarantees`, `Temporal::ExistsVar`, and `Temporal::ForallVar`
 //! (RFD0027 Phase 1 and Phase 2).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+mod integer;
+pub(super) use integer::IntegerGuard;
+use integer::{IntegerComparison, integer_comparison};
+
+use std::collections::{HashMap, HashSet};
 
 use spock_ir::{
     BinOp, Domain, Expr, ExprKind, FnId, Function, Local, LocalId, Program, Property, Temporal, Ty,
@@ -52,7 +56,7 @@ pub(crate) struct AtomChecks {
     pub domain: Option<FnId>,
     pub atoms: HashMap<FnId, AtomCheck>,
     /// Total one-field predicates that share a valuation within one label.
-    pub integer: HashMap<FnId, IntegerGuard>,
+    pub(super) integer: HashMap<FnId, IntegerGuard>,
 }
 
 /// Body of a `forall_var` quantifier (evaluated on the `S x T` product graph).
@@ -858,261 +862,6 @@ fn domain_reads_param(
     }
 }
 
-enum IntegerComparison {
-    Constant(bool),
-    Field(IntegerGuard),
-}
-
-/// A truth mask over a single integer projection. The indices leading from
-/// State to that field identify the same projection across distinct closures.
-#[derive(Debug)]
-pub(crate) struct IntegerGuard {
-    path: Vec<u32>,
-    lo: i128,
-    hi: i128,
-    cuts: Vec<i128>,
-    accepted: u64,
-}
-
-impl IntegerGuard {
-    /// A conjunction can change truth only at a member's cut. Test the
-    /// lower endpoint and those cuts, separately for each field. Do not
-    /// combine predicates from different letters of the behavior.
-    pub(crate) fn compatible<'a>(tests: impl Iterator<Item = (&'a Self, bool)>) -> bool {
-        let mut groups: HashMap<&[u32], Vec<_>> = HashMap::new();
-        for (guard, sign) in tests {
-            groups.entry(&guard.path).or_default().push((guard, sign));
-        }
-        groups.values().all(|group| {
-            if group.len() < 2 {
-                return true;
-            }
-            let first = group[0].0;
-            let cuts = group.iter().flat_map(|(g, _)| g.cuts.iter().copied());
-            std::iter::once(first.lo).chain(cuts).any(|x| {
-                first.lo <= x
-                    && x <= first.hi
-                    && group.iter().all(|(g, sign)| {
-                        let slot = g.cuts.partition_point(|&k| k <= x);
-                        (g.accepted & (1 << slot) != 0) == *sign
-                    })
-            })
-        })
-    }
-}
-
-/// Analyze total projections and integer literals without enumerating State.
-fn integer_comparison(program: &Program, atom: &Temporal) -> Option<IntegerComparison> {
-    if let Temporal::Not(inner) = atom {
-        return Some(match integer_comparison(program, inner)? {
-            IntegerComparison::Constant(v) => IntegerComparison::Constant(!v),
-            IntegerComparison::Field(mut guard) => {
-                guard.accepted = !guard.accepted;
-                IntegerComparison::Field(guard)
-            }
-        });
-    }
-    const LT: u64 = 1;
-    const EQ: u64 = 2;
-    const GT: u64 = 4;
-
-    fn same_path(x: &Expr, y: &Expr) -> bool {
-        match (&x.kind, &y.kind) {
-            (ExprKind::Int(a), ExprKind::Int(b)) => a == b,
-            (ExprKind::Local(a), ExprKind::Local(b)) => a == b,
-            (ExprKind::Field(a, i), ExprKind::Field(b, j))
-            | (ExprKind::Component(a, i), ExprKind::Component(b, j)) => i == j && same_path(a, b),
-            _ => false,
-        }
-    }
-
-    fn literal(e: &Expr) -> Option<i128> {
-        match &e.kind {
-            ExprKind::Int(k) => Some(i128::from(*k)),
-            ExprKind::Unary(spock_ir::UnOp::Neg, inner) => {
-                let ExprKind::Int(k) = inner.kind else { return None };
-                Some(i128::from(k.checked_neg()?))
-            }
-            _ => None,
-        }
-    }
-
-    // Reading a range widens it to Int. Recover its actual bounds from the
-    // declaration, including fields of nested structures and tuple components.
-    fn bounds(program: &Program, e: &Expr) -> Option<(i128, i128)> {
-        if let Some(k) = literal(e) {
-            return Some((k, k));
-        }
-        if !same_path(e, e) {
-            return None;
-        }
-        let ty = match &e.kind {
-            ExprKind::Field(base, i) => {
-                let Type::Def(id) = program.ty(base.ty) else { return None };
-                let TypeDefKind::Struct(fields) = &program.def(*id).kind else { return None };
-                fields.get(*i as usize)?.ty
-            }
-            ExprKind::Component(base, i) => {
-                let Type::Tuple(items) = program.ty(base.ty) else { return None };
-                *items.get(*i as usize)?
-            }
-            _ => e.ty,
-        };
-        match program.ty(ty) {
-            Type::Nat => Some((0, i128::MAX)),
-            Type::Int => Some((i128::MIN, i128::MAX)),
-            Type::Range { lo, hi } => {
-                let lo = i128::from(range_bound(program, *lo)?);
-                let hi = i128::from(range_bound(program, *hi)?);
-                (lo <= hi).then_some((lo, hi))
-            }
-            _ => None,
-        }
-    }
-
-    fn orders(program: &Program, x: &Expr, y: &Expr) -> Option<u64> {
-        if same_path(x, y) {
-            return Some(EQ);
-        }
-        let (a, b) = bounds(program, x)?;
-        let (c, d) = bounds(program, y)?;
-        let mut possible = 0;
-        if a < d {
-            possible |= LT;
-        }
-        if a <= d && c <= b {
-            possible |= EQ;
-        }
-        if b > c {
-            possible |= GT;
-        }
-        Some(possible)
-    }
-
-    // Each bit represents one possible ordering or one interval of integers.
-    fn mask<'a>(
-        program: &Program,
-        e: &'a Expr,
-        compare: &mut impl FnMut(BinOp, &'a Expr, &'a Expr) -> Option<u64>,
-    ) -> Option<u64> {
-        if let ExprKind::Unary(spock_ir::UnOp::Not, sub) = &e.kind {
-            return Some(!mask(program, sub, compare)?);
-        }
-        let ExprKind::Binary(op, x, y) = &e.kind else { return None };
-        match op {
-            BinOp::And => return Some(mask(program, x, compare)? & mask(program, y, compare)?),
-            BinOp::Or => return Some(mask(program, x, compare)? | mask(program, y, compare)?),
-            _ => {}
-        }
-        if !matches!(program.ty(x.ty), Type::Int | Type::Nat | Type::Range { .. }) {
-            return None;
-        }
-        compare(*op, x, y)
-    }
-
-    fn compare(op: BinOp, (lt, eq, gt): (u64, u64, u64)) -> Option<u64> {
-        Some(match op {
-            BinOp::Lt => lt,
-            BinOp::Le => lt | eq,
-            BinOp::Gt => gt,
-            BinOp::Ge => gt | eq,
-            BinOp::Eq => eq,
-            BinOp::Ne => lt | gt,
-            _ => return None,
-        })
-    }
-
-    let (Temporal::State(f, args) | Temporal::Step(f, args)) = atom else { return None };
-    if !args.is_empty() {
-        return None;
-    }
-    let body = &program.fns[f.index()].body;
-    let mut pair = None;
-    if let Some(accepted) = mask(program, body, &mut |op, x, y| {
-        let (a, b) = *pair.get_or_insert((x, y));
-        if same_path(x, a) && same_path(y, b) {
-            compare(op, (LT, EQ, GT))
-        } else if same_path(x, b) && same_path(y, a) {
-            compare(op, (GT, EQ, LT))
-        } else {
-            None
-        }
-    }) {
-        let (x, y) = pair?;
-        let possible = orders(program, x, y).unwrap_or(LT | EQ | GT);
-        let matching = accepted & possible;
-        if matching == 0 || matching == possible {
-            return Some(IntegerComparison::Constant(matching != 0));
-        }
-    }
-
-    // Different paths may appear in one formula. Their comparisons
-    // can still have definite truth values on the declared domains.
-    if let Some(value) = mask(program, body, &mut |op, x, y| {
-        let possible = orders(program, x, y)?;
-        let matching = possible & compare(op, (LT, EQ, GT))?;
-        (matching == 0 || matching == possible)
-            .then_some(matching)
-            .map(|m| if m == 0 { 0 } else { u64::MAX })
-    }) {
-        return Some(IntegerComparison::Constant(value != 0));
-    }
-
-    // Comparing one projection to k can change truth only at k or k + 1.
-    // Widen before adding. Reserve bit zero for values below the first cut.
-    let mut cuts = BTreeSet::new();
-    body.visit(&mut |e| {
-        if cuts.len() < 64
-            && let Some(k) = literal(e)
-        {
-            cuts.insert(k);
-            cuts.insert(k + 1);
-        }
-    });
-    if cuts.is_empty() || cuts.len() >= 64 {
-        return None;
-    }
-    let cuts: Vec<_> = cuts.into_iter().collect();
-    let mut path = None;
-    let accepted = mask(program, body, &mut |op, x, y| {
-        let (p, k, reversed) = match (literal(x), literal(y)) {
-            (None, Some(k)) => (x, k, false),
-            (Some(k), None) => (y, k, true),
-            _ => return None,
-        };
-        if !same_path(p, path.get_or_insert(p)) {
-            return None;
-        }
-        let eq = 1u64 << (1 + cuts.binary_search(&k).ok()?);
-        let lt = eq - 1;
-        let gt = !(lt | eq); // Unused high bits duplicate the last interval.
-        compare(op, if reversed { (gt, eq, lt) } else { (lt, eq, gt) })
-    })?;
-    let (lo, hi) = bounds(program, path?)?;
-    let first = cuts.partition_point(|&k| k <= lo);
-    let last = cuts.partition_point(|&k| k <= hi);
-    let possible = (u64::MAX << first) & (u64::MAX >> (63 - last));
-    let matching = accepted & possible;
-    if matching == 0 || matching == possible {
-        return Some(IntegerComparison::Constant(matching != 0));
-    }
-    // Only state predicates share one valuation at this point. Step
-    // predicates can also constrain the *next* valuation.
-    if !matches!(atom, Temporal::State(..)) {
-        return None;
-    }
-    let mut e = path?;
-    let mut indices = Vec::new();
-    while let ExprKind::Field(base, i) | ExprKind::Component(base, i) = &e.kind {
-        indices.push(*i);
-        e = base;
-    }
-    if !matches!(e.kind, ExprKind::Local(LocalId(0))) || indices.is_empty() {
-        return None;
-    }
-    Some(IntegerComparison::Field(IntegerGuard { path: indices, lo, hi, cuts, accepted }))
-}
-
 /// Checks for obvious syntactic contradictions (`false` or `P && !P`) in init conjuncts.
 fn is_syntactic_contradiction(program: &Program, parts: &[Temporal]) -> bool {
     let mut flat = Vec::new();
@@ -1197,7 +946,9 @@ fn range_bound(program: &Program, id: spock_ir::ConstId) -> Option<i64> {
             }
             ExprKind::Int(k) => return k.checked_sub(offset),
             ExprKind::Unary(spock_ir::UnOp::Neg, x) => {
-                let ExprKind::Int(k) = x.kind else { return None };
+                let ExprKind::Int(k) = x.kind else {
+                    return None;
+                };
                 return k.checked_neg()?.checked_sub(offset);
             }
             _ => return None,
