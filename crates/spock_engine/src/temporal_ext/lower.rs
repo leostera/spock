@@ -552,9 +552,9 @@ fn compile_safety_spec(
     let init_reads_state = init.is_some_and(|f| fn_reads_state(program, f))
         || inv.is_some_and(|f| fn_reads_state(program, f));
 
-    let mut combined_init_parts = raw.inits.clone();
-    combined_init_parts.extend(raw.invs.iter().cloned());
-    let init_const_false = is_syntactic_contradiction(program, &combined_init_parts);
+    // Only the environment of a guarantee needs a witness for the
+    // empty prefix. Inspect its existing conjuncts without cloning them.
+    let init_const_false = build_sat_check && is_syntactic_contradiction(program, raw);
 
     let init_sat = if build_sat_check
         && !init_const_false
@@ -863,9 +863,9 @@ fn domain_reads_param(
 }
 
 /// Checks for obvious syntactic contradictions (`false` or `P && !P`) in init conjuncts.
-fn is_syntactic_contradiction(program: &Program, parts: &[Temporal]) -> bool {
+fn is_syntactic_contradiction(program: &Program, raw: &RawSafetySpec) -> bool {
     let mut flat = Vec::new();
-    for p in parts {
+    for p in raw.inits.iter().chain(&raw.invs) {
         flatten_and(p, &mut flat);
     }
     let mut guards = Vec::new();
