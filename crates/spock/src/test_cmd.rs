@@ -1432,19 +1432,35 @@ fn run_drive_mode(
                         Some(probe_args),
                         &probe_resp,
                     );
-                    ndjson_lines.push(event_json.clone());
+                    let event = match spock_types::trace_json_event(
+                        program,
+                        "<drive>",
+                        &event_json,
+                        (ndjson_lines.len() + 1) as u32,
+                        false,
+                    ) {
+                        Ok(event) => event,
+                        Err(diag) => {
+                            driver.quit();
+                            let rendered =
+                                spock_report::diagnostics(&[diag], "drive", &event_json, color);
+                            return make_err(
+                                spec_str,
+                                test,
+                                "error",
+                                rendered,
+                                Some(seed),
+                                seeds_run,
+                                started,
+                            );
+                        }
+                    };
+                    ndjson_lines.push(event_json);
                     taken_steps.push(DrivenStep {
                         action: (*probe_action).to_owned(),
                         args: probe_args.clone(),
                     });
-                    if let Ok(ev) = spock_types::trace_json_event(
-                        program,
-                        "<drive>",
-                        &event_json,
-                        (step_idx + 2) as u32,
-                        false,
-                    ) && let Err(rep) = session.push(&ev)
-                    {
+                    if let Err(rep) = session.push(&event) {
                         failed_outcome = Some((taken_steps.clone(), ndjson_lines.join("\n"), rep));
                         break;
                     }

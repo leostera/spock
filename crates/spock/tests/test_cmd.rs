@@ -549,6 +549,45 @@ test f0022_good_midcall_saw {{
 }
 
 #[test]
+fn a_malformed_disabled_probe_is_a_driver_error_even_with_partial_coverage() {
+    let dir = tempfile::tempdir().unwrap();
+    let driver = r#"
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    if req["op"] == "quit":
+        break
+    if req["op"] == "reset":
+        print('{"state":{"available":4,"reserved":0}}', flush=True)
+    else:
+        assert req["action"].endswith("release")
+        print('{"outcome":"took","state":{"available":"broken","reserved":0}}', flush=True)
+"#;
+    fs::write(dir.path().join("driver.py"), driver).unwrap();
+    let spec = format!(
+        r#"{LEDGER_BASE}
+test malformed {{
+    model = ledger;
+    mode = drive;
+    runtime = python;
+    entry = "driver.py";
+    disabled_every = 1;
+    coverage = partial;
+    seeds = 1;
+    steps = 1;
+}}
+"#
+    );
+    fs::write(dir.path().join("probe.spock"), spec).unwrap();
+    let run = run_spock(dir.path(), &["test", "probe.spock", "--seed", "0", "--json"]);
+    let reports: Vec<Value> = serde_json::from_str(&run.stdout).expect("probe JSON");
+    assert_ne!(run.code, 0);
+    assert_eq!(reports[0]["actual"], "error", "{}", run.stdout);
+    assert_eq!(reports[0]["failed_seed"], 0);
+    assert!(reports[0]["detail"].as_str().unwrap().contains("available"), "{}", run.stdout);
+}
+
+#[test]
 fn spock_test_audit_regressions_eof_replay_seeds_snapshot_coverage_and_rng() {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir_all(dir.path().join("spec")).unwrap();
