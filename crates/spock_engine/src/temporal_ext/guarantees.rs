@@ -12,7 +12,7 @@ use crate::{
     word::Word,
 };
 
-use super::lower::{AtomCheck, AtomChecks};
+use super::lower::{AtomCheck, AtomChecks, IntegerGuard};
 use super::{BeliefSet, EvalCtx, ExtEnding, ExtFailure, SafetySpecFns, StateView, automata};
 
 /// Phase 1: exact 1-bit `env_ok` monitor for safety `guarantees(E, M)`.
@@ -293,8 +293,9 @@ pub(crate) fn check_ltl(
 
     let mut aut_f = Automaton::new(&ltl_f);
     let mut aut_g = Automaton::new(&ltl_g);
-    prune_infeasible_labels(&mut aut_f, &tables);
-    prune_infeasible_labels(&mut aut_g, &tables);
+    let integer: Vec<_> = planner.states.iter().map(|(p, _)| checks.integer.get(&p.f)).collect();
+    prune_infeasible_labels(&mut aut_f, &tables, &integer);
+    prune_infeasible_labels(&mut aut_g, &tables, &integer);
     let live_f = continuations(&mut aut_f, &states, &tables, &step_tables, view, ctx)?;
     let live_g = continuations(&mut aut_g, &states, &tables, &step_tables, view, ctx)?;
 
@@ -524,9 +525,22 @@ fn continuations(
 /// Each label is a conjunction at one instant. All its state literals must
 /// admit the same (hidden assignment, State) row. A label with no witness
 /// cannot reach an accepting cycle, even via a successor with a witness.
-fn prune_infeasible_labels(aut: &mut Automaton, tables: &[Option<Vec<bool>>]) {
-    let Some(example) = tables.iter().flatten().next() else { return };
+fn prune_infeasible_labels(
+    aut: &mut Automaton,
+    tables: &[Option<Vec<bool>>],
+    integer: &[Option<&IntegerGuard>],
+) {
+    let example = tables.iter().flatten().next();
     for (label, next) in aut.labels.iter().zip(&mut aut.next) {
+        let guards = label
+            .iter()
+            .filter(|l| !l.atom.step)
+            .filter_map(|l| integer[l.atom.pred as usize].map(|g| (g, l.positive)));
+        if guards.clone().nth(1).is_some() && !IntegerGuard::compatible(guards) {
+            next.clear();
+            continue;
+        }
+        let Some(example) = example else { continue };
         let constraints = label.iter().filter(|l| !l.atom.step).filter_map(|l| {
             tables[l.atom.pred as usize].as_ref().map(|values| (values, l.positive))
         });

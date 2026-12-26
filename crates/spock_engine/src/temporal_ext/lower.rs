@@ -51,6 +51,8 @@ pub(crate) struct AtomChecks {
     /// One canonical enumeration of State, shared by all atoms on both sides.
     pub domain: Option<FnId>,
     pub atoms: HashMap<FnId, AtomCheck>,
+    /// Total one-field predicates that share a valuation within one label.
+    pub integer: HashMap<FnId, IntegerGuard>,
 }
 
 /// Body of a `forall_var` quantifier (evaluated on the `S x T` product graph).
@@ -637,9 +639,10 @@ fn lower_ltl(
         for (atom, f) in atoms {
             // The comparison proof requires total operands, including checked negative
             // literals. Hoist treats all unary negations as potentially partial.
-            if constant_comparison(program, &atom).is_some() {
+            let test = integer_comparison(program, &atom);
+            if matches!(test, Some(IntegerComparison::Constant(_))) {
                 // Even an identically true step needs a distinct successor.
-                if finite && matches!(atom, Temporal::Step(..)) {
+                if finite && properties::level(&atom) == Level::Step {
                     checks.domain.get_or_insert_with(|| {
                         let ty = program.intern(Type::Def(program.state));
                         add_domain_fn(program, property, &Domain::Type(ty), fns)
@@ -647,6 +650,9 @@ fn lower_ltl(
                 }
                 checks.atoms.insert(f, AtomCheck::Independent);
                 continue;
+            }
+            if let Some(IntegerComparison::Field(guard)) = test {
+                checks.integer.insert(f, guard);
             }
             // Even a predicate independent of the visible state may
             // be partial in a hidden value. Keep those predicates lazy.
@@ -852,9 +858,60 @@ fn domain_reads_param(
     }
 }
 
-/// Prove a Boolean combination of integer comparisons constant over the entire
-/// state type. Only total projections and integer literals are eligible.
-fn constant_comparison(program: &Program, atom: &Temporal) -> Option<bool> {
+enum IntegerComparison {
+    Constant(bool),
+    Field(IntegerGuard),
+}
+
+/// A truth mask over a single integer projection. The indices leading from
+/// State to that field identify the same projection across distinct closures.
+#[derive(Debug)]
+pub(crate) struct IntegerGuard {
+    path: Vec<u32>,
+    lo: i128,
+    hi: i128,
+    cuts: Vec<i128>,
+    accepted: u64,
+}
+
+impl IntegerGuard {
+    /// A conjunction can change truth only at a member's cut. Test the
+    /// lower endpoint and those cuts, separately for each field. Do not
+    /// combine predicates from different letters of the behavior.
+    pub(crate) fn compatible<'a>(tests: impl Iterator<Item = (&'a Self, bool)>) -> bool {
+        let mut groups: HashMap<&[u32], Vec<_>> = HashMap::new();
+        for (guard, sign) in tests {
+            groups.entry(&guard.path).or_default().push((guard, sign));
+        }
+        groups.values().all(|group| {
+            if group.len() < 2 {
+                return true;
+            }
+            let first = group[0].0;
+            let cuts = group.iter().flat_map(|(g, _)| g.cuts.iter().copied());
+            std::iter::once(first.lo).chain(cuts).any(|x| {
+                first.lo <= x
+                    && x <= first.hi
+                    && group.iter().all(|(g, sign)| {
+                        let slot = g.cuts.partition_point(|&k| k <= x);
+                        (g.accepted & (1 << slot) != 0) == *sign
+                    })
+            })
+        })
+    }
+}
+
+/// Analyze total projections and integer literals without enumerating State.
+fn integer_comparison(program: &Program, atom: &Temporal) -> Option<IntegerComparison> {
+    if let Temporal::Not(inner) = atom {
+        return Some(match integer_comparison(program, inner)? {
+            IntegerComparison::Constant(v) => IntegerComparison::Constant(!v),
+            IntegerComparison::Field(mut guard) => {
+                guard.accepted = !guard.accepted;
+                IntegerComparison::Field(guard)
+            }
+        });
+    }
     const LT: u64 = 1;
     const EQ: u64 = 2;
     const GT: u64 = 4;
@@ -984,7 +1041,9 @@ fn constant_comparison(program: &Program, atom: &Temporal) -> Option<bool> {
         let (x, y) = pair?;
         let possible = orders(program, x, y).unwrap_or(LT | EQ | GT);
         let matching = accepted & possible;
-        return (matching == 0 || matching == possible).then_some(matching != 0);
+        if matching == 0 || matching == possible {
+            return Some(IntegerComparison::Constant(matching != 0));
+        }
     }
 
     // Different paths may appear in one formula. Their comparisons
@@ -996,7 +1055,7 @@ fn constant_comparison(program: &Program, atom: &Temporal) -> Option<bool> {
             .then_some(matching)
             .map(|m| if m == 0 { 0 } else { u64::MAX })
     }) {
-        return Some(value != 0);
+        return Some(IntegerComparison::Constant(value != 0));
     }
 
     // Comparing one projection to k can change truth only at k or k + 1.
@@ -1034,7 +1093,24 @@ fn constant_comparison(program: &Program, atom: &Temporal) -> Option<bool> {
     let last = cuts.partition_point(|&k| k <= hi);
     let possible = (u64::MAX << first) & (u64::MAX >> (63 - last));
     let matching = accepted & possible;
-    (matching == 0 || matching == possible).then_some(matching != 0)
+    if matching == 0 || matching == possible {
+        return Some(IntegerComparison::Constant(matching != 0));
+    }
+    // Only state predicates share one valuation at this point. Step
+    // predicates can also constrain the *next* valuation.
+    if !matches!(atom, Temporal::State(..)) {
+        return None;
+    }
+    let mut e = path?;
+    let mut indices = Vec::new();
+    while let ExprKind::Field(base, i) | ExprKind::Component(base, i) = &e.kind {
+        indices.push(*i);
+        e = base;
+    }
+    if !matches!(e.kind, ExprKind::Local(LocalId(0))) || indices.is_empty() {
+        return None;
+    }
+    Some(IntegerComparison::Field(IntegerGuard { path: indices, lo, hi, cuts, accepted }))
 }
 
 /// Checks for obvious syntactic contradictions (`false` or `P && !P`) in init conjuncts.
@@ -1043,9 +1119,12 @@ fn is_syntactic_contradiction(program: &Program, parts: &[Temporal]) -> bool {
     for p in parts {
         flatten_and(p, &mut flat);
     }
+    let mut guards = Vec::new();
     for p in &flat {
-        if constant_comparison(program, p) == Some(false) {
-            return true;
+        match integer_comparison(program, p) {
+            Some(IntegerComparison::Constant(false)) => return true,
+            Some(IntegerComparison::Field(guard)) => guards.push(guard),
+            _ => {}
         }
         if let Temporal::State(f, _) = p
             && matches!(program.fns[f.index()].body.kind, ExprKind::Bool(false))
@@ -1063,7 +1142,7 @@ fn is_syntactic_contradiction(program: &Program, parts: &[Temporal]) -> bool {
             }
         }
     }
-    false
+    guards.len() > 1 && !IntegerGuard::compatible(guards.iter().map(|g| (g, true)))
 }
 
 fn flatten_and<'a>(formula: &'a Temporal, out: &mut Vec<&'a Temporal>) {

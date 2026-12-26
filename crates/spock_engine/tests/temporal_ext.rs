@@ -1902,6 +1902,13 @@ fn guarantees_uniform_steps_share_one_stutter_decision() {
         model incompatible { ..m; properties = [conflict]; }
     "#;
     assert!(matches!(run_both_backends(src, "m").outcome, Outcome::TemporalViolated { .. }));
+    // A negated predicate is still one step atom. It needs two
+    // different valuations to witness the eventuality.
+    let negated = src.replace(
+        "eventually(fn(s: State, t: State) { true })",
+        "eventually(!fn(s: State, t: State) { t.x != t.x })",
+    );
+    assert!(matches!(run_both_backends(&negated, "m").outcome, Outcome::TemporalViolated { .. }));
     let two = src.replace("0..=0", "0..=1");
     assert_eq!(run_both_backends(&two, "m").outcome, Outcome::Ok);
     assert!(matches!(
@@ -2135,6 +2142,51 @@ fn guarantees_uses_declared_bounds_even_when_the_full_state_is_infinite() {
     "#;
     assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
     for m in ["below", "outside", "step", "hole"] {
+        let result = run_both_backends(src, m).outcome;
+        assert!(
+            matches!(&result,Outcome::TemporalViolated { ending: Ending::Prefix, trace, .. } if trace.len()==1),
+            "{m}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn guarantees_intersects_integer_predicates_only_within_a_single_letter() {
+    let src = r#"
+        struct State { n: Nat, other: Int }
+        impl State {
+            action init() -> State { Self { n: 0, other: 0 } }
+            action next(self) -> State { self }
+        }
+        fn vacuous() -> Temporal {
+            guarantees(fn(s: State) { s.n < 6 } && fn(s: State) { 6 <= s.n }, fn(s: State) { false })
+        }
+        fn incompatible() -> Temporal {
+            guarantees(fn(s: State) { true },
+                       always(fn(s: State) { s.n < 6 }) && eventually(fn(s: State) { s.n >= 6 }))
+        }
+        fn excluded() -> Temporal {
+            guarantees(fn(s: State) { true }, always(fn(s: State) { s.n < 2 }) &&
+                always(fn(s: State) { s.n != 1 }) && eventually(fn(s: State) { s.n > 0 }))
+        }
+        fn separate_times() -> Temporal {
+            guarantees(fn(s: State) { true },
+                       eventually(fn(s: State) { s.n < 6 }) && eventually(fn(s: State) { s.n >= 6 }))
+        }
+        fn separate_fields() -> Temporal {
+            guarantees(fn(s: State) { true },
+                       always(fn(s: State) { s.n < 6 }) && eventually(fn(s: State) { s.other >= 6 }))
+        }
+        fn overlap() -> Temporal {
+            guarantees(fn(s: State) { true },
+                       always(fn(s: State) { s.n <= 6 }) && eventually(fn(s: State) { s.n >= 6 }))
+        }
+        model ok { init=State::init; next=State::next; properties=[vacuous,separate_times,separate_fields,overlap]; }
+        model bad { ..ok; properties=[incompatible]; }
+        model gap { ..ok; properties=[excluded]; }
+    "#;
+    assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
+    for m in ["bad", "gap"] {
         let result = run_both_backends(src, m).outcome;
         assert!(
             matches!(&result,Outcome::TemporalViolated { ending: Ending::Prefix, trace, .. } if trace.len()==1),
