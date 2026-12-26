@@ -372,6 +372,36 @@ def IsSafety {S : Type} (P : Behavior S → Prop) : Prop :=
 def Guarantees {S : Type} (F G : Behavior S → Prop) (σ : Behavior S) : Prop :=
   ∀ n : Nat, PrefExt F σ n → PrefExt G σ (n + 1)
 
+/-- Restricting or enlarging the set of allowed continuations bounds
+    prefix extensibility in the same direction, even at the empty prefix. -/
+theorem prefExt_of_subset {S : Type} {P Q : Behavior S → Prop}
+    (sub : ∀ τ, P τ → Q τ) (σ : Behavior S) (n : Nat) :
+    PrefExt P σ n → PrefExt Q σ n :=
+  fun ⟨τ, agree, h⟩ => ⟨τ, agree, sub τ h⟩
+
+/-- A pass needs an upper bound on F and a lower bound on G. Initially
+    F has read no letters and G has read the first observed state. Each
+    subsequent check keeps G one letter ahead. -/
+theorem guarantees_of_prefix_bounds {S : Type} {F G : Behavior S → Prop} {σ : Behavior S}
+    {upperF lowerG : Nat → Prop}
+    (hF : ∀ n, PrefExt F σ n → upperF n) (hG : ∀ n, lowerG n → PrefExt G σ n)
+    (initial : upperF 0 → lowerG 1) (step : ∀ n, upperF (n + 1) → lowerG (n + 2)) :
+    Guarantees F G σ := by
+  intro n h
+  apply hG
+  cases n with
+  | zero => exact initial (hF 0 h)
+  | succ n => exact step n (hF (n + 1) h)
+
+/-- A counterexample needs the opposite bounds at a single observed
+    prefix. At n = 0 the F witness may start outside the model graph. -/
+theorem not_guarantees_of_prefix_bounds {S : Type} {F G : Behavior S → Prop} {σ : Behavior S}
+    {lowerF upperG : Nat → Prop}
+    (hF : ∀ n, lowerF n → PrefExt F σ n) (hG : ∀ n, PrefExt G σ n → upperG n)
+    (n : Nat) (possible : lowerF n) (impossible : ¬ upperG (n + 1)) :
+    ¬ Guarantees F G σ :=
+  fun h => impossible (hG (n + 1) (h n (hF n possible)))
+
 /-- A finite observation lies on a fair model behavior exactly when its
     steps are legal and its endpoint admits a fair suffix. The suffix can
     replace the unobserved tail even when the supplied behavior is unfair. -/
@@ -3055,6 +3085,92 @@ def StepNBA.withValuation {Q S : Type} (A : StepNBA Q S) : NBA (Q × S) S where
   init p := A.init p.1 p.2
   trans p s p' := p.2 = s ∧ A.step p.1 p.2 p'.2 p'.1
   acc p := A.acc p.1
+
+
+namespace StepNBA
+
+/-! A grid of representatives for step predicates.
+
+A transition can observe each field's class at either endpoint, and which
+fields changed. The latter includes whole-state stuttering and equality of
+individual fields. Picking a single canonical value for every class would
+lose changes within a class. -/
+
+variable {I Q : Type} {X Y C : I → Type}
+  (p : ∀ i, X i → C i) (r : ∀ i, Y i → C i)
+
+/-- An inhabited class needs one representative, a class with at least
+two elements needs two. The representatives need not be canonical. -/
+structure Covers : Prop where
+  one : ∀ i x, ∃ y, r i y = p i x
+  two : ∀ i x z, p i x = p i z → x ≠ z →
+    ∃ a b, r i a = p i x ∧ r i b = p i x ∧ a ≠ b
+
+def Matches (x : ∀ i, X i) (y : ∀ i, Y i) : Prop :=
+  ∀ i, p i (x i) = r i (y i)
+
+/-- Every concrete move can start at any matching representative tuple.
+The successor matches all target classes and the exact change pattern. -/
+theorem match_move (cover : Covers p r) (x z : ∀ i, X i) (y : ∀ i, Y i)
+    (start : Matches p r x y) :
+    ∃ w, Matches p r z w ∧ ∀ i, (x i = z i ↔ y i = w i) := by
+  have pick : ∀ i, ∃ b, p i (z i) = r i b ∧ (x i = z i ↔ y i = b) := by
+    intro i
+    by_cases e : x i = z i
+    · exact ⟨y i, (congrArg (p i) e.symm).trans (start i), iff_of_true e rfl⟩
+    by_cases same : p i (x i) = p i (z i)
+    · obtain ⟨a, b, ha, hb, ne⟩ := cover.two i _ _ same e
+      by_cases eq : y i = a
+      · exact ⟨b, (hb.trans same).symm, iff_of_false e (fun h => ne (eq.symm.trans h))⟩
+      · exact ⟨a, (ha.trans same).symm, iff_of_false e eq⟩
+    · obtain ⟨b, hb⟩ := cover.one i (z i)
+      exact ⟨b, hb.symm, iff_of_false e (fun h =>
+        same ((start i).trans ((congrArg (r i) h).trans hb)))⟩
+  exact ⟨fun i => Classical.choose (pick i), fun i => (Classical.choose_spec (pick i)).1,
+    fun i => (Classical.choose_spec (pick i)).2⟩
+
+/-- Transport of an entire infinite run uses the chosen endpoint of each
+edge as the source of the next one. Acceptance observes the same controls. -/
+theorem grid_live (A : StepNBA Q (∀ i, X i)) (B : StepNBA Q (∀ i, Y i))
+    (cover : Covers p r) (acc : A.acc = B.acc)
+    (uniform : ∀ q x z t y w, Matches p r x y → Matches p r z w →
+      (∀ i, x i = z i ↔ y i = w i) → A.step q x z t → B.step q y w t)
+    (q : Q) (x : ∀ i, X i) (y : ∀ i, Y i) (start : Matches p r x y) :
+    A.withValuation.IsLive (q, x) → B.withValuation.IsLive (q, y) := by
+  rintro ⟨_, ρ, h0, edges, accepts⟩
+  let Cell (n : Nat) := {v : ∀ i, Y i // Matches p r (ρ n).2 v}
+  have first : Matches p r (ρ 0).2 y := by rw [h0]; exact start
+  have next : ∀ n (v : Cell n), ∃ w : Cell (n + 1),
+      B.step (ρ n).1 v.val w.val (ρ (n + 1)).1 := by
+    intro n v
+    obtain ⟨w, hw, change⟩ := match_move p r cover _ (ρ (n + 1)).2 _ v.property
+    exact ⟨⟨w, hw⟩, uniform _ _ _ _ _ _ v.property hw change (edges n).2⟩
+  let path : ∀ n, Cell n := Nat.rec (motive := Cell) ⟨y, first⟩
+    fun n v => Classical.choose (next n v)
+  refine ⟨fun n => (path n).val, fun n => ((ρ n).1, (path n).val),
+    Prod.ext (congrArg (@Prod.fst Q (∀ i, X i)) h0) rfl, fun n => ⟨rfl, Classical.choose_spec (next n (path n))⟩, ?_⟩
+  change InfOften (fun n => B.acc (ρ n).1)
+  rw [← acc]
+  exact accepts
+
+/-- Exact suffix liveness at any matched last valuation. In a representative
+subdomain the reverse coverage follows by including representatives into
+the original field domains. -/
+theorem grid_live_iff (A : StepNBA Q (∀ i, X i)) (B : StepNBA Q (∀ i, Y i))
+    (forward : Covers p r) (backward : Covers r p) (acc : A.acc = B.acc)
+    (uniform : ∀ q x z t y w, Matches p r x y → Matches p r z w →
+      (∀ i, x i = z i ↔ y i = w i) → (A.step q x z t ↔ B.step q y w t))
+    (q : Q) (x : ∀ i, X i) (y : ∀ i, Y i) (start : Matches p r x y) :
+    A.withValuation.IsLive (q, x) ↔ B.withValuation.IsLive (q, y) := by
+  constructor
+  · exact grid_live p r A B forward acc
+      (fun _ _ _ _ _ _ a b e => (uniform _ _ _ _ _ _ a b e).mp) q x y start
+  · exact grid_live r p B A backward acc.symm
+      (fun _ _ _ _ _ _ a b e => (uniform _ _ _ _ _ _ (fun i => (a i).symm)
+        (fun i => (b i).symm) (fun i => (e i).symm)).mpr) q y x (fun i => (start i).symm)
+
+end StepNBA
+
 
 /-- The concrete product requires adjacent edges to share an endpoint. -/
 theorem StepNBA.withValuation_accepts_iff {Q S : Type} (A : StepNBA Q S) (σ : Behavior S) :

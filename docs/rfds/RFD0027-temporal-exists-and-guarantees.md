@@ -576,12 +576,33 @@ when computing live states. This is the product used in
 after a nonempty prefix.
 
 The [explicit checker](../../crates/spock_engine/src/temporal_ext/guarantees.rs)
-can build truth tables for small finite domains and total predicates. It reports
-an error when the dense continuation product exceeds its limits, including 2²²
-potential edges. Where tables are unavailable, for example with partial predicates
-or domains too large to enumerate, control-state reachability can admit unrealizable
-extensions. This can hide a violation in G or produce a spurious violation through F.
-The exactness claim below requires a realizable continuation at each retained state.
+uses truth tables over small finite domains. A potentially partial scalar
+predicate earns a table only if evaluation succeeds on every required row.
+Step tables skip identical endpoint pairs, which use the stutter rule.
+The checker bounds the dense product at 2²² potential edges.
+
+For state-only guards, all literals on one letter must agree on a single
+valuation. Signed interval constraints handle integer comparisons, Boolean
+fields, exclusions and orders between fields. Isolated remainder comparisons
+with a positive literal divisor can use the attainable signed residues.
+
+For steps on larger scalar domains, partition each field using the cuts from
+both endpoints. Keep two representatives of every nonsingleton interval so
+that a field can change without leaving its interval. Unread fields that can
+vary contribute a single joint change bit. The construction requires that
+step truth depends only on these intervals and which fields changed. For
+example, it supports `x' != x`, while an arbitrary `x' > x` needs more
+information. The observed prefix still runs on concrete valuations.
+
+If a continuation remains unresolved, relaxed control liveness supplies
+only an upper bound. An accepting suffix that stutters at the last observed
+valuation can supply a lower bound using already evaluated predicates.
+A pass requires every possible F prefix to have a witnessed G extension.
+A failure requires a witnessed F prefix with no possible G extension.
+Search continues past unresolved prefixes to find a decisive violation.
+If a verdict still depends on one of them, the checker reports
+`guarantees` as inconclusive and leaves the property unchecked.
+The exact construction below applies when the bounds coincide.
 
 1. **GPVW Büchi construction:** build generalized Büchi automata `A_F` and `A_G` for `F`
    and `G` using `crates/spock_engine/src/live/`'s existing tableau builder.

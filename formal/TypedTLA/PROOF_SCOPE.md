@@ -144,11 +144,24 @@ and [temporal quantification and guarantees](../../docs/rfds/RFD0027-temporal-ex
 `fair_prefix_iff` constructs a fair behavior from legal prefix steps and a fair suffix.
 `guarantees_on_fair_paths_iff` applies this to `guarantees(F, G)` under shift-invariant
 fairness. A prefix under test must occur on a fair model behavior. Extending that prefix to satisfy F or G
-can use **any typed valuation**, including unreachable ones. The checker can enumerate
-small finite domains for total predicates. Its dense step product has explicit limits,
-including 2²² potential edges. Large domains and predicates that may fail can fall back
-to control-state reasoning. That approximation can admit unrealizable continuations.
-The automata results give no general exactness guarantee for that fallback.
+can use **any typed valuation**, including unreachable ones. When
+extensions cannot be classified exactly, `guarantees_of_prefix_bounds` and
+`not_guarantees_of_prefix_bounds` give separate sufficient conditions for a pass
+and a failure. At each length n, a possible F prefix requires a witnessed G
+prefix of length n + 1 for a pass. A witnessed F prefix with no possible G
+extension proves a violation. The theorems require sound upper and lower bounds.
+They do not license treating a possible continuation as a witness.
+
+`StepNBA.grid_live_iff` compares two products of field domains. Each class
+represented on one side must occur on the other, with at least two distinct
+members there whenever the original class has at least two. The step relation
+must agree for matching endpoint classes and per-field equality patterns.
+`StepNBA.match_move` constructs the next valuation from any matching source.
+`StepNBA.grid_live` transports an infinite accepting path without changing its
+control sequence. These results concern suffixes starting at a matched pair.
+They assume the same accepting controls and leave initial-state matching,
+partition construction and the reduction to ordinary Büchi acceptance to the
+caller.
 
 For total comparisons of a single integer field against literals,
 `integer_guard_witness_iff` proves that it suffices to try the lower bound,
@@ -165,11 +178,12 @@ joint comparison profile. All guards on a field share that representative.
 to cover the full product of declared intervals. Individual field bounds
 alone would permit correlations that exclude some combinations.
 
-These results leave the Rust classifier, mask encoding and search budgets
-unverified. The implementation limits a predicate to 64 representative
-combinations. It applies single-field restrictions before checking up to
-4,096 joint assignments across overlapping predicates. Above those limits
-it can still admit infeasible continuations.
+The implementation uses signed interval constraints for state guards and
+a product of representatives for supported step guards. The proofs do not
+verify the Rust lowering, order propagation, remainder analysis, finite
+evaluation, search budgets or the classification of individual predicates.
+A resource limit can stop the check. Unresolved prefix obligations produce
+an inconclusive error and leave the property unchecked.
 
 ## Optimizations and instrumentation
 
