@@ -61,6 +61,20 @@ fn implicit_stutter_can_fail_at_a_dead_end() {
 }
 
 #[test]
+fn stutter_changes_a_hidden_previous_before_the_run_ends() {
+    let graph = Graph::new(2, &[(0, 1)]);
+    let nodes = vec![
+        Node::Atom(()),
+        Node::Previously(NodeId(0)),
+        Node::PrevDistinct(NodeId(1)),
+        Node::Not(NodeId(2)),
+    ];
+    let plan = MonitorPlan::new(nodes, &[NodeId(3)]).unwrap();
+    let failure = check(&model(), &graph, &[0], &plan, None, |_, _| Ok(true)).unwrap();
+    assert_eq!(failure, Some(Failure { root: 0, states: vec![0, 0, 1] }));
+}
+
+#[test]
 fn refuses_product_over_limit_without_proving_safety() {
     let graph = Graph::new(2, &[(0, 1)]);
     let plan = MonitorPlan::new(vec![Node::Atom(())], &[NodeId(0)]).unwrap();

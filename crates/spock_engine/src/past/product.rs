@@ -5,7 +5,7 @@ use std::{collections::VecDeque, rc::Rc};
 use rustc_hash::FxHashSet;
 use spock_ir::Model;
 
-use super::{MonitorBits, MonitorPlan, UserStep};
+use super::{MonitorBits, MonitorPlan, Node, UserStep};
 use crate::{live::Graph, rt::Error};
 
 /// The base graph's size bound does not bound the number of histories per state.
@@ -64,13 +64,20 @@ pub(crate) fn check<A>(
             return Ok(Some(failure));
         }
     }
+    // With no raw previous anywhere, a stutter is a self-loop in
+    // the product. Even prev_distinct keeps its previous-run sample.
+    // Check all nodes, because a nested raw previous can change a
+    // hidden latch while the root labels stay the same.
+    let count_ticks =
+        plan.nodes.iter().any(|node| matches!(node, Node::Previously(_) | Node::WeakPreviously(_)));
     while let Some((parent, key)) = product.pending.pop_front() {
         let (from, bits) = &*key;
-        // Graph drops explicit self-edges. Every user state may stutter, even
-        // deadlock/terminal states, and that may change the monitor.
+        // Graph drops explicit self-edges. Supply observable stutters
+        // in sorted order, including at dead ends.
         let others = graph.successors(*from);
-        let at = others.partition_point(|to| to < from);
-        for to in others[..at].iter().copied().chain([*from]).chain(others[at..].iter().copied()) {
+        let at = if count_ticks { others.partition_point(|to| to < from) } else { 0 };
+        let stutter = count_ticks.then_some(*from);
+        for to in others[..at].iter().copied().chain(stutter).chain(others[at..].iter().copied()) {
             let step = if *from == to { UserStep::Stutter } else { UserStep::Change };
             probe.0 = to;
             plan.observe(Some((bits, step)), |a| atom(to, a), &mut now, &mut probe.1)?;

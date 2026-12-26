@@ -104,8 +104,8 @@ fn matches_all_depth_two_formulas_on_all_prefixes_through_length_four() {
 }
 
 #[test]
-fn bitwise_idempotence_for_the_proved_monitor_fragment() {
-    let nodes = formulas(2, false, false);
+fn bitwise_idempotence_without_raw_previous() {
+    let nodes = formulas(2, false, true);
     let roots: Vec<_> = (0..nodes.len()).map(NodeId).collect();
     let plan = MonitorPlan::new(nodes, &roots).unwrap();
     all_prefixes(4, |trace| {
