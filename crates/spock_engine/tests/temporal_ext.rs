@@ -838,6 +838,54 @@ fn exists_var_nested_and_multi_binder() {
 }
 
 #[test]
+fn exists_var_state_labels_share_one_tuple_per_letter() {
+    let src = r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action next(self) -> State { Self { x: (self.x + 1) % 8 } }
+        }
+        fn match_last() -> Temporal {
+            exists_var h in 0..2048 {
+                eventually(fn(s: State) { h == 2047 && s.x == 0 })
+            }
+        }
+        fn alternating() -> Temporal {
+            exists_var h in 0..2 {
+                always(eventually(fn(s: State) { h == 0 })) &&
+                always(eventually(fn(s: State) { h == 1 }))
+            }
+        }
+        fn incompatible() -> Temporal {
+            exists_var h in 0..2 {
+                always(fn(s: State) { h == 0 }) &&
+                eventually(fn(s: State) { h == 1 })
+            }
+        }
+        fn must_change() -> Temporal {
+            exists_var h in 0..2 {
+                always(fn(s: State, t: State) { h == after(h) }) &&
+                always(eventually(fn(s: State) { h == 0 })) &&
+                always(eventually(fn(s: State) { h == 1 }))
+            }
+        }
+        model large { init = State::init; next = State::next; properties = [match_last]; }
+        model vary { ..large; properties = [alternating]; }
+        model conflict { ..large; properties = [incompatible]; }
+        model coupled { ..large; properties = [must_change]; }
+    "#;
+    // The last hidden value satisfies the first label. Storing a separate
+    // control for each tuple would exceed the projected-state limit.
+    assert_eq!(run_both_backends(src, "large").outcome, Outcome::Ok);
+    // A tuple may change between letters, including on a visible stutter.
+    assert_eq!(run_both_backends(src, "vary").outcome, Outcome::Ok);
+    // It cannot change between literals, or across a step requiring equality.
+    for model in ["conflict", "coupled"] {
+        assert!(matches!(run_both_backends(src, model).outcome, Outcome::TemporalViolated { .. }));
+    }
+}
+
+#[test]
 fn exists_var_liveness_weak_eventually_phase2() {
     // Phase 2 weak NBA path (Miyano-Hayashi breakpoint complementation):
     // Hidden prophecy `target: Bool` is constant and must eventually match `s.out == Some(target)`.

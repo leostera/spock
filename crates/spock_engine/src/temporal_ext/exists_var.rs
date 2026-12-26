@@ -342,8 +342,7 @@ pub(crate) fn check_ltl(
         let mut env = ctx.env(any);
         DomainProduct::build(binders, args, &mut env, MAX_BELIEF_DOMAIN)?
     };
-    let k = dom.len;
-    if k == 0 {
+    if dom.len == 0 {
         return check_any_fair_behavior(view, ctx);
     }
 
@@ -359,20 +358,9 @@ pub(crate) fn check_ltl(
         return check_any_fair_behavior(view, ctx);
     }
 
-    let proj_n = nba
-        .labels
-        .len()
-        .checked_mul(k)
-        .ok_or_else(|| Error::new("`exists_var` projected NBA state count overflowed"))?;
-    if proj_n > MAX_BELIEF_DOMAIN {
-        return Err(Error::new(format!(
-            "`exists_var` projected NBA has {proj_n} control states (exceeding {MAX_BELIEF_DOMAIN})"
-        )));
-    }
-
     let limit = ctx.product_limit();
     let is_nba_weak = nba.is_weak();
-    let mut proj = ProjAutomaton::new(view, &dom, &nba, &planner.states, &planner.steps, body, ctx);
+    let mut proj = ProjAutomaton::new(view, &dom, &nba, &planner, body, ctx)?;
     let live = proj.prune_live_graph()?;
     if !live.any_initial_live {
         return check_any_fair_behavior(view, proj.ctx);
@@ -506,7 +494,7 @@ struct ProjAutomaton<'p, 'v, 'a, 'c, 's> {
     ctx: &'p mut EvalCtx<'a, 'c, 's>,
     k: usize,
     n: usize,
-    state_val_cache: FxHashMap<(u32, u32, usize), bool>,
+    state_val_cache: FxHashMap<(u32, usize), bool>,
     step_val_cache: FxHashMap<(u32, u32, usize, u32, usize), bool>,
     valid_cache: FxHashMap<u32, Vec<bool>>,
     hidden_cache: FxHashMap<(u32, usize), (BeliefSet, BeliefSet)>,
@@ -522,20 +510,32 @@ impl<'p, 'v, 'a, 'c, 's> ProjAutomaton<'p, 'v, 'a, 'c, 's> {
         view: &'p StateView<'v>,
         dom: &'p DomainProduct,
         nba: &'p Nba,
-        state_preds: &'p [(Pred, String)],
-        step_preds: &'p [(Pred, String)],
+        planner: &'p Planner,
         body: &'p ExistsLtl,
         ctx: &'p mut EvalCtx<'a, 'c, 's>,
-    ) -> Self {
-        let k = dom.len;
-        let n = nba.labels.len() * k;
-        Self {
+    ) -> Result<Self, Error> {
+        // Without step predicates, two valid tuples at the same (u, q)
+        // have identical outgoing transitions and acceptance. The next
+        // letter may choose its own tuple, even on a visible stutter.
+        let k = if planner.steps.is_empty() { 1 } else { dom.len };
+        let n = nba
+            .labels
+            .len()
+            .checked_mul(k)
+            .ok_or_else(|| Error::new("`exists_var` projected NBA state count overflowed"))?;
+        if n > MAX_BELIEF_DOMAIN {
+            return Err(Error::new(format!(
+                "`exists_var` projected NBA has {n} control states (exceeding {MAX_BELIEF_DOMAIN})"
+            )));
+        }
+        Ok(Self {
             view,
             dom,
             nba,
-            state_preds,
-            step_preds,
-            step_scopes: step_preds
+            state_preds: &planner.states,
+            step_preds: &planner.steps,
+            step_scopes: planner
+                .steps
                 .iter()
                 .map(|(p, _)| body.scopes.get(&p.f).map(Vec::as_slice))
                 .collect(),
@@ -549,7 +549,7 @@ impl<'p, 'v, 'a, 'c, 's> ProjAutomaton<'p, 'v, 'a, 'c, 's> {
             post_cache: FxHashMap::default(),
             live_mask: None,
             all_out_acc: None,
-        }
+        })
     }
 
     #[inline]
@@ -559,7 +559,7 @@ impl<'p, 'v, 'a, 'c, 's> ProjAutomaton<'p, 'v, 'a, 'c, 's> {
     }
 
     fn eval_state_pred(&mut self, pred_id: u32, u: u32, x: usize) -> Result<bool, Error> {
-        if let Some(&v) = self.state_val_cache.get(&(pred_id, u, x)) {
+        if let Some(&v) = self.state_val_cache.get(&(pred_id, x)) {
             return Ok(v);
         }
         let pred = &self.state_preds[pred_id as usize].0;
@@ -567,7 +567,7 @@ impl<'p, 'v, 'a, 'c, 's> ProjAutomaton<'p, 'v, 'a, 'c, 's> {
         self.view.fill_pre(u, &mut args);
         self.dom.write_pre(x, &mut args);
         let v = self.ctx.eval_state_bool(pred.f, self.view.visible_state(u), &args)?;
-        self.state_val_cache.insert((pred_id, u, x), v);
+        self.state_val_cache.insert((pred_id, x), v);
         Ok(v)
     }
 
@@ -643,12 +643,17 @@ impl<'p, 'v, 'a, 'c, 's> ProjAutomaton<'p, 'v, 'a, 'c, 's> {
         }
         let mut valid = vec![false; self.n];
         for q in 0..self.nba.labels.len() {
-            for x in 0..self.k {
+            // All literals in the label must share one witness. Evaluate
+            // all tuples in order so errors in partial predicates still surface.
+            for x in 0..self.dom.len {
                 if self.state_lits_hold(&self.nba.labels[q], u, x)? {
-                    valid[q * self.k + x] = true;
+                    let offset = if self.k == 1 { 0 } else { x };
+                    valid[q * self.k + offset] = true;
                 }
             }
         }
+        // Only the projected label mask is needed after leaving u.
+        self.state_val_cache.clear();
         self.valid_cache.insert(u, valid.clone());
         Ok(valid)
     }
