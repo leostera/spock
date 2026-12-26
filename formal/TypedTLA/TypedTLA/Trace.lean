@@ -11,8 +11,8 @@ Proves:
   `obs`, all extensions remain empty, so the least empty index is the exact first
   observation admitting no valid stuttering continuation.
 - **Corollary (`unenabled_label_cannot_step`):** an observation carrying an action label
-  `some ℓ` that is not enabled from any state in `F` can only match by stuttering
-  (and kills the frontier whenever no state in `F` matches the new observation).
+  `some ℓ` that is not enabled from any state in `F` empties the frontier,
+  even when the observation would match a stutter without its label.
 -/
 
 namespace TypedTLA
@@ -23,6 +23,8 @@ namespace TypedTLA
 structure LabeledSystem (S L : Type) where
   init : S → Prop
   nextLabel : Option L → S → S → Prop
+  /-- A labeled edge belongs to the underlying transition relation (paper, §9). -/
+  label_subset : ∀ ℓ s t, nextLabel (some ℓ) s t → nextLabel none s t
 
 /-- A runtime observation: partial state predicate `matchesState` (all spec states
 agreeing with observed fields, automatically intersecting `TypeOK` since `S = ⟦τ_S⟧`)
@@ -200,5 +202,44 @@ theorem unenabled_label_cannot_step {S L : Type} (M : LabeledSystem S L)
   intro s' ⟨_, s, hF, hstep⟩
   rw [hLabel] at hstep
   exact hDisabled s s' hF hstep
+
+/-- Forgetting action labels preserves each concrete endpoint. This needs the
+paper's inclusion R_ℓ ⊆ R, which the frontier recurrence alone does not imply. -/
+theorem frontier_forget_labels {S L : Type} (M : LabeledSystem S L)
+    (obs : List (Observation S L)) (s : S) (h : frontier M obs s) :
+    frontier M (obs.map fun e => { e with label := none }) s := by
+  apply (frontier_mem_iff_witness M _ _).mpr
+  have hw := (frontier_mem_iff_witness M obs s).mp h
+  clear h
+  induction hw with
+  | init hi hm => exact .init hi hm
+  | @step obs e x y _ hm hs ih =>
+    rw [List.map_append, List.map_singleton]
+    refine .step ih hm ?_
+    change M.nextLabel none x y ∨ y = x
+    cases he : e.label with
+    | none => rw [he] at hs; exact hs
+    | some l => rw [he] at hs; exact Or.inl (M.label_subset l x y hs)
+
+/-- On a real state-changing step the labeled prefix is possible. Repeating
+that disabled label then fails, even though erasing it would allow a stutter. -/
+theorem trace_strict_label_witness :
+    let M : LabeledSystem Bool Unit :=
+      { init := fun b => b = false
+        nextLabel := fun _ x y => x = false ∧ y = true
+        label_subset := fun _ _ _ h => h }
+    let start : Observation Bool Unit := ⟨fun x => x = false, none⟩
+    let tick : Observation Bool Unit := ⟨fun x => x = true, some ()⟩
+    frontier M [start, tick] true ∧
+      ¬ Conforms M [start, tick, tick] ∧
+      Conforms M [start, tick, { tick with label := none }] := by
+  intro M start tick
+  have h : WitnessPath M [start, tick] true :=
+    .step (.init rfl rfl) rfl ⟨rfl, rfl⟩
+  refine ⟨(frontier_mem_iff_witness M _ _).mpr h, ?_, ?_⟩
+  · rintro ⟨s, hs⟩
+    have bad := (frontier_mem_iff_witness M _ _).mpr hs
+    simp [frontier, frontierFrom, frontierStep, stepAllowed, M, start, tick] at bad
+  · exact ⟨true, .step h rfl (Or.inr rfl)⟩
 
 end TypedTLA
