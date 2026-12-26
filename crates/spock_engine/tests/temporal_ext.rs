@@ -2555,3 +2555,32 @@ fn integer_guards_intersect_more_than_4096_joint_profiles() {
         Outcome::TemporalViolated { ending: Ending::Prefix, .. }
     ));
 }
+
+#[test]
+fn guarantees_only_requires_an_initial_witness_when_it_matters() {
+    let src = r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action next(self) -> State { self }
+        }
+        fn unknown() -> Temporal {
+            guarantees(fn(s: State) { s.x * s.x == 2 }, fn(s: State) { false })
+        }
+        fn unreachable_witness() -> Temporal {
+            guarantees(fn(s: State) { s.x > 100 }, fn(s: State) { false })
+        }
+        fn unused() -> Temporal {
+            guarantees(fn(s: State) { s.x * s.x == 2 }, fn(s: State) { true })
+        }
+        model uncertain { init = State::init; next = State::next; properties = [unknown]; }
+        model bad { ..uncertain; properties = [unreachable_witness]; }
+        model ok { ..uncertain; properties = [unused]; }
+    "#;
+    let report = run_both_backends(src, "uncertain");
+    assert!(
+        matches!(report.outcome, Outcome::Error { ref message, .. } if message.contains("inconclusive"))
+    );
+    assert!(matches!(run_both_backends(src, "bad").outcome, Outcome::TemporalViolated { .. }));
+    assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
+}

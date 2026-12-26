@@ -30,7 +30,7 @@ pub(crate) fn check_safety(
     args: &mut [Word],
     ctx: &mut EvalCtx<'_, '_, '_>,
 ) -> Result<Option<ExtFailure>, Error> {
-    if !env_init_satisfiable(view, lhs, args, ctx)? {
+    if lhs.initial_witness == Some(false) {
         return Ok(None);
     }
 
@@ -39,7 +39,14 @@ pub(crate) fn check_safety(
         if !ctx.fair.admits_suffix(view, u0) {
             continue;
         }
-        if !ctx.eval_spec_init(view, rhs, u0, args)? {
+        let requirement = ctx.eval_spec_init(view, rhs, u0, args);
+        if !matches!(requirement, Ok(true)) {
+            // Only a failed initial requirement needs a witness for the
+            // empty prefix. Later failures already have a concrete history.
+            if !env_init_satisfiable(view, lhs, args, ctx)? {
+                return Ok(None);
+            }
+            requirement?;
             return Ok(Some(ExtFailure {
                 states: vec![view.visible_state(u0)],
                 ending: ExtEnding::Prefix,
@@ -92,8 +99,8 @@ fn env_init_satisfiable(
     args: &mut [Word],
     ctx: &mut EvalCtx<'_, '_, '_>,
 ) -> Result<bool, Error> {
-    if lhs.init_const_false {
-        return Ok(false);
+    if let Some(decision) = lhs.initial_witness {
+        return Ok(decision);
     }
     if lhs.init.is_none() && lhs.inv.is_none() {
         return Ok(true);
@@ -124,9 +131,9 @@ fn env_init_satisfiable(
             }
         };
     }
-    // Large or infinite `State` type where `InitE` reads `self` and is not syntactically false:
-    // treat as satisfiable over the full state type.
-    Ok(true)
+    Err(Error::new(
+        "`guarantees` is inconclusive: cannot establish a typed initial environment witness",
+    ))
 }
 
 fn reconstruct_prefix(u: u32, v: u32, parent: &[u32], view: &StateView<'_>) -> Vec<u32> {

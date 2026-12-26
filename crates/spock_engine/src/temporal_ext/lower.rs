@@ -36,8 +36,8 @@ pub(crate) struct SafetySpecFns {
     pub step: Option<FnId>,
     /// Whether `init`/`inv` transitively reads `self: State`.
     pub init_reads_state: bool,
-    /// Whether `init`/`inv` is syntactically unsatisfiable (`false` or `P && !P`).
-    pub init_const_false: bool,
+    /// Satisfiability of the entire initial environment when known statically.
+    pub initial_witness: Option<bool>,
     /// Optional 0-state `exists s: State { init(s) && inv(s) }` check for small finite `State`.
     pub init_sat: Option<FnId>,
 }
@@ -554,10 +554,10 @@ fn compile_safety_spec(
 
     // Only the environment of a guarantee needs a witness for the
     // empty prefix. Inspect its existing conjuncts without cloning them.
-    let init_const_false = build_sat_check && is_syntactic_contradiction(program, raw);
+    let initial_witness = if build_sat_check { initial_satisfiability(program, raw) } else { None };
 
     let init_sat = if build_sat_check
-        && !init_const_false
+        && initial_witness.is_none()
         && init_reads_state
         && (init.is_some() || inv.is_some())
         && is_small_finite_state(program)
@@ -567,7 +567,7 @@ fn compile_safety_spec(
         None
     };
 
-    SafetySpecFns { init, inv, step, init_reads_state, init_const_false, init_sat }
+    SafetySpecFns { init, inv, step, init_reads_state, initial_witness, init_sat }
 }
 
 /// Synthesizes `fn(locals..) -> Bool { exists s: State { init(s, locals..) && inv(s, locals..) } }`
@@ -862,36 +862,34 @@ fn domain_reads_param(
     }
 }
 
-/// Checks for obvious syntactic contradictions (`false` or `P && !P`) in init conjuncts.
-fn is_syntactic_contradiction(program: &Program, raw: &RawSafetySpec) -> bool {
+/// The environment must have one common typed initial valuation. A
+/// satisfiable subset says nothing about a remaining unsupported conjunct.
+fn initial_satisfiability(program: &Program, raw: &RawSafetySpec) -> Option<bool> {
     let mut flat = Vec::new();
     for p in raw.inits.iter().chain(&raw.invs) {
         flatten_and(p, &mut flat);
     }
     let mut guards = Vec::new();
+    let mut complete = true;
     for p in &flat {
         match integer_comparison(program, p) {
-            Some(IntegerComparison::Constant(false)) => return true,
+            Some(IntegerComparison::Constant(false)) => return Some(false),
+            Some(IntegerComparison::Constant(true)) => {}
             Some(IntegerComparison::Field(guard)) => guards.push(guard),
-            _ => {}
-        }
-        if let Temporal::State(f, _) = p
-            && matches!(program.fns[f.index()].body.kind, ExprKind::Bool(false))
-        {
-            return true;
-        }
-        if let Temporal::Not(inner) = p {
-            if let Temporal::State(f, _) = inner.as_ref()
-                && matches!(program.fns[f.index()].body.kind, ExprKind::Bool(true))
-            {
-                return true;
-            }
-            if flat.iter().any(|q| *q == inner.as_ref()) {
-                return true;
+            _ => {
+                if let Temporal::Not(inner) = p
+                    && flat.iter().any(|q| *q == inner.as_ref())
+                {
+                    return Some(false);
+                }
+                complete = false;
             }
         }
     }
-    guards.len() > 1 && !IntegerGuard::compatible(guards.iter().map(|g| (g, true)))
+    if guards.len() > 1 && !IntegerGuard::compatible(guards.iter().map(|g| (g, true))) {
+        return Some(false);
+    }
+    complete.then_some(true)
 }
 
 fn flatten_and<'a>(formula: &'a Temporal, out: &mut Vec<&'a Temporal>) {
