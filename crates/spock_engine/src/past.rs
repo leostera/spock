@@ -66,15 +66,34 @@ pub(crate) enum UserStep {
 /// An opaque product-state component, comparable/hashable within one plan.
 /// Includes visible root labels and just the values needed by future steps.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct MonitorBits(Box<[u64]>);
+pub(crate) enum MonitorBits {
+    // Most plans fit in one word. Keep it in the history key itself
+    // instead of allocating a second object for every discovered pair.
+    Single(u64),
+    Multiple(Box<[u64]>),
+}
 
 impl MonitorBits {
+    fn words(&self) -> &[u64] {
+        match self {
+            Self::Single(word) => std::slice::from_ref(word),
+            Self::Multiple(words) => words,
+        }
+    }
+
+    fn words_mut(&mut self) -> &mut [u64] {
+        match self {
+            Self::Single(word) => std::slice::from_mut(word),
+            Self::Multiple(words) => words,
+        }
+    }
+
     fn get(&self, index: usize) -> bool {
-        self.0[index / 64] & (1 << (index % 64)) != 0
+        self.words()[index / 64] & (1 << (index % 64)) != 0
     }
 
     fn set(&mut self, index: usize) {
-        self.0[index / 64] |= 1 << (index % 64);
+        self.words_mut()[index / 64] |= 1 << (index % 64);
     }
 }
 
@@ -128,7 +147,10 @@ impl<A> MonitorPlan<A> {
     }
 
     fn empty_bits(&self) -> MonitorBits {
-        MonitorBits(vec![0; self.bit_count.div_ceil(64)].into_boxed_slice())
+        match self.bit_count.div_ceil(64) {
+            1 => MonitorBits::Single(0),
+            n => MonitorBits::Multiple(vec![0; n].into_boxed_slice()),
+        }
     }
 
     /// Observe index zero. `atom` evaluates leaves on this index's user state.
@@ -151,7 +173,7 @@ impl<A> MonitorPlan<A> {
         step: UserStep,
         atom: impl FnMut(&A) -> Result<bool, E>,
     ) -> Result<MonitorBits, E> {
-        assert_eq!(previous.0.len(), self.bit_count.div_ceil(64));
+        assert_eq!(previous.words().len(), self.bit_count.div_ceil(64));
         let mut bits = self.empty_bits();
         self.observe(Some((previous, step)), atom, &mut Vec::new(), &mut bits)?;
         Ok(bits)
@@ -171,7 +193,7 @@ impl<A> MonitorPlan<A> {
         bits: &mut MonitorBits,
     ) -> Result<(), E> {
         now.clear();
-        bits.0.fill(0);
+        bits.words_mut().fill(0);
         let prior = |bits: &MonitorBits, node: NodeId| {
             let slot = self.slots[node.0].expect("`new` retains every node a past operator reads");
             bits.get(slot)

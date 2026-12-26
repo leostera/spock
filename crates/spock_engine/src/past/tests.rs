@@ -163,6 +163,19 @@ fn visits_include_history_only_when_it_can_matter() {
 }
 
 #[test]
+fn a_single_word_stays_inline_through_the_last_bit() {
+    for count in [64, 65] {
+        let nodes = (0..count).map(Node::Atom).collect();
+        let roots: Vec<_> = (0..count).map(NodeId).collect();
+        let plan = MonitorPlan::new(nodes, &roots).unwrap();
+        let bits = plan.initialize(|&i| Ok::<_, Infallible>(i == count - 1)).unwrap();
+        assert_eq!(matches!(bits, MonitorBits::Single(_)), count == 64);
+        assert_eq!(plan.label(&bits, count - 1), Some(true));
+        assert_eq!(plan.label(&bits, count - 2), Some(false));
+    }
+}
+
+#[test]
 fn packed_state_crosses_multiple_word_boundaries() {
     let mut nodes = vec![Node::Atom(0)];
     // First 129 latched nodes each look one index further into the past.
