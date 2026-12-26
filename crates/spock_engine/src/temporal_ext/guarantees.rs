@@ -179,13 +179,11 @@ pub(crate) fn check_ltl(
         Some(f) => live::domain(&mut ctx.env((ctx.words)(0)), f, args)?,
         None => Vec::new(),
     };
-    // Keep small truth tables for joint checks. Above the cap we can still
-    // test constancy and stop at the first counterexample.
-    // A hidden-only formula still needs one row per hidden assignment.
+    // Keep the joint truth table even when State × hidden is larger
+    // than the hidden domain limit. The entry budget below bounds the
+    // actual allocation. A constancy check alone loses correlations.
     let width = states.len().max(1);
     let rows = hidden * width;
-    let keep =
-        rows <= super::MAX_BELIEF_DOMAIN && (planner.states.len() > 1 || !planner.steps.is_empty());
     // A row is (hidden assignment, State). Bound the total number of
     // predicate evaluations and table entries before allocating any tables.
     // A missing finite State domain or a partial step has no pair table.
@@ -194,7 +192,7 @@ pub(crate) fn check_ltl(
     let tabulated = |predicates: &[(Pred, String)]| {
         predicates.iter().filter(|(p, _)| checks.atoms.contains_key(&p.f)).count()
     };
-    let state_entries = if keep { rows.saturating_mul(tabulated(&planner.states)) } else { 0 };
+    let state_entries = rows.saturating_mul(tabulated(&planner.states));
     // Uniform steps have one value on every distinct pair, regardless of domain size.
     let dense_steps = planner
         .steps
@@ -207,22 +205,18 @@ pub(crate) fn check_ltl(
         ));
     }
     let mut tables = vec![None; planner.states.len()];
-    'pred: for (idx, (pred, _)) in planner.states.iter().enumerate() {
+    for (idx, (pred, _)) in planner.states.iter().enumerate() {
         let Some(check) = checks.atoms.get(&pred.f) else { continue };
         let mut args = pred.args.clone();
         view.fill_pre(0, &mut args);
         let val = ctx.eval_state_bool(pred.f, 0, &args)?;
-        let mut table = Vec::with_capacity(if keep { rows } else { 0 });
+        let mut table = Vec::with_capacity(rows);
         match check {
             AtomCheck::Independent => {
                 for x in 0..hidden {
                     view.fill_pre(x as u32, &mut args);
                     let value = if x == 0 { val } else { ctx.eval_state_bool(pred.f, 0, &args)? };
-                    if keep {
-                        table.extend(std::iter::repeat_n(value, width));
-                    } else if value != val {
-                        continue 'pred;
-                    }
+                    table.extend(std::iter::repeat_n(value, width));
                 }
             }
             AtomCheck::Finite(predicate) => {
@@ -232,11 +226,7 @@ pub(crate) fn check_ltl(
                     for &state in &states {
                         args[0] = state;
                         let value = ctx.eval_const_bool(*predicate, &args)?;
-                        if keep {
-                            table.push(value);
-                        } else if value != val {
-                            continue 'pred;
-                        }
+                        table.push(value);
                     }
                 }
             }

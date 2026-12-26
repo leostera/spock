@@ -2584,3 +2584,47 @@ fn guarantees_only_requires_an_initial_witness_when_it_matters() {
     assert!(matches!(run_both_backends(src, "bad").outcome, Outcome::TemporalViolated { .. }));
     assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
 }
+
+#[test]
+fn guarantees_keeps_joint_truth_tables_for_large_hidden_products() {
+    // 256 typed states times 32 hidden values, but only 32 observed rows.
+    let src = r#"
+        struct State { b: Bool, x: 0..=127 }
+        impl State {
+            action init() -> State { Self { b: false, x: 0 } }
+            action stay(self) -> State { self }
+        }
+        fn env() -> Temporal { always(fn(s: State) { true }) }
+        fn impossible() -> Temporal {
+            forall_var h in 0..32 {
+                guarantees(env(), always(fn(s: State){s.b == (h == 0)}) && eventually(fn(s: State){s.b != (h == 0)}))
+            }
+        }
+        fn possible() -> Temporal {
+            forall_var h in 0..32 {
+                guarantees(env(), eventually(fn(s: State){s.b == (h == 0)}) && eventually(fn(s: State){s.b != (h == 0)}))
+            }
+        }
+        fn contradiction() -> Temporal {
+            forall_var h in 0..32 {
+                guarantees(always(fn(s: State){s.b == (h == 0)}) && eventually(fn(s: State){s.b != (h == 0)}),
+                    always(fn(s: State){false}))
+            }
+        }
+        fn no_joint() -> Temporal {
+            forall_var h in 0..32 {
+                guarantees(env(), always(fn(s: State){!s.b}) && eventually(fn(s: State){s.b}))
+            }
+        }
+        model bad { init=State::init; next=State::stay; properties=[impossible]; }
+        model ok { ..bad; properties=[possible]; }
+        model vacuous { ..bad; properties=[contradiction]; }
+        model bad_visible { ..bad; properties=[no_joint]; }
+    "#;
+    for model in ["bad", "bad_visible"] {
+        assert!(matches!(run_both_backends(src, model).outcome, Outcome::TemporalViolated { .. }));
+    }
+    for model in ["ok", "vacuous"] {
+        assert_eq!(run_both_backends(src, model).outcome, Outcome::Ok);
+    }
+}
