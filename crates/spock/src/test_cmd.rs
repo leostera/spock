@@ -1208,11 +1208,17 @@ fn run_drive_mode(
     let mut action_hits: HashMap<String, usize> = HashMap::new();
     let mut state_action_hits: HashMap<(u64, String), usize> = HashMap::new();
     let mut seeds_run = 0u64;
-    let input_catalog = if test.disabled_every.is_some() {
-        session.input_catalog(512).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    // The model's inputs and their wire representation are the same for every
+    // seed. Preserve catalog order so sampling consumes exactly the same RNG stream.
+    let mut input_catalog = Vec::new();
+    if test.disabled_every.is_some_and(|every| every > 0) {
+        for input in session.input_catalog(512).unwrap_or_default() {
+            let args: Vec<_> =
+                input.args.iter().map(|v| spock_report::json::value_json(program, v)).collect();
+            let key = (input.action_name, serde_json::to_string(&args).unwrap_or_default());
+            input_catalog.push((key, args));
+        }
+    }
 
     let sources = Sources { spec: spec_str, source, program, files: &spock_report::Disk, color };
 
@@ -1296,7 +1302,7 @@ fn run_drive_mode(
         let mut failed_outcome: Option<(Vec<DrivenStep>, String, spock_engine::trace::Report)> =
             None;
 
-        for step_idx in 0..steps {
+        for _ in 0..steps {
             let all_candidates = match session.enabled_steps_classified(128) {
                 Ok(c) => c,
                 Err(err) => {
@@ -1331,26 +1337,14 @@ fn run_drive_mode(
                         (c.action_name.clone(), serde_json::to_string(&wire).unwrap_or_default())
                     })
                     .collect();
-                let disabled_cands: Vec<(&str, Vec<Value>, String)> = input_catalog
+                let disabled_cands: Vec<_> = input_catalog
                     .iter()
-                    .filter_map(|inp| {
-                        let wire: Vec<Value> = inp
-                            .args
-                            .iter()
-                            .map(|v| spock_report::json::value_json(program, v))
-                            .collect();
-                        let key_args = serde_json::to_string(&wire).unwrap_or_default();
-                        let key = (inp.action_name.clone(), key_args.clone());
-                        if !enabled_keys.contains(&key) && !unsupported.contains(&key) {
-                            Some((inp.action_name.as_str(), wire, key_args))
-                        } else {
-                            None
-                        }
-                    })
+                    .filter(|(key, _)| !enabled_keys.contains(key) && !unsupported.contains(key))
                     .collect();
                 if !disabled_cands.is_empty() {
                     let pick = (splitmix64(&mut rng) as usize) % disabled_cands.len();
-                    let (probe_action, probe_args, probe_key_args) = &disabled_cands[pick];
+                    let (probe_key, probe_args) = disabled_cands[pick];
+                    let probe_action = probe_key.0.as_str();
                     let probe_resp = match driver.exchange(&json!({
                         "op": "step",
                         "action": probe_action,
@@ -1372,7 +1366,7 @@ fn run_drive_mode(
                     };
                     let outcome = step_outcome(&probe_resp);
                     if outcome == "unsupported" {
-                        unsupported.insert(((*probe_action).to_owned(), probe_key_args.clone()));
+                        unsupported.insert(probe_key.clone());
                         continue;
                     }
                     if outcome == "refused" || probe_resp.get("error").is_some() {
@@ -1457,7 +1451,7 @@ fn run_drive_mode(
                     };
                     ndjson_lines.push(event_json);
                     taken_steps.push(DrivenStep {
-                        action: (*probe_action).to_owned(),
+                        action: probe_action.to_owned(),
                         args: probe_args.clone(),
                     });
                     if let Err(rep) = session.push(&event) {
@@ -1468,16 +1462,16 @@ fn run_drive_mode(
                 }
             }
 
-            let candidates: Vec<_> = all_candidates
-                .into_iter()
-                .filter(|c| {
+            let mut candidates = all_candidates;
+            if !unsupported.is_empty() {
+                candidates.retain(|c| {
                     let wire: Vec<Value> =
                         c.args.iter().map(|v| spock_report::json::value_json(program, v)).collect();
                     let key =
                         (c.action_name.clone(), serde_json::to_string(&wire).unwrap_or_default());
                     !unsupported.contains(&key)
-                })
-                .collect();
+                });
+            }
             if candidates.is_empty() {
                 break;
             }
@@ -1530,7 +1524,7 @@ fn run_drive_mode(
 
             let step_args: Vec<Value> =
                 chosen.args.iter().map(|v| spock_report::json::value_json(program, v)).collect();
-            let step_args_key = serde_json::to_string(&step_args).unwrap_or_default();
+            let step_args_key = || serde_json::to_string(&step_args).unwrap_or_default();
             let driver_resp = match driver.exchange(&json!({
                 "op": "step",
                 "action": chosen.action_name,
@@ -1544,7 +1538,7 @@ fn run_drive_mode(
             };
             let outcome = step_outcome(&driver_resp);
             if outcome == "unsupported" {
-                unsupported.insert((chosen.action_name.clone(), step_args_key));
+                unsupported.insert((chosen.action_name.clone(), step_args_key()));
                 continue;
             }
             if outcome == "refused" {
@@ -1565,7 +1559,8 @@ fn run_drive_mode(
                     } else {
                         Some(format!(
                             "driver refused `{}`({}) which is enabled in every candidate model state",
-                            chosen.action_name, step_args_key
+                            chosen.action_name,
+                            step_args_key()
                         ))
                     };
                     return finish_result(
@@ -1697,7 +1692,6 @@ fn run_drive_mode(
                 Some(&step_args),
                 &driver_resp,
             );
-            ndjson_lines.push(event_json.clone());
             taken_steps.push(DrivenStep { action: chosen.action_name.clone(), args: step_args });
             *action_hits.entry(chosen.action_name.clone()).or_insert(0) += 1;
 
@@ -1705,7 +1699,7 @@ fn run_drive_mode(
                 program,
                 "<drive>",
                 &event_json,
-                (step_idx + 2) as u32,
+                (ndjson_lines.len() + 1) as u32,
                 false,
             ) {
                 Ok(ev) => ev,
@@ -1723,6 +1717,7 @@ fn run_drive_mode(
                     );
                 }
             };
+            ndjson_lines.push(event_json);
             if let Err(rep) = session.push(&ev) {
                 failed_outcome = Some((taken_steps.clone(), ndjson_lines.join("\n"), rep));
                 break;
