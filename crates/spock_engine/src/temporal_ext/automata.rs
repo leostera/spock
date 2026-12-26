@@ -90,40 +90,19 @@ pub(super) fn live_product_states(
     if n == 0 {
         return Vec::new();
     }
-    let sccs = tarjan_static(n, next);
     let mut live = vec![false; n];
-    let mut queue = VecDeque::new();
-
-    for scc in &sccs {
+    // Tarjan emits sinks first. Each outgoing edge to another component
+    // already has its final liveness bit, so no reverse graph is needed.
+    for scc in tarjan_static(n, next) {
         let has_cycle = match scc.as_slice() {
             [q] => next[*q as usize].contains(q),
             _ => true,
         };
-        if !has_cycle {
-            continue;
-        }
-        let all_acc = accepting.iter().all(|set| scc.iter().any(|&q| set[q as usize / width]));
-        if all_acc {
-            for &q in scc {
-                if !live[q as usize] {
-                    live[q as usize] = true;
-                    queue.push_back(q);
-                }
-            }
-        }
-    }
-
-    let mut rev: Vec<Vec<u32>> = vec![Vec::new(); n];
-    for (u, succs) in next.iter().enumerate() {
-        for &v in succs {
-            rev[v as usize].push(u as u32);
-        }
-    }
-    while let Some(v) = queue.pop_front() {
-        for &u in &rev[v as usize] {
-            if !live[u as usize] {
-                live[u as usize] = true;
-                queue.push_back(u);
+        let accepts =
+            has_cycle && accepting.iter().all(|set| scc.iter().any(|&q| set[q as usize / width]));
+        if accepts || scc.iter().any(|&q| next[q as usize].iter().any(|&v| live[v as usize])) {
+            for q in scc {
+                live[q as usize] = true;
             }
         }
     }
@@ -866,4 +845,25 @@ fn extract_lasso<S: FairSystem>(sys: &S, prefix: &[u32], component: &[u32]) -> (
         states.pop();
     }
     shortest(&mut states, back_to)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::live_product_states;
+
+    #[test]
+    fn live_controls_reach_a_cycle_meeting_every_obligation() {
+        // 0 and 1 reach the accepting SCC {2,4}. State 3 only reaches
+        // a rejecting self-loop, and 6 is a sink without a loop.
+        let next = vec![vec![1], vec![2], vec![4], vec![5], vec![2], vec![5], vec![], vec![6]];
+        let sets = vec![vec![false, true, false, true], vec![false, false, true, true]];
+        assert_eq!(
+            live_product_states(&next, &sets, 2),
+            [true, true, true, false, true, false, false, false]
+        );
+        assert_eq!(
+            live_product_states(&next, &[], 2),
+            [true, true, true, true, true, true, false, false]
+        );
+    }
 }

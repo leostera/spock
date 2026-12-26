@@ -482,6 +482,40 @@ struct LiveAnalysis {
     is_weak_live: bool,
 }
 
+/// A projected SCC is live if it contains an accepting edge or can reach
+/// a live successor SCC. Any SCC with mixed internal edges is itself live
+/// and requires general complementation. Edges leaving it do not affect weakness.
+fn live_projection(adj: &[Vec<u32>], accepting: &[Vec<bool>]) -> (Vec<bool>, bool) {
+    let mut live = vec![false; adj.len()];
+    let mut inside = vec![false; adj.len()];
+    let mut weak = true;
+    // Sink components come first, so a single pass suffices.
+    for scc in automata::tarjan_static(adj.len(), adj) {
+        for &x in &scc {
+            inside[x as usize] = true;
+        }
+        let mut has_acc = false;
+        let mut has_non_acc = false;
+        let mut reaches_live = false;
+        for &x in &scc {
+            for (&y, &acc) in adj[x as usize].iter().zip(&accepting[x as usize]) {
+                if inside[y as usize] {
+                    has_acc |= acc;
+                    has_non_acc |= !acc;
+                } else {
+                    reaches_live |= live[y as usize];
+                }
+            }
+        }
+        weak &= !(has_acc && has_non_acc);
+        for x in scc {
+            inside[x as usize] = false;
+            live[x as usize] = has_acc || reaches_live;
+        }
+    }
+    (live, weak)
+}
+
 /// Lazily evaluates the stuttering-closed projected transition-based Büchi automaton `B_proj`
 /// over control states `p = q * K + x` (`0..Q_B * K`).
 struct ProjAutomaton<'p, 'v, 'a, 'c, 's> {
@@ -859,41 +893,7 @@ impl<'p, 'v, 'a, 'c, 's> ProjAutomaton<'p, 'v, 'a, 'c, 's> {
         adj.resize(v_count, Vec::new());
         acc_edges.resize(v_count, Vec::new());
 
-        let sccs = automata::tarjan_static(v_count, &adj);
-        let mut live = vec![false; v_count];
-        let mut rev_q = VecDeque::new();
-        for scc in &sccs {
-            let has_acc_internal = scc.iter().any(|&x| {
-                adj[x as usize]
-                    .iter()
-                    .zip(&acc_edges[x as usize])
-                    .any(|(&y, &is_acc)| is_acc && scc.binary_search(&y).is_ok())
-            });
-            if has_acc_internal {
-                for &x in scc {
-                    if !live[x as usize] {
-                        live[x as usize] = true;
-                        rev_q.push_back(x);
-                    }
-                }
-            }
-        }
-
-        let mut rev: Vec<Vec<u32>> = vec![Vec::new(); v_count];
-        for (x, succs) in adj.iter().enumerate() {
-            for &y in succs {
-                rev[y as usize].push(x as u32);
-            }
-        }
-        while let Some(y) = rev_q.pop_front() {
-            for &x in &rev[y as usize] {
-                if !live[x as usize] {
-                    live[x as usize] = true;
-                    rev_q.push_back(x);
-                }
-            }
-        }
-
+        let (live, is_weak_live) = live_projection(&adj, &acc_edges);
         let any_initial_live = init_ids.iter().any(|&id| live[id as usize]);
         if !any_initial_live {
             return Ok(LiveAnalysis { any_initial_live: false, is_weak_live: true });
@@ -914,31 +914,6 @@ impl<'p, 'v, 'a, 'c, 's> ProjAutomaton<'p, 'v, 'a, 'c, 's> {
                 .all(|(_, &is_acc)| is_acc);
             if every_live_out_acc {
                 all_out_acc[u as usize].insert(p);
-            }
-        }
-
-        // Weak iff no live SCC has both an accepting internal edge and a non-accepting internal edge.
-        let mut is_weak_live = true;
-        for scc in &sccs {
-            if !live[scc[0] as usize] {
-                continue;
-            }
-            let mut has_acc = false;
-            let mut has_non_acc = false;
-            for &x in scc {
-                for (&y, &is_acc) in adj[x as usize].iter().zip(&acc_edges[x as usize]) {
-                    if scc.binary_search(&y).is_ok() {
-                        if is_acc {
-                            has_acc = true;
-                        } else {
-                            has_non_acc = true;
-                        }
-                    }
-                }
-            }
-            if has_acc && has_non_acc {
-                is_weak_live = false;
-                break;
             }
         }
 
@@ -1384,4 +1359,29 @@ fn enumerate_rankings(
     enumerate_rankings(active, idx + 1, chosen, emit)?;
     chosen.pop();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::live_projection;
+
+    #[test]
+    fn projected_acceptance_only_counts_internal_edges() {
+        // 0 reaches a mixed cycle. The accepting edge 3 -> 4 leaves
+        // its SCC and does not make 3 live. 6 reaches the loop at 5.
+        let adj = vec![vec![1], vec![2], vec![1], vec![4], vec![4], vec![5], vec![6, 5]];
+        let mut acc = vec![
+            vec![false],
+            vec![false],
+            vec![true],
+            vec![true],
+            vec![false],
+            vec![true],
+            vec![false, true],
+        ];
+        let live = vec![true, true, true, false, false, true, true];
+        assert_eq!(live_projection(&adj, &acc), (live.clone(), false));
+        acc[1][0] = true;
+        assert_eq!(live_projection(&adj, &acc), (live, true));
+    }
 }
