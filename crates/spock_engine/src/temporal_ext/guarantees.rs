@@ -188,9 +188,13 @@ pub(crate) fn check_ltl(
         predicates.iter().filter(|(p, _)| checks.atoms.contains_key(&p.f)).count()
     };
     let state_entries = if keep { rows.saturating_mul(tabulated(&planner.states)) } else { 0 };
-    if state_entries.saturating_add(pairs.saturating_mul(tabulated(&planner.steps)))
-        > MAX_TABLE_ENTRIES
-    {
+    // Uniform steps have one value on every distinct pair, regardless of domain size.
+    let dense_steps = planner
+        .steps
+        .iter()
+        .filter(|(p, _)| matches!(checks.atoms.get(&p.f), Some(AtomCheck::Finite(_))))
+        .count();
+    if state_entries.saturating_add(pairs.saturating_mul(dense_steps)) > MAX_TABLE_ENTRIES {
         return Err(Error::new(
             "guarantees continuation truth tables exceed the finite product limit",
         ));
@@ -236,16 +240,14 @@ pub(crate) fn check_ltl(
         }
         constants.insert(Atom { step: false, pred: idx as u32 }, val);
     }
-    let mut step_tables = vec![None; planner.steps.len()];
+    let mut step_tables = vec![StepTable::Partial; planner.steps.len()];
     for (idx, (pred, _)) in planner.steps.iter().enumerate() {
         let atom = Atom { step: true, pred: idx as u32 };
         match checks.atoms.get(&pred.f) {
             Some(AtomCheck::Independent) => {
                 let val = ctx.eval_step_bool(pred.f, 0, 0, &pred.args)?;
                 constants.insert(atom, val);
-                if pairs != 0 {
-                    step_tables[idx] = Some(vec![val; pairs]);
-                }
+                step_tables[idx] = StepTable::Uniform(val);
             }
             Some(AtomCheck::Finite(predicate)) if pairs != 0 => {
                 let mut args = vec![Word::FALSE; 2];
@@ -278,8 +280,10 @@ pub(crate) fn check_ltl(
                 }
                 if constant && let Some(val) = first {
                     constants.insert(atom, val);
+                    step_tables[idx] = StepTable::Uniform(val);
+                } else {
+                    step_tables[idx] = StepTable::Dense(values);
                 }
-                step_tables[idx] = Some(values);
             }
             _ => {}
         }
@@ -291,8 +295,8 @@ pub(crate) fn check_ltl(
     let mut aut_g = Automaton::new(&ltl_g);
     prune_infeasible_labels(&mut aut_f, &tables);
     prune_infeasible_labels(&mut aut_g, &tables);
-    let live_f = continuations(&aut_f, &states, &tables, &step_tables, view, ctx)?;
-    let live_g = continuations(&aut_g, &states, &tables, &step_tables, view, ctx)?;
+    let live_f = continuations(&mut aut_f, &states, &tables, &step_tables, view, ctx)?;
+    let live_g = continuations(&mut aut_g, &states, &tables, &step_tables, view, ctx)?;
 
     // Check `PrefExt F σ 0`: if `A_F` has no live initial state, `F` is unsatisfiable and
     // `F -+-> G` holds vacuously.
@@ -392,25 +396,54 @@ impl Continuations {
     }
 }
 
+#[derive(Clone)]
+enum StepTable {
+    Partial,
+    Uniform(bool),
+    Dense(Vec<bool>),
+}
+
 fn continuations(
-    aut: &Automaton,
+    aut: &mut Automaton,
     states: &[Word],
     state_tables: &[Option<Vec<bool>>],
-    step_tables: &[Option<Vec<bool>>],
+    step_tables: &[StepTable],
     view: &StateView<'_>,
     ctx: &EvalCtx<'_, '_, '_>,
 ) -> Result<Continuations, Error> {
     let hidden = view.prod.map_or(1, |dom| dom.len);
     let width = states.len() * hidden;
-    let table = |l: &Literal| {
-        let tables = if l.atom.step { step_tables } else { state_tables };
-        tables[l.atom.pred as usize].as_deref()
-    };
+    let step = |l: &Literal| &step_tables[l.atom.pred as usize];
     // Partial atoms must remain lazy, even on hidden-only transitions.
     if width == 0
         || !aut.labels.iter().flatten().any(|l| l.atom.step)
-        || aut.labels.iter().flatten().any(|l| table(l).is_none())
+        || aut.labels.iter().flatten().any(|l| {
+            if l.atom.step {
+                matches!(step(l), StepTable::Partial)
+            } else {
+                state_tables[l.atom.pred as usize].is_none()
+            }
+        })
     {
+        return Ok(Continuations::Control(automata::live_states(aut)));
+    }
+
+    // Without state tests or pair-dependent steps every valuation has the
+    // same choices: stay, or move if the alphabet has at least two elements.
+    // All literals in a label must agree on that one choice. The successor
+    // can make its own choice from any endpoint, so control alone is exact.
+    if aut.labels.iter().flatten().all(|l| l.atom.step && matches!(step(l), StepTable::Uniform(_)))
+    {
+        for (label, next) in aut.labels.iter().zip(&mut aut.next) {
+            let stay = label.iter().all(|l| l.stutter.expect("signed step stutter"));
+            let change = width > 1
+                && label
+                    .iter()
+                    .all(|l| matches!(step(l), StepTable::Uniform(v) if *v == l.positive));
+            if !stay && !change {
+                next.clear();
+            }
+        }
         return Ok(Continuations::Control(automata::live_states(aut)));
     }
 
@@ -442,9 +475,12 @@ fn continuations(
     let mut valid = vec![false; nodes];
     for (q, label) in aut.labels.iter().enumerate() {
         for x in 0..width {
-            valid[q * width + x] = label
-                .iter()
-                .all(|l| l.atom.step || table(l).expect("complete truth tables")[x] == l.positive);
+            valid[q * width + x] = label.iter().all(|l| {
+                l.atom.step
+                    || state_tables[l.atom.pred as usize].as_ref().expect("complete truth tables")
+                        [x]
+                        == l.positive
+            });
         }
     }
     let mut next = vec![Vec::new(); nodes];
@@ -463,7 +499,11 @@ fn continuations(
                     if x == y {
                         l.stutter.expect("signed step stutter")
                     } else {
-                        table(l).expect("complete truth tables")[x * width + y] == l.positive
+                        match step(l) {
+                            StepTable::Uniform(v) => *v == l.positive,
+                            StepTable::Dense(table) => table[x * width + y] == l.positive,
+                            StepTable::Partial => unreachable!("complete truth tables"),
+                        }
                     }
                 });
                 if allowed {

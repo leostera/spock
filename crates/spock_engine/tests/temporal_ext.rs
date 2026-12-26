@@ -1815,6 +1815,37 @@ fn guarantees_bounds_hidden_pairs_before_tabulation() {
         run_both_backends(src, "m").outcome,
         Outcome::Error { ref message, .. } if message.contains("continuation truth tables")
     ));
+
+    // A uniform step needs neither a pair table nor a dense product.
+    let uniform = src.replace("s.a != t.a && h != after(h)", "true");
+    assert_eq!(run_both_backends(&uniform, "m").outcome, Outcome::Ok);
+}
+
+#[test]
+fn guarantees_uniform_steps_share_one_stutter_decision() {
+    let src = r#"
+        struct State { x: 0..=0 }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action next(self) -> State { self }
+        }
+        fn must_move() -> Temporal {
+            guarantees(always(fn(s: State) { true }), eventually(fn(s: State, t: State) { true }))
+        }
+        fn conflict() -> Temporal {
+            guarantees(always(fn(s: State) { true }), always(fn(s: State, t: State) { false }) &&
+                       eventually(fn(s: State, t: State) { true }))
+        }
+        model m { init = State::init; next = State::next; properties = [must_move]; }
+        model incompatible { ..m; properties = [conflict]; }
+    "#;
+    assert!(matches!(run_both_backends(src, "m").outcome, Outcome::TemporalViolated { .. }));
+    let two = src.replace("0..=0", "0..=1");
+    assert_eq!(run_both_backends(&two, "m").outcome, Outcome::Ok);
+    assert!(matches!(
+        run_both_backends(&two, "incompatible").outcome,
+        Outcome::TemporalViolated { .. }
+    ));
 }
 
 #[test]
