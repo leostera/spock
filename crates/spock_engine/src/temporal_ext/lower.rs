@@ -572,7 +572,7 @@ fn lower_ltl(
         let finite = is_small_finite_state(program);
         for (atom, f) in atoms {
             let step = properties::level(&atom) == Level::Step;
-            if !step && !fn_reads_state(program, f) {
+            if !step && (!fn_reads_state(program, f) || self_contradiction(program, &atom)) {
                 checks.atoms.insert(f, AtomCheck::Independent);
                 continue;
             }
@@ -772,6 +772,25 @@ fn domain_reads_param(
     }
 }
 
+/// An integer projection cannot be strictly less than, greater than or
+/// different from itself, including on states outside the reachable graph.
+/// Only compare total field paths. Repeated partial expressions may fail.
+fn self_contradiction(program: &Program, atom: &Temporal) -> bool {
+    fn same_path(x: &Expr, y: &Expr) -> bool {
+        match (&x.kind, &y.kind) {
+            (ExprKind::Local(a), ExprKind::Local(b)) => a == b,
+            (ExprKind::Field(a, i), ExprKind::Field(b, j)) => i == j && same_path(a, b),
+            _ => false,
+        }
+    }
+    let Temporal::State(f, args) = atom else { return false };
+    let body = &program.fns[f.index()].body;
+    let ExprKind::Binary(BinOp::Lt | BinOp::Gt | BinOp::Ne, x, y) = &body.kind else {
+        return false;
+    };
+    args.is_empty() && matches!(program.ty(x.ty), Type::Int | Type::Nat) && same_path(x, y)
+}
+
 /// Checks for obvious syntactic contradictions (`false` or `P && !P`) in init conjuncts.
 fn is_syntactic_contradiction(program: &Program, parts: &[Temporal]) -> bool {
     let mut flat = Vec::new();
@@ -779,6 +798,9 @@ fn is_syntactic_contradiction(program: &Program, parts: &[Temporal]) -> bool {
         flatten_and(p, &mut flat);
     }
     for p in &flat {
+        if self_contradiction(program, p) {
+            return true;
+        }
         if let Temporal::State(f, _) = p
             && matches!(program.fns[f.index()].body.kind, ExprKind::Bool(false))
         {

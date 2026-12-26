@@ -1591,3 +1591,30 @@ fn existential_safety_respects_fair_extensions() {
         Outcome::TemporalViolated { .. }
     ));
 }
+
+#[test]
+fn impossible_integer_projection_matters_on_both_sides_of_guarantees() {
+    let src = r#"
+        struct State { x: Int, y: Int }
+        impl State {
+            action init() -> State { Self { x: 0, y: 0 } }
+            action next(self) -> State { self }
+        }
+        fn empty_env() -> Temporal {
+            guarantees(fn(s: State) { s.x < s.x }, fn(s: State) { false })
+        }
+        fn possible() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State) { s.x < s.y }))
+        }
+        fn impossible() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State) { s.x < s.x }))
+        }
+        model ok { init = State::init; next = State::next; properties = [empty_env, possible]; }
+        model bad { ..ok; properties = [impossible]; }
+    "#;
+    assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
+    assert!(matches!(
+        run_both_backends(src, "bad").outcome,
+        Outcome::TemporalViolated { ending: Ending::Prefix, .. }
+    ));
+}
