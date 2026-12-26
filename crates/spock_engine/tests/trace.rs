@@ -1887,6 +1887,40 @@ fn max_hidden_matches_brute_force_oracle_and_session_rollback() {
 }
 
 #[test]
+fn witness_counts_exclude_unadmitted_initial_and_successor_states() {
+    use spock_engine::trace::{TruncatedBy, WitnessOptions, WitnessStatus, collect_witnesses_on};
+
+    let src = r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { let x = one_of(0..3); State { x } }
+            action next(self) -> State { State { x: self.x + 1 } }
+            fn goal(self) -> Bool { self.x == 2 }
+            fn project(self) -> Int { self.x }
+        }
+        model m { init = State::init; next = State::next; }
+    "#;
+    for n in [1, 3] {
+        let program = load(&src.replace("0..3", &format!("0..{n}")), "m");
+        for project in [None, Some("project".into())] {
+            let opts = WitnessOptions {
+                goal: Some("goal".into()),
+                project,
+                max_states: 1,
+                ..WitnessOptions::default()
+            };
+            for backend in [Backend::MachineCode, Backend::Vm] {
+                let report = collect_witnesses_on(&program, &opts, backend).unwrap();
+                assert_eq!(report.status, WitnessStatus::Truncated);
+                assert_eq!(report.truncated_by, Some(TruncatedBy::MaxStates));
+                assert_eq!((report.explored_paths, report.explored_states), (1, 1));
+                assert!(report.witnesses.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
 fn witnesses_enumerate_all_24_delivery_orders_and_budgets_issue_37() {
     use spock_engine::trace::{TruncatedBy, WitnessOptions, WitnessStatus, collect_witnesses_on};
 

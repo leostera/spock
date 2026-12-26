@@ -845,6 +845,8 @@ fn collect_witnesses_here(
 
     let limit = opts.limit.max(1);
     let max_states = opts.max_states.max(1);
+    // initial_slots already deduplicates. The extra state detects truncation;
+    // it must not enter the explored-state count unless admitted to the arena.
     let inits = model.initial_slots(&mut machines, max_states.saturating_add(1))?;
 
     let mut arena: Vec<Node> = Vec::new();
@@ -861,13 +863,11 @@ fn collect_witnesses_here(
         let mut seen_projections: FxHashSet<Word> = FxHashSet::default();
 
         for init in inits {
-            if !distinct_states.insert(Box::from(init.as_slice())) {
-                continue;
-            }
             if arena.len() >= max_states {
                 truncated_by = Some(TruncatedBy::MaxStates);
                 break;
             }
+            distinct_states.insert(Box::from(init.as_slice()));
             let id = arena.len();
             arena.push(Node { slots: init, parent: None, step: None, depth: 0 });
             if eval_goal(&mut machines, &arena[id].slots)? {
@@ -932,11 +932,11 @@ fn collect_witnesses_here(
         let mut seen_programs: FxHashSet<Vec<(u32, Vec<Word>)>> = FxHashSet::default();
 
         for init in inits {
-            distinct_states.insert(Box::from(init.as_slice()));
             if arena.len() >= max_states {
                 truncated_by = Some(TruncatedBy::MaxStates);
                 break;
             }
+            distinct_states.insert(Box::from(init.as_slice()));
             let id = arena.len();
             arena.push(Node { slots: init, parent: None, step: None, depth: 0 });
             if eval_goal(&mut machines, &arena[id].slots)? {
@@ -974,11 +974,11 @@ fn collect_witnesses_here(
                 if !local_dedup.insert((s.action, s.args.clone(), s.slots.clone())) {
                     continue;
                 }
-                distinct_states.insert(Box::from(s.slots.as_slice()));
                 if arena.len() >= max_states {
                     truncated_by = Some(TruncatedBy::MaxStates);
                     break 'bfs_goal;
                 }
+                distinct_states.insert(Box::from(s.slots.as_slice()));
                 let child_id = arena.len();
                 arena.push(Node {
                     slots: s.slots,
