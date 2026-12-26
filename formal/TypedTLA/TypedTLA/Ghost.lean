@@ -304,6 +304,30 @@ structure GhostErasureValid {O G : Type}
   next_proj : ∀ s s', M.next s s' → M_O.next s.1 s'.1
   next_lift : ∀ o g o', M_O.next o o' → ∃ g', M.next (o, g) (o', g')
 
+/-- A checked action induces a transition system on observable and ghost state. -/
+def ghostActionSystem {O G V : Type} (init : O × G → Prop)
+    (env : Nat → V) (step : GStep O G V) : TransitionSystem (O × G) where
+  init := init
+  next := fun s t => EvalGStep s.1 s.2 env step t
+
+/-- Project away the initial ghost and both ghost endpoints of each transition. -/
+def eraseGhostSystem {O G : Type} (M : TransitionSystem (O × G)) : TransitionSystem O where
+  init := fun o => ∃ g, M.init (o, g)
+  next := fun o o' => ∃ g g', M.next (o, g) (o', g')
+
+/-- Taint checking supplies the missing lift from every source ghost, even
+    when an erased step was witnessed by a different ghost value. -/
+theorem ghost_taint_erasure_valid {O G V : Type} (init : O × G → Prop)
+    (env : Nat → V) {step : GStep O G V} (hni : StepNonInterf (fun _ => false) step) :
+    GhostErasureValid (ghostActionSystem init env step)
+      (eraseGhostSystem (ghostActionSystem init env step)) where
+  init_proj := fun s hs => ⟨s.2, hs⟩
+  init_lift := fun _ hs => hs
+  next_proj := fun s t h => ⟨s.2, t.2, h⟩
+  next_lift := by
+    rintro o g o' ⟨g₀, hg₀⟩
+    exact (ghost_taint_check_sound hni env o o' g₀ g).mp hg₀
+
 /-- Non-interfering ghost erasure induces a valid `CoiValid` projection for any observable
     invariant `Inv_O` and observable terminal predicate `Term_O`. -/
 theorem GhostErasureValid.toCoiValid {O G : Type}
