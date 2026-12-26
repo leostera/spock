@@ -1438,3 +1438,47 @@ fn guarantees_only_evaluates_partial_predicates_on_demand() {
         Outcome::Error { ref message, .. } if message.contains("division by zero")
     ));
 }
+
+#[test]
+fn guarantees_requires_a_joint_witness_for_finite_state_literals() {
+    let src = r#"
+        struct State { b: Bool }
+        impl State {
+            action init() -> State { Self { b: false } }
+            action next(self) -> State { self }
+        }
+
+        fn env() -> Temporal { always(fn(s: State) { true }) }
+        fn conflicting() -> Temporal {
+            always(fn(s: State) { !s.b }) && eventually(fn(s: State) { s.b })
+        }
+        fn impossible() -> Temporal { guarantees(env(), conflicting()) }
+        fn vacuous() -> Temporal { guarantees(conflicting(), always(fn(s: State) { false })) }
+        fn hidden_only() -> Temporal {
+            forall_var h: Bool {
+                guarantees(always(fn(s: State) { h }) && eventually(fn(s: State) { !h }),
+                           always(fn(s: State) { false }))
+            }
+        }
+        fn hidden_vacuous() -> Temporal {
+            forall_var h: Bool {
+                guarantees(always(fn(s: State) { s.b == h }) && eventually(fn(s: State) { s.b != h }),
+                           always(fn(s: State) { false }))
+            }
+        }
+        fn successive() -> Temporal {
+            guarantees(env(), eventually(fn(s: State) { s.b }) && eventually(fn(s: State) { !s.b }))
+        }
+        fn alternative() -> Temporal {
+            guarantees(env(), conflicting() || eventually(fn(s: State) { s.b }))
+        }
+
+        model bad { init = State::init; next = State::next; properties = [impossible]; }
+        model ok { ..bad; properties = [vacuous, hidden_only, hidden_vacuous, successive, alternative]; }
+    "#;
+    assert!(matches!(
+        run_both_backends(src, "bad").outcome,
+        Outcome::TemporalViolated { ending: Ending::Prefix, ref trace, .. } if trace.len() == 1
+    ));
+    assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
+}

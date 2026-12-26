@@ -42,11 +42,16 @@ pub(crate) struct SafetySpecFns {
 #[derive(Debug)]
 pub(crate) enum AtomCheck {
     Independent,
-    /// `exists s: State { atom(s, locals..) != expected }` on a small finite state type.
-    Differs(FnId),
+    /// Evaluate the atom on every value of the full state type.
+    Finite(FnId),
 }
 
-pub(crate) type AtomChecks = HashMap<FnId, AtomCheck>;
+#[derive(Debug, Default)]
+pub(crate) struct AtomChecks {
+    /// One canonical enumeration of State, shared by all atoms on both sides.
+    pub domain: Option<FnId>,
+    pub atoms: HashMap<FnId, AtomCheck>,
+}
 
 /// Body of a `forall_var` quantifier (evaluated on the `S x T` product graph).
 #[derive(Debug)]
@@ -220,7 +225,7 @@ fn lower_ext_kind(
                 let rhs_fns = compile_safety_spec(program, property, &rhs_spec, false, fns);
                 Ok(ExtKind::GuaranteesSafety { lhs: lhs_fns, rhs: rhs_fns })
             } else {
-                let mut checks = HashMap::new();
+                let mut checks = AtomChecks::default();
                 let lhs_f = lower_ltl(program, property, lhs, fns, Some(&mut checks));
                 let rhs_f = lower_ltl(program, property, rhs, fns, Some(&mut checks));
                 Ok(ExtKind::GuaranteesLtl { lhs: lhs_f, rhs: rhs_f, checks })
@@ -290,7 +295,7 @@ fn lower_forall_body(
                 let rhs_fns = compile_safety_spec(program, property, &rhs_spec, false, fns);
                 Ok(ForallBody::GuaranteesSafety { lhs: lhs_fns, rhs: rhs_fns })
             } else {
-                let mut checks = HashMap::new();
+                let mut checks = AtomChecks::default();
                 let lhs_f = lower_ltl(program, property, lhs, fns, Some(&mut checks));
                 let rhs_f = lower_ltl(program, property, rhs, fns, Some(&mut checks));
                 Ok(ForallBody::GuaranteesLtl { lhs: lhs_f, rhs: rhs_f, checks })
@@ -483,7 +488,7 @@ fn compile_safety_spec(
         && (init.is_some() || inv.is_some())
         && is_small_finite_state(program)
     {
-        Some(build_exists_state_fn(program, property, StateTest::Initial { init, inv }, fns))
+        Some(build_exists_state_fn(program, property, init, inv, fns))
     } else {
         None
     };
@@ -491,16 +496,13 @@ fn compile_safety_spec(
     SafetySpecFns { init, inv, step, init_reads_state, init_const_false, init_sat }
 }
 
-enum StateTest {
-    Initial { init: Option<FnId>, inv: Option<FnId> },
-    Differs(FnId),
-}
-
-/// Synthesizes an existential check over the full state type, not just reachable states.
+/// Synthesizes `fn(locals..) -> Bool { exists s: State { init(s, locals..) && inv(s, locals..) } }`
+/// for exact `InitE` satisfiability on small finite `State` types.
 fn build_exists_state_fn(
     program: &mut Program,
     property: &Property,
-    test: StateTest,
+    init: Option<FnId>,
+    inv: Option<FnId>,
     fns: &mut Vec<(FnId, usize, usize)>,
 ) -> FnId {
     let span = property.span;
@@ -508,10 +510,6 @@ fn build_exists_state_fn(
     let bool_ty = program.intern(Type::Bool);
     let locals_n = property.locals.len();
     let mut locals = property.locals.clone();
-    if matches!(test, StateTest::Differs(_)) {
-        locals.push(Local { name: "__expected".to_owned(), ty: bool_ty, span });
-    }
-    let params = locals.len();
     let s_local = LocalId(locals.len() as u32);
     locals.push(Local { name: "__s".to_owned(), ty: state_ty, span });
 
@@ -524,25 +522,14 @@ fn build_exists_state_fn(
         Expr { kind: ExprKind::Call(f, args), ty: bool_ty, span }
     };
 
-    let pred = match test {
-        StateTest::Initial { init, inv } => match (init, inv) {
-            (Some(a), Some(b)) => Expr {
-                kind: ExprKind::Binary(BinOp::And, Box::new(call(a)), Box::new(call(b))),
-                ty: bool_ty,
-                span,
-            },
-            (Some(a), None) | (None, Some(a)) => call(a),
-            (None, None) => Expr { kind: ExprKind::Bool(true), ty: bool_ty, span },
+    let pred = match (init, inv) {
+        (Some(a), Some(b)) => Expr {
+            kind: ExprKind::Binary(BinOp::And, Box::new(call(a)), Box::new(call(b))),
+            ty: bool_ty,
+            span,
         },
-        StateTest::Differs(f) => {
-            let expected =
-                Expr { kind: ExprKind::Local(LocalId(locals_n as u32)), ty: bool_ty, span };
-            Expr {
-                kind: ExprKind::Binary(BinOp::Ne, Box::new(call(f)), Box::new(expected)),
-                ty: bool_ty,
-                span,
-            }
-        }
+        (Some(a), None) | (None, Some(a)) => call(a),
+        (None, None) => Expr { kind: ExprKind::Bool(true), ty: bool_ty, span },
     };
     let body = Expr {
         kind: ExprKind::Quant {
@@ -554,8 +541,8 @@ fn build_exists_state_fn(
         span,
     };
     program.fns.push(Function {
-        name: format!("{} (state witness)", property.name),
-        params: params as u32,
+        name: format!("{} (env init sat)", property.name),
+        params: locals_n as u32,
         locals,
         ret: bool_ty,
         body,
@@ -563,7 +550,7 @@ fn build_exists_state_fn(
         span,
     });
     let f = FnId(u32::try_from(program.fns.len() - 1).expect("fewer than 2^32 functions"));
-    fns.push((f, 0, params));
+    fns.push((f, 0, locals_n));
     f
 }
 
@@ -582,7 +569,7 @@ fn lower_ltl(
         for (atom, f) in atoms {
             let step = properties::level(&atom) == Level::Step;
             if !step && !fn_reads_state(program, f) {
-                checks.insert(f, AtomCheck::Independent);
+                checks.atoms.insert(f, AtomCheck::Independent);
                 continue;
             }
             // Don't evaluate a partial predicate on an unreachable state or
@@ -596,11 +583,20 @@ fn lower_ltl(
                 if !(0..program.fns[f.index()].params)
                     .any(|i| fn_reads_param(program, f, LocalId(i), &mut visiting))
                 {
-                    checks.insert(f, AtomCheck::Independent);
+                    checks.atoms.insert(f, AtomCheck::Independent);
                 }
             } else {
-                let differs = build_exists_state_fn(program, property, StateTest::Differs(f), fns);
-                checks.insert(f, AtomCheck::Differs(differs));
+                checks.domain.get_or_insert_with(|| {
+                    let ty = program.intern(Type::Def(program.state));
+                    add_domain_fn(program, property, &Domain::Type(ty), fns)
+                });
+                // Compile the same body with its first argument passed as a
+                // regular State value instead of reading the graph's current state.
+                let predicate =
+                    FnId(u32::try_from(program.fns.len()).expect("fewer than 2^32 functions"));
+                program.fns.push(program.fns[f.index()].clone());
+                fns.push((predicate, 0, 1 + property.locals.len()));
+                checks.atoms.insert(f, AtomCheck::Finite(predicate));
             }
         }
     }

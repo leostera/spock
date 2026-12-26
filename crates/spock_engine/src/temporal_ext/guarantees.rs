@@ -158,28 +158,60 @@ pub(crate) fn check_ltl(
     // A continuation may leave the reachable graph. Check the full state
     // type for every hidden assignment before pruning any automaton branch.
     let mut constants = HashMap::new();
+    let mut tables = vec![None; planner.states.len()];
+    let hidden = view.prod.map_or(1, |dom| dom.len);
+    let states = match checks.domain {
+        Some(f) => live::domain(&mut ctx.env((ctx.words)(0)), f, args)?,
+        None => Vec::new(),
+    };
+    // Keep small truth tables for joint checks. Above the cap we can still
+    // test constancy and stop at the first counterexample.
+    // A hidden-only formula still needs one row per hidden assignment.
+    let width = states.len().max(1);
+    let rows = hidden * width;
+    let keep = rows <= super::MAX_BELIEF_DOMAIN && planner.states.len() > 1;
     'pred: for (idx, (pred, _)) in planner.states.iter().enumerate() {
-        let Some(check) = checks.get(&pred.f) else { continue };
+        let Some(check) = checks.atoms.get(&pred.f) else { continue };
         let mut args = pred.args.clone();
         view.fill_pre(0, &mut args);
         let val = ctx.eval_state_bool(pred.f, 0, &args)?;
-        if matches!(check, AtomCheck::Differs(_)) {
-            args.push(Word::bool(val));
-        }
-        for x in 0..view.prod.map_or(1, |dom| dom.len) {
-            view.fill_pre(x as u32, &mut args);
-            let differs = match check {
-                AtomCheck::Independent => x != 0 && ctx.eval_state_bool(pred.f, 0, &args)? != val,
-                AtomCheck::Differs(f) => ctx.eval_const_bool(*f, &args)?,
-            };
-            if differs {
-                continue 'pred;
+        let mut table = Vec::with_capacity(if keep { rows } else { 0 });
+        match check {
+            AtomCheck::Independent => {
+                for x in 0..hidden {
+                    view.fill_pre(x as u32, &mut args);
+                    let value = if x == 0 { val } else { ctx.eval_state_bool(pred.f, 0, &args)? };
+                    if keep {
+                        table.extend(std::iter::repeat_n(value, width));
+                    } else if value != val {
+                        continue 'pred;
+                    }
+                }
             }
+            AtomCheck::Finite(predicate) => {
+                args.insert(0, Word::FALSE);
+                for x in 0..hidden {
+                    view.fill_pre(x as u32, &mut args[1..]);
+                    for &state in &states {
+                        args[0] = state;
+                        let value = ctx.eval_const_bool(*predicate, &args)?;
+                        if keep {
+                            table.push(value);
+                        } else if value != val {
+                            continue 'pred;
+                        }
+                    }
+                }
+            }
+        }
+        if table.iter().any(|&v| v != val) {
+            tables[idx] = Some(table);
+            continue;
         }
         constants.insert(Atom { step: false, pred: idx as u32 }, val);
     }
     for (idx, (pred, _)) in planner.steps.iter().enumerate() {
-        if matches!(checks.get(&pred.f), Some(AtomCheck::Independent)) {
+        if matches!(checks.atoms.get(&pred.f), Some(AtomCheck::Independent)) {
             let val = ctx.eval_step_bool(pred.f, 0, 0, &pred.args)?;
             constants.insert(Atom { step: true, pred: idx as u32 }, val);
         }
@@ -187,8 +219,10 @@ pub(crate) fn check_ltl(
     let ltl_f = fold_const_atoms(&ltl_f, &constants);
     let ltl_g = fold_const_atoms(&ltl_g, &constants);
 
-    let aut_f = Automaton::new(&ltl_f);
-    let aut_g = Automaton::new(&ltl_g);
+    let mut aut_f = Automaton::new(&ltl_f);
+    let mut aut_g = Automaton::new(&ltl_g);
+    prune_infeasible_labels(&mut aut_f, &tables);
+    prune_infeasible_labels(&mut aut_g, &tables);
     let live_f = automata::live_states(&aut_f);
     let live_g = automata::live_states(&aut_g);
 
@@ -255,6 +289,24 @@ pub(crate) fn check_ltl(
     }
 
     Ok(None)
+}
+
+/// Each label is a conjunction at one instant. All its state literals must
+/// admit the same (hidden assignment, State) row. A label with no witness
+/// cannot reach an accepting cycle, even via a successor with a witness.
+fn prune_infeasible_labels(aut: &mut Automaton, tables: &[Option<Vec<bool>>]) {
+    let Some(example) = tables.iter().flatten().next() else { return };
+    for (label, next) in aut.labels.iter().zip(&mut aut.next) {
+        let constraints = label.iter().filter(|l| !l.atom.step).filter_map(|l| {
+            tables[l.atom.pred as usize].as_ref().map(|values| (values, l.positive))
+        });
+        if constraints.clone().nth(1).is_some()
+            && !(0..example.len())
+                .any(|i| constraints.clone().all(|(values, positive)| values[i] == positive))
+        {
+            next.clear();
+        }
+    }
 }
 
 fn fold_const_atoms(ltl: &Ltl, consts: &HashMap<Atom, bool>) -> Ltl {
