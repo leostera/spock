@@ -2934,6 +2934,62 @@ theorem StepNBA.guarantees_iff {Q R S : Type} [Fintype Q] [Fintype R] [Fintype S
         SafetyClosureAut.acceptsPrefix B.withValuation σ (n + 1) := by
   simp only [Guarantees, StepNBA.withValuation_prefix_iff]
 
+/-- A step-only automaton with uniform predicates has two tests on each
+    control edge. Every literal on that edge shares the same stay/change
+    decision. No test can inspect an individual endpoint. -/
+def StepNBA.Uniform {Q S : Type} (A : StepNBA Q S) (stay change : Q → Q → Prop) : Prop :=
+  ∀ q x y r, A.step q x y r ↔ (x = y ∧ stay q r) ∨ (x ≠ y ∧ change q r)
+
+/-- Control graph for the suffix-liveness check. The availability of a
+    distinct successor depends on the full alphabet, not the reachable graph. -/
+def StepNBA.control {Q S : Type} (A : StepNBA Q S) (stay change : Q → Q → Prop)
+    (canChange : Prop) : NBA Q Unit where
+  init q := ∃ x, A.init q x
+  trans q _ r := stay q r ∨ (canChange ∧ change q r)
+  acc := A.acc
+
+/-- Every live control path lifts from any specified valuation. A change
+    can always move to at least one of two distinct alphabet elements.
+    This is suffix liveness, so no initial-state assumption is required. -/
+theorem StepNBA.uniform_live_iff {Q S : Type} (A : StepNBA Q S)
+    {stay change : Q → Q → Prop} (uniform : A.Uniform stay change)
+    (q : Q) (s : S) :
+    A.withValuation.IsLive (q, s) ↔
+      (A.control stay change (∃ a b : S, a ≠ b)).IsLive q := by
+  constructor
+  · rintro ⟨_, ρ, h0, edges, acc⟩
+    refine ⟨fun _ => (), fun i => (ρ i).1, congrArg Prod.fst h0, fun i => ?_, acc⟩
+    rcases (uniform _ _ _ _).mp (edges i).2 with ⟨_, h⟩ | ⟨hne, h⟩
+    · exact Or.inl h
+    · exact Or.inr ⟨⟨_, _, hne⟩, h⟩
+  · rintro ⟨_, ρ, h0, edges, acc⟩
+    have extend : ∀ i x, ∃ y, A.step (ρ i) x y (ρ (i + 1)) := by
+      intro i x
+      rcases edges i with h | ⟨⟨a, b, hab⟩, h⟩
+      · exact ⟨x, (uniform _ _ _ _).mpr (.inl ⟨rfl, h⟩)⟩
+      · by_cases ha : x = a
+        · subst x
+          exact ⟨b, (uniform _ _ _ _).mpr (.inr ⟨hab, h⟩)⟩
+        · exact ⟨a, (uniform _ _ _ _).mpr (.inr ⟨ha, h⟩)⟩
+    let σ : Behavior S := Nat.rec s fun i x => Classical.choose (extend i x)
+    exact ⟨σ, fun i => (ρ i, σ i), Prod.ext h0 rfl,
+      fun i => ⟨rfl, Classical.choose_spec (extend i (σ i))⟩, acc⟩
+
+/-- With two distinct valuations a control edge may stay or change. -/
+theorem StepNBA.uniform_multiple_live_iff {Q S : Type} (A : StepNBA Q S)
+    {stay change : Q → Q → Prop} (uniform : A.Uniform stay change)
+    (two : ∃ a b : S, a ≠ b) (q : Q) (s : S) :
+    A.withValuation.IsLive (q, s) ↔ (A.control stay change True).IsLive q := by
+  simpa only [two] using A.uniform_live_iff uniform q s
+
+/-- On a singleton alphabet only the signed stutter test can enable an edge. -/
+theorem StepNBA.uniform_singleton_live_iff {Q S : Type} [Subsingleton S] (A : StepNBA Q S)
+    {stay change : Q → Q → Prop} (uniform : A.Uniform stay change)
+    (q : Q) (s : S) :
+    A.withValuation.IsLive (q, s) ↔ (A.control stay change False).IsLive q := by
+  have one : ¬ ∃ a b : S, a ≠ b := fun ⟨a, b, h⟩ => h (Subsingleton.elim a b)
+  simpa only [one] using A.uniform_live_iff uniform q s
+
 /-! ## Part 9: NBA Projection & Stuttering Closure for `exists_var`
 
 Mechanizes `ProjAutomaton` in `crates/spock_engine/src/temporal_ext/exists_var.rs`:

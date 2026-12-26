@@ -132,7 +132,12 @@ and [temporal quantification and guarantees](../../docs/rfds/RFD0027-temporal-ex
   The general LTL result assumes correct input recognizers on all typed behaviors.
   `StepNBA.withValuation_prefix_iff` and `StepNBA.guarantees_iff` carry the shared endpoint
   between consecutive steps over finite state and control types. Two separately realizable
-  edges may still be incompatible. Projection requires a stutter-invariant language.
+  edges may still be incompatible. For step-only predicates that depend solely on
+  equality of the two full valuations, `StepNBA.uniform_live_iff` proves that control
+  liveness suffices from every valuation. All literals on an edge must agree on one
+  stay or change decision. A change needs two distinct values in the typed domain.
+  The proof assumes that the predicates meet this condition. It does not verify
+  the Rust classifier or table builder. Projection requires a stutter-invariant language.
   A proof connecting transition acceptance to the state-acceptance complementation
   results and a proof of antichain pruning in the implementation remain open.
 
