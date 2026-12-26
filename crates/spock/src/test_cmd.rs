@@ -1205,8 +1205,6 @@ fn run_drive_mode(
     let spec_fields = spock_report::json::state_field_paths(program);
     let mut seen_actions: BTreeSet<String> = BTreeSet::new();
     let mut seen_fields: BTreeSet<String> = BTreeSet::new();
-    let mut action_hits: HashMap<String, usize> = HashMap::new();
-    let mut state_action_hits: HashMap<(u64, String), usize> = HashMap::new();
     let mut seeds_run = 0u64;
     // The model's inputs and their wire representation are the same for every
     // seed. Preserve catalog order so sampling consumes exactly the same RNG stream.
@@ -1228,6 +1226,10 @@ fn run_drive_mode(
         session.reset();
         let mut ndjson_lines: Vec<String> = Vec::new();
         let mut taken_steps: Vec<DrivenStep> = Vec::new();
+        // Coverage totals span the sweep. Decisions must depend only on this
+        // seed so the printed single-seed replay follows the same trajectory.
+        let mut action_hits: HashMap<String, usize> = HashMap::new();
+        let mut state_action_hits: HashMap<(u64, String), usize> = HashMap::new();
         let mut unsupported: BTreeSet<(String, String)> = BTreeSet::new();
 
         let init_resp = match driver.exchange(&json!({

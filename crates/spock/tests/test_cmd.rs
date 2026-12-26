@@ -266,6 +266,52 @@ test py_partial_cov_expected {{
 }
 
 #[test]
+fn coverage_strategy_replays_a_failed_seed_without_prior_history() {
+    let dir = tempfile::tempdir().unwrap();
+    // Both actions are enabled. The driver always performs release, even for
+    // reserve. A replay must pick the same action as the failed run.
+    let model = LEDGER_BASE.replace("available: 4, reserved: 0", "available: 2, reserved: 2");
+    let spec = format!(
+        r#"{model}
+test replay {{
+    model = ledger;
+    mode = drive;
+    runtime = python;
+    entry = "driver.py";
+    strategy = coverage;
+    seeds = 6;
+    steps = 1;
+    coverage = partial;
+}}
+"#
+    );
+    let driver = r#"
+import json, sys
+for line in sys.stdin:
+    op = json.loads(line)["op"]
+    if op == "quit":
+        break
+    if op == "reset":
+        print('{"state":{"available":2,"reserved":2}}', flush=True)
+    else:
+        print('{"state":{"available":3,"reserved":1}}', flush=True)
+"#;
+    fs::write(dir.path().join("ledger.spock"), spec).unwrap();
+    fs::write(dir.path().join("driver.py"), driver).unwrap();
+    let run = run_spock(dir.path(), &["test", "ledger.spock", "--json"]);
+    let reports: Vec<Value> = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!(run.code, 1, "{}", run.stdout);
+    assert_eq!(reports[0]["actual"], "diverges");
+    assert!(reports[0]["seeds_run"].as_u64().unwrap() > 1);
+    let seed = reports[0]["failed_seed"].as_u64().unwrap().to_string();
+    let replay = run_spock(dir.path(), &["test", "ledger.spock", "--seed", &seed, "--json"]);
+    let replay_reports: Vec<Value> = serde_json::from_str(&replay.stdout).unwrap();
+    assert_eq!(replay.code, 1, "{}", replay.stdout);
+    assert_eq!(replay_reports[0]["actual"], "diverges");
+    assert_eq!(replay_reports[0]["failed_seed"], reports[0]["failed_seed"]);
+}
+
+#[test]
 fn shrinking_does_not_turn_a_refused_or_unsupported_input_into_a_taken_step() {
     let dir = tempfile::tempdir().unwrap();
     let spec = r#"
