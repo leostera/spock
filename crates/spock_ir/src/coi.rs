@@ -31,7 +31,7 @@ pub struct CoiProgram {
 /// On liveness / fairness / symmetry models, non-ghost fields stay pinned live while provably
 /// dead `#field` ghost fields (not read by any invariant, temporal formula, or fairness spec,
 /// and never the sole modified field of a transition when temporal/fairness formulas exist)
-/// are still projected out.
+/// are still projected out when fairness refers only to the model's own Next action.
 pub fn project_dead_fields(program: &Program) -> Option<CoiProgram> {
     let m = &program.model;
     if !m.step_properties.is_empty()
@@ -39,6 +39,14 @@ pub fn project_dead_fields(program: &Program) -> Option<CoiProgram> {
         || m.view.is_some()
         || program.probability_model().unwrap_or(true)
     {
+        return None;
+    }
+
+    // A fair action can be enabled even when Next cannot take it. If its
+    // output differs from a Next successor only in a ghost field, projecting
+    // that field would create a false fair step. Ghost erasure needs every
+    // fair action to be included in Next (Ghost.lean, hA_sub).
+    if m.fairness.iter().any(|fair| fair.action != m.next) {
         return None;
     }
 

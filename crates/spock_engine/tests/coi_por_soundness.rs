@@ -496,3 +496,36 @@ model m { init = State::init; next = State::next; invariants = [State::inv]; dea
     let out = assert_all_modes_agree(src, "m");
     assert_eq!(out, Outcome::Ok);
 }
+
+#[test]
+fn ghost_erasure_must_not_make_an_external_fair_action_a_next_step() {
+    // Every step toggles x, so losing the ghost does not introduce a stutter.
+    // It does merge the fair action's output into Next's output. In the full
+    // graph ack is continuously enabled and impossible, so no fair run exists.
+    let src = r#"
+struct State { x: Bool, #g: Bool }
+impl State {
+    action init() -> State { State { x: false, #g: false } }
+    action next(self) -> State { State { x: !self.x, #g: false } }
+    action ack(self) -> State { State { x: !self.x, #g: true } }
+    fn never(self) -> Bool { self.x && !self.x }
+    fn liveness() -> Temporal { eventually(State::never) }
+}
+model weak {
+    init = State::init;
+    next = State::next;
+    fairness = [weakly_fair(State::ack)];
+    properties = [State::liveness];
+}
+model strong { ..weak; fairness = [strongly_fair(State::ack)]; }
+model own { ..weak; fairness = [weakly_fair(State::next)]; }
+"#;
+    for model in ["weak", "strong"] {
+        assert_eq!(assert_all_modes_agree(src, model), Outcome::Ok);
+    }
+
+    // Fairness on Next itself still permits the reduction and a fair cycle.
+    let projected = spock_ir::coi::project_dead_fields(&load(src, "own")).unwrap();
+    assert_eq!(projected.dead_fields, ["#g"]);
+    assert!(matches!(assert_all_modes_agree(src, "own"), Outcome::TemporalViolated { .. }));
+}
