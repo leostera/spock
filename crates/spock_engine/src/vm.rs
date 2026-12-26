@@ -815,10 +815,13 @@ impl<'c, 's> Vm<'c, 's> {
         base: usize,
     ) -> Result<bool> {
         let code = self.code;
+        let tracing = crate::cov::enabled();
         loop {
             let at = pc;
             let inst = code.insts[pc];
-            crate::cov::record_vm_step(at, inst.cov_tag());
+            if tracing {
+                crate::cov::record_vm_step(at, code);
+            }
             pc += 1;
             // An operation that fails reports where its instruction came from.
             macro_rules! tri {

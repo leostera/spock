@@ -2,7 +2,7 @@
 //!
 //! Used by `spock x fuzz` to get real runtime control-flow and opcode-pair edge coverage while
 //! cross-checking `Backend::Vm` against `Backend::MachineCode`. Has zero overhead on
-//! `Backend::MachineCode` and a single null-pointer check on `Backend::Vm` when disabled.
+//! `Backend::MachineCode` and one check per VM invocation when disabled.
 
 use std::cell::Cell;
 
@@ -14,21 +14,23 @@ thread_local! {
     static PREV_LOC: Cell<u32> = const { Cell::new(0) };
 }
 
-/// Records one VM instruction execution into the active AFL edge bitmap, if installed on this
-/// thread. Uses classic AFL edge hashing: `idx = (prev_loc ^ cur_loc) & 0xFFFF; prev_loc = cur_loc >> 1`.
-#[inline(always)]
-pub(crate) fn record_vm_step(pc: usize, op_tag: u16) {
-    ACTIVE_MAP.with(|cell| {
-        let ptr = cell.get();
-        if !ptr.is_null() {
-            record_edge_slow(ptr, pc, op_tag);
-        }
-    });
+/// A map is scoped to an entire check on this thread. A nested check
+/// restores both the previous map and the previous edge on return.
+#[inline]
+pub(crate) fn enabled() -> bool {
+    !ACTIVE_MAP.get().is_null()
 }
 
+/// Keep the opcode hash and thread-local bitmap access out of normal
+/// dispatch. Fetch the instruction here so dispatch need not spill it.
 #[cold]
 #[inline(never)]
-fn record_edge_slow(ptr: *mut [u8; MAP_SIZE], pc: usize, op_tag: u16) {
+pub(crate) fn record_vm_step(pc: usize, code: &crate::code::Code) {
+    let ptr = ACTIVE_MAP.get();
+    if ptr.is_null() {
+        return;
+    }
+    let op_tag = code.insts[pc].cov_tag();
     // Mix opcode tag and PC into a 16-bit location ID so both opcode bigrams and branch targets
     // produce distinct AFL edges across programs.
     let mut x = ((op_tag as u32) << 8) ^ (pc as u32);
