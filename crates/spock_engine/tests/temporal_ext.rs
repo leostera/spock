@@ -1955,6 +1955,53 @@ fn guarantees_checks_finite_state_atoms_over_unrestricted_continuations() {
 }
 
 #[test]
+fn guarantees_skips_oversized_probes_and_discards_partial_hidden_rows() {
+    let src = r#"
+        struct State { b: Bool, x: 0..=127 }
+        impl State {
+            action init() -> State { Self { b: false, x: 0 } }
+            action stay(self) -> State { self }
+        }
+        fn env() -> Temporal { always(fn(s: State) { true }) }
+        fn over_budget() -> Temporal {
+            forall_var h in 0..16 {
+                guarantees(env(), always(fn(s: State, t: State) { s.b == t.b || h == after(h) || 1 / 0 == 0 }) &&
+                    eventually(fn(s: State) { true }))
+            }
+        }
+        fn partial_hidden() -> Temporal {
+            forall_var h: Bool {
+                guarantees(env(), eventually(fn(s: State) { !h || 1 / 0 == 0 }))
+            }
+        }
+        fn partial_pair() -> Temporal {
+            forall_var h: Bool {
+                guarantees(env(), always(fn(s: State, t: State) { !h || 1 / 0 == 0 }) &&
+                    eventually(fn(s: State) { true }))
+            }
+        }
+        model ok { init = State::init; next = State::stay; properties = [over_budget]; }
+        model state_error { ..ok; properties = [partial_hidden]; }
+        model step_error { ..ok; properties = [partial_pair]; }
+    "#;
+    // 4,096 rows need 16,777,216 pair entries. Optional evidence cannot
+    // exhaust the mandatory table budget. Observed changes affect h only.
+    assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
+    let small = src.replace("0..=127", "0..=0");
+    // The first hidden assignment always succeeds. On the second the
+    // observed evaluation must still report the original failure.
+    for model in ["state_error", "step_error"] {
+        assert!(
+            matches!(
+                run_both_backends(&small, model).outcome,
+                Outcome::Error { ref message, .. } if message.contains("division by zero")
+            ),
+            "{model}"
+        );
+    }
+}
+
+#[test]
 fn guarantees_only_evaluates_partial_predicates_on_demand() {
     let src = r#"
         struct State { b: Bool }
@@ -2827,4 +2874,49 @@ fn guarantees_accepts_a_probe_only_after_every_finite_input_succeeds() {
         run_both_backends(src, "error").outcome,
         Outcome::Error { ref message, .. } if message.contains("division by zero")
     ));
+}
+
+#[test]
+fn guarantees_requires_evidence_for_both_prefix_verdicts() {
+    let src = r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action stay(self) -> State { self }
+            action move_x(self) -> State { Self { x: 1 } }
+        }
+        fn env() -> Temporal { always(fn(s: State) { true }) }
+        fn pending() -> Temporal { eventually(fn(s: State) { s.x * s.x == 2 }) }
+        fn rhs() -> Temporal { guarantees(env(), pending()) }
+        fn lhs() -> Temporal { guarantees(pending(), always(fn(s: State) { false })) }
+        fn impossible_joint() -> Temporal {
+            guarantees(env(), always(fn(s: State) { s.x == 0 }) &&
+                eventually(fn(s: State) { s.x % 2 == 1 }))
+        }
+        fn later() -> Temporal {
+            guarantees(env(), always(fn(s: State) { s.x == 0 }) && pending())
+        }
+        fn witnessed() -> Temporal {
+            guarantees(env(), eventually(fn(s: State) { s.x * s.x == 0 }))
+        }
+        fn unused() -> Temporal { guarantees(pending(), env()) }
+        model ok { init=State::init; next=State::stay; properties=[witnessed,unused]; }
+        model need_f { ..ok; properties=[lhs]; }
+        model need_g { ..ok; properties=[rhs]; }
+        model joint { ..ok; properties=[impossible_joint]; }
+        model fail { ..ok; next=State::move_x; properties=[later]; }
+        model unfair { ..ok; fairness=[weakly_fair(State::move_x)]; properties=[rhs,lhs]; }
+    "#;
+    for model in ["ok", "unfair"] {
+        assert_eq!(run_both_backends(src, model).outcome, Outcome::Ok);
+    }
+    for model in ["need_f", "need_g", "joint"] {
+        assert!(
+            matches!(run_both_backends(src, model).outcome, Outcome::Error { ref message, .. }
+            if message.contains("inconclusive")),
+            "{model}"
+        );
+    }
+    assert!(matches!(run_both_backends(src, "fail").outcome,
+        Outcome::TemporalViolated { ending: Ending::Prefix, ref trace, .. } if trace.len() == 2));
 }

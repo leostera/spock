@@ -149,11 +149,11 @@ fn reconstruct_prefix(u: u32, v: u32, parent: &[u32], view: &StateView<'_>) -> V
     rev
 }
 
-/// Phase 2: exact general LTL `guarantees(F, G)` via Abadi–Lamport safety closure
+/// Phase 2: general LTL `guarantees(F, G)` via Abadi–Lamport safety closure
 /// `F -+-> G ≡ C(F) -+-> C(G)`:
 /// 1. Build GPVW Büchi automata `A_F` and `A_G` for positive `F` and `G`.
-/// 2. Prune dead states via Tarjan SCCs (`automata::live_states`) to obtain exact prefix NFAs
-///    for `Pref(F)` and `Pref(G)`.
+/// 2. Prune dead states via Tarjan SCCs (`automata::live_states`) to bound the prefix languages
+///    `Pref(F)` and `Pref(G)`.
 /// 3. Run on-the-fly powerset DFA BFS over `(u, S_F, S_G)`.
 pub(crate) fn check_ltl(
     view: &StateView<'_>,
@@ -164,6 +164,9 @@ pub(crate) fn check_ltl(
     args: &mut Vec<Word>,
     ctx: &mut EvalCtx<'_, '_, '_>,
 ) -> Result<Option<ExtFailure>, Error> {
+    if !view.initial.iter().any(|&u| ctx.fair.admits_suffix(view, u)) {
+        return Ok(None);
+    }
     let mut planner = Planner::for_formula(name.to_owned());
     let (ltl_f, ltl_g) = {
         let any = (ctx.words)(0);
@@ -342,6 +345,10 @@ pub(crate) fn check_ltl(
     let q_f = aut_f.labels.len();
     let q_g = aut_g.labels.len();
 
+    // Pass only when every possible F prefix has a witnessed G extension.
+    // A counterexample needs a witnessed F prefix and no possible G extension.
+    // Keep looking after an undecided prefix: a later failure can be decisive.
+    let mut undecided = false;
     // Depth 0: every fair-extendible initial state must have a nonempty live subset in `A_G`.
     let limit = ctx.product_limit();
     let mut seen: FxHashSet<(u32, BeliefSet, BeliefSet)> = FxHashSet::default();
@@ -353,13 +360,18 @@ pub(crate) fn check_ltl(
             continue;
         }
         let sg0 = init_subset(&aut_g, &live_g, q_g, u0, view, &mut cache, ctx)?;
-        if sg0.is_empty() {
-            return Ok(Some(ExtFailure {
-                states: vec![view.visible_state(u0)],
-                ending: ExtEnding::Prefix,
-            }));
+        let initial_failure =
+            || Some(ExtFailure { states: vec![view.visible_state(u0)], ending: ExtEnding::Prefix });
+        // An exact live initial control witnesses F on the empty prefix,
+        // even if no observed initial state can start that behavior.
+        if sg0.is_empty() && live_f.exact() {
+            return Ok(initial_failure());
         }
         let sf0 = init_subset(&aut_f, &live_f, q_f, u0, view, &mut cache, ctx)?;
+        if sg0.is_empty() && live_f.witnessed(&aut_f, &sf0, u0, &cache) {
+            return Ok(initial_failure());
+        }
+        undecided |= !live_g.witnessed(&aut_g, &sg0, u0, &cache);
         if !sf0.is_empty() {
             let key = (u0, sf0.clone(), sg0.clone());
             if seen.insert(key) {
@@ -377,10 +389,11 @@ pub(crate) fn check_ltl(
             }
             let sg_next =
                 advance_subset(&aut_g, &live_g, q_g, &sg, u, v, e, view, &mut cache, ctx)?;
-            if sg_next.is_empty() {
+            if sg_next.is_empty() && live_f.witnessed(&aut_f, &sf, u, &cache) {
                 let states = trace_from_parents(v, Some(p_idx), &parents, view);
                 return Ok(Some(ExtFailure { states, ending: ExtEnding::Prefix }));
             }
+            undecided |= !live_g.witnessed(&aut_g, &sg_next, v, &cache);
             let sf_next =
                 advance_subset(&aut_f, &live_f, q_f, &sf, u, v, e, view, &mut cache, ctx)?;
             if !sf_next.is_empty() {
@@ -400,6 +413,11 @@ pub(crate) fn check_ltl(
         }
     }
 
+    if undecided {
+        return Err(Error::new(
+            "`guarantees` is inconclusive: cannot establish a typed continuation for this prefix",
+        ));
+    }
     Ok(None)
 }
 
@@ -407,14 +425,56 @@ pub(crate) fn check_ltl(
 /// A live control state alone can overapproximate prefix extensibility.
 enum Continuations {
     Control(Vec<bool>),
-    Concrete { live: Vec<bool>, width: usize, rows: Vec<usize> },
+    /// Relaxed control liveness is a necessary condition only.
+    Possible(Vec<bool>),
+    Concrete {
+        live: Vec<bool>,
+        width: usize,
+        rows: Vec<usize>,
+    },
 }
 
 impl Continuations {
+    fn exact(&self) -> bool {
+        !matches!(self, Self::Possible(_))
+    }
+
+    fn witnessed(
+        &self,
+        aut: &Automaton,
+        subset: &BeliefSet,
+        u: u32,
+        cache: &PredCache<'_>,
+    ) -> bool {
+        if subset.is_empty() {
+            return false;
+        }
+        if self.exact() {
+            return true;
+        }
+        // Every reached control has a concrete prefix. An accepting suffix
+        // that repeats the last valuation extends it without speculatively
+        // evaluating a partial predicate. Missing facts give no evidence.
+        let mut next = aut.next.clone();
+        for (edges, label) in next.iter_mut().zip(&aut.labels) {
+            if !label.iter().all(|l| {
+                if l.atom.step {
+                    l.stutter == Some(true)
+                } else {
+                    cache.state_vals.get(&(l.atom.pred, u)) == Some(&l.positive)
+                }
+            }) {
+                edges.clear();
+            }
+        }
+        let live = automata::live_product_states(&next, &aut.accepting, 1);
+        subset.iter_ones().any(|q| live[q])
+    }
+
     /// The empty prefix may start at any valuation, including unreachable ones.
     fn can_start(&self, q: usize) -> bool {
         match self {
-            Self::Control(live) => live[q],
+            Self::Control(live) | Self::Possible(live) => live[q],
             Self::Concrete { live, width, .. } => {
                 live[q * width..(q + 1) * width].iter().any(|&b| b)
             }
@@ -424,7 +484,7 @@ impl Continuations {
     /// A nonempty prefix fixes the last valuation.
     fn allows(&self, q: usize, u: u32) -> bool {
         match self {
-            Self::Control(live) => live[q],
+            Self::Control(live) | Self::Possible(live) => live[q],
             Self::Concrete { live, width, rows } => live[q * width + rows[u as usize]],
         }
     }
@@ -454,27 +514,50 @@ impl Classifier<'_> {
     ) -> Result<Continuations, Error> {
         let state_tables = self.tables;
         let step_tables = self.steps;
-        if states.is_empty()
-            && aut.labels.iter().flatten().any(|l| l.atom.step)
-            && let Some(result) = self.partition(aut, view, ctx)?
-        {
-            return Ok(result);
+        if !aut.labels.iter().flatten().any(|l| l.atom.step) {
+            // A state-only suffix chooses an independent valuation on each
+            // letter. The tables and joint solver have already ruled out
+            // impossible rows. Hidden-only tables share no visible fields.
+            let complete = aut.labels.iter().zip(&aut.next).all(|(label, next)| {
+                if next.is_empty() {
+                    return true;
+                }
+                let mut visible = label.iter().filter_map(|l| {
+                    let i = l.atom.pred as usize;
+                    self.tables[i].is_none().then(|| self.planner.states[i].0.f)
+                });
+                let Some(first) = visible.next() else {
+                    return true;
+                };
+                if self.checks.remainder.contains(&first) {
+                    return visible.next().is_none();
+                }
+                std::iter::once(first).chain(visible).all(|f| self.checks.integer.contains_key(&f))
+            });
+            let live = automata::live_states(aut);
+            return Ok(if complete {
+                Continuations::Control(live)
+            } else {
+                Continuations::Possible(live)
+            });
+        }
+        if states.is_empty() {
+            return Ok(self
+                .partition(aut, view, ctx)?
+                .unwrap_or_else(|| Continuations::Possible(automata::live_states(aut))));
         }
         let hidden = view.prod.map_or(1, |dom| dom.len);
         let width = states.len() * hidden;
         let step = |l: &Literal| &step_tables[l.atom.pred as usize];
         // Partial atoms must remain lazy, even on hidden-only transitions.
-        if width == 0
-            || !aut.labels.iter().flatten().any(|l| l.atom.step)
-            || aut.labels.iter().flatten().any(|l| {
-                if l.atom.step {
-                    matches!(step(l), StepTable::Partial)
-                } else {
-                    state_tables[l.atom.pred as usize].is_none()
-                }
-            })
-        {
-            return Ok(Continuations::Control(automata::live_states(aut)));
+        if aut.labels.iter().flatten().any(|l| {
+            if l.atom.step {
+                matches!(step(l), StepTable::Partial)
+            } else {
+                state_tables[l.atom.pred as usize].is_none()
+            }
+        }) {
+            return Ok(Continuations::Possible(automata::live_states(aut)));
         }
 
         // Without state tests or pair-dependent steps every valuation has the
