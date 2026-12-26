@@ -150,6 +150,18 @@ including 2²² potential edges. Large domains and predicates that may fail can 
 to control-state reasoning. That approximation can admit unrealizable continuations.
 The automata results give no general exactness guarantee for that fallback.
 
+For total comparisons of a single integer field against literals,
+`integer_guard_witness_iff` proves that it suffices to try the lower bound,
+each literal, and its successor, restricted to the declared interval.
+All comparisons at the same instant share one value. The result allows arbitrary
+Boolean combinations. `integer_guard_tails_iff` covers Int and Nat using strict
+outer bounds beyond the literals, with zero as the lower endpoint for Nat.
+`guarantees_integer_guard_iff` relates the interval result to an eventual
+state predicate when the field's image is exactly the declared interval.
+These theorems leave the Rust classifier, multi-field products and bit masks
+unverified. The implementation limits a predicate to 64 representative
+combinations before falling back to the regular analysis.
+
 ## Optimizations and instrumentation
 
 * [Ghost](TypedTLA/Ghost.lean) connects the taint judgment to erasure in the total

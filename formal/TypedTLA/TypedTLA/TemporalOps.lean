@@ -652,6 +652,112 @@ theorem guarantees_eventually_state_iff {S : Type} (F : Behavior S → Prop)
     refine ⟨τ, fun i hi => by simp [τ, hi], n + 1, ?_⟩
     simpa [Satisfies, Behavior.drop, τ] using hs
 
+/-! ### Representatives for integer guards on unrestricted continuations -/
+
+/-- Every Boolean combination of comparisons of one field with these literals
+    is a predicate on the list of three-way comparison results. In particular,
+    all tests of this field at a single instant use the same value of `x`. -/
+def integerProfile (ks : List Int) (x : Int) : List Ordering :=
+  ks.map fun k => if x < k then .lt else if x = k then .eq else .gt
+
+/-- Equality needs both cuts: the point at the literal and the point after it.
+    Ordering and duplicates do not affect the existential witness. -/
+def integerCuts (lo : Int) (ks : List Int) : List Int :=
+  lo :: ks.flatMap fun k => [k, k + 1]
+
+private theorem integerFloorCut (lo x : Int) (hx : lo ≤ x) (cs : List Int) :
+    ∃ r ∈ lo :: cs, lo ≤ r ∧ r ≤ x ∧ ∀ c ∈ cs, c ≤ x → c ≤ r := by
+  induction cs with
+  | nil => exact ⟨lo, by simp, by omega, hx, by simp⟩
+  | cons c cs ih =>
+    obtain ⟨r, hr, hlo, hle, hmax⟩ := ih
+    by_cases h : r < c ∧ c ≤ x
+    · refine ⟨c, by simp, by omega, h.2, ?_⟩
+      intro k hk hkx
+      rcases List.mem_cons.mp hk with rfl | hk
+      · omega
+      · have := hmax k hk hkx
+        omega
+    · refine ⟨r, ?_, hlo, hle, ?_⟩
+      · simp only [List.mem_cons] at hr ⊢
+        exact hr.imp_right Or.inr
+      · intro k hk hkx
+        rcases List.mem_cons.mp hk with rfl | hk
+        · omega
+        · exact hmax k hk hkx
+
+/-- Replacing a value by the last cut at or below it preserves every comparison. -/
+theorem integer_guard_witness_iff (ks : List Int) (lo hi : Int) (accept : List Ordering → Prop) :
+    (∃ x, lo ≤ x ∧ x ≤ hi ∧ accept (integerProfile ks x)) ↔
+      ∃ x ∈ integerCuts lo ks, lo ≤ x ∧ x ≤ hi ∧ accept (integerProfile ks x) := by
+  constructor
+  · rintro ⟨x, hx, hhi, h⟩
+    obtain ⟨r, hr, hlo, hrx, hmax⟩ :=
+      integerFloorCut lo x hx (ks.flatMap fun k => [k, k + 1])
+    refine ⟨r, hr, hlo, by omega, ?_⟩
+    have same : integerProfile ks r = integerProfile ks x := by
+      apply List.map_congr_left
+      intro k hk
+      have left := hmax k (List.mem_flatMap.mpr ⟨k, hk, by simp⟩)
+      have right := hmax (k + 1) (List.mem_flatMap.mpr ⟨k, hk, by simp⟩)
+      simp only [show r < k ↔ x < k by omega, show r = k ↔ x = k by omega]
+    exact same.symm ▸ h
+  · rintro ⟨x, _, hlo, hhi, h⟩
+    exact ⟨x, hlo, hhi, h⟩
+
+/-- On unbounded Int, choose endpoints strictly outside all literal values.
+    On Nat (as nonnegative integers), use lo = 0 and only the upper tail.
+    The strict inequalities ensure each tail has a representative even for
+    guards that distinguish equality with the outermost literal. -/
+theorem integer_guard_tails_iff (ks : List Int) (lo hi : Int) (natural : Bool)
+    (ordered : lo ≤ hi) (low : if natural then lo = 0 else ∀ k ∈ ks, lo < k)
+    (high : ∀ k ∈ ks, k < hi) (accept : List Ordering → Prop) :
+    (∃ x, (natural = true → 0 ≤ x) ∧ accept (integerProfile ks x)) ↔
+      ∃ x ∈ integerCuts lo ks, lo ≤ x ∧ x ≤ hi ∧ accept (integerProfile ks x) := by
+  rw [← integer_guard_witness_iff]
+  constructor
+  · rintro ⟨x, hx, h⟩
+    let y := max lo (min x hi)
+    refine ⟨y, by unfold y; omega, by unfold y; omega, ?_⟩
+    have same : integerProfile ks y = integerProfile ks x := by
+      apply List.map_congr_left
+      intro k hk
+      have above := high k hk
+      have below : lo ≤ x ∨ lo < k := by
+        split at low
+        · left
+          exact low.symm ▸ hx (by assumption)
+        · exact Or.inr (low k hk)
+      unfold y
+      simp only [show max lo (min x hi) < k ↔ x < k by omega,
+                 show max lo (min x hi) = k ↔ x = k by omega]
+    exact same.symm ▸ h
+  · rintro ⟨x, hlo, _, h⟩
+    refine ⟨x, fun hn => ?_, h⟩
+    simp [hn] at low
+    omega
+
+/-- A single field with the declared interval as its image. Every interval
+    value must occur in the state type, even if it is unreachable in the model. -/
+theorem guarantees_integer_guard_iff {S : Type} (F : Behavior S → Prop) (σ : Behavior S)
+    (field : S → Int) (ks : List Int) (lo hi : Int)
+    (image : ∀ x, (∃ s, field s = x) ↔ lo ≤ x ∧ x ≤ hi)
+    (accept : List Ordering → Prop) :
+    Guarantees F (fun τ => Satisfies τ
+      (.eventually (.state fun s => accept (integerProfile ks (field s))))) σ ↔
+      ((∃ τ, F τ) →
+        ∃ x ∈ integerCuts lo ks, lo ≤ x ∧ x ≤ hi ∧ accept (integerProfile ks x)) := by
+  rw [guarantees_eventually_state_iff, ← integer_guard_witness_iff]
+  constructor
+  · intro h hF
+    obtain ⟨s, hs⟩ := h hF
+    have bounds := (image (field s)).mp ⟨s, rfl⟩
+    exact ⟨field s, bounds.1, bounds.2, hs⟩
+  · intro h hF
+    obtain ⟨x, hlo, hhi, hx⟩ := h hF
+    obtain ⟨s, rfl⟩ := (image x).mpr ⟨hlo, hhi⟩
+    exact ⟨s, hx⟩
+
 /-- An eventual step requires one realizable, non-stuttering edge. It can
 be appended after the required prefix, independently of the model's graph. -/
 theorem guarantees_eventually_step_iff {S : Type} (F : Behavior S → Prop)
