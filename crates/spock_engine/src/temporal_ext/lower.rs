@@ -967,10 +967,42 @@ impl ProgramStateTy for Program {
     }
 }
 
+// The front end represents an exclusive upper bound as a subtraction
+// from a constant. Only admit sizes known before the engine runs.
+fn range_bound(program: &Program, id: spock_ir::ConstId) -> Option<i64> {
+    let mut expr = program.consts[id.index()].value.as_ref()?;
+    let mut offset = 0i64;
+    let mut remaining = program.consts.len();
+    loop {
+        match &expr.kind {
+            ExprKind::Const(id) => {
+                remaining = remaining.checked_sub(1)?;
+                expr = program.consts[id.index()].value.as_ref()?;
+            }
+            ExprKind::Binary(BinOp::Sub, x, y) if matches!(y.kind, ExprKind::Int(1)) => {
+                offset = offset.checked_add(1)?;
+                expr = x;
+            }
+            ExprKind::Int(k) => return k.checked_sub(offset),
+            ExprKind::Unary(spock_ir::UnOp::Neg, x) => {
+                let ExprKind::Int(k) = x.kind else { return None };
+                return k.checked_neg()?.checked_sub(offset);
+            }
+            _ => return None,
+        }
+    }
+}
+
 fn small_type_card(program: &Program, ty: Ty, visiting: &mut HashSet<TypeId>) -> Option<usize> {
     const CAP: usize = 256;
     match program.ty(ty) {
         Type::Bool => Some(2),
+        Type::Range { lo, hi } => {
+            let lo = range_bound(program, *lo)?;
+            let hi = range_bound(program, *hi)?;
+            let size = usize::try_from(hi.checked_sub(lo)?.checked_add(1)?).ok()?;
+            (size <= CAP).then_some(size)
+        }
         Type::Def(id) => {
             if !visiting.insert(*id) {
                 return None;

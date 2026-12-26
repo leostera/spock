@@ -1399,6 +1399,48 @@ fn guarantees_rejects_impossible_eventuality_under_forall_var() {
 }
 
 #[test]
+fn guarantees_uses_the_full_declared_integer_range() {
+    let src = r#"
+        struct State { x: 0..=2 }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action next(self) -> State { self }
+        }
+        fn impossible() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State) { s.x == 3 }))
+        }
+        fn vacuous() -> Temporal {
+            guarantees(fn(s: State) { s.x == 3 }, fn(s: State) { false })
+        }
+        fn possible() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State) { s.x == 2 }))
+        }
+        fn wrong_end() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State, t: State) { t.x == 3 }))
+        }
+        model bad { init = State::init; next = State::next; properties = [impossible]; }
+        model empty_env { ..bad; properties = [vacuous]; }
+        model ok { ..bad; properties = [possible]; }
+        model bad_step { ..bad; properties = [wrong_end]; }
+    "#;
+    for ty in ["0..=2", "0..3", "-1..=2", "0..N"] {
+        let src = format!("const N: Int = 3;\n{}", src.replace("0..=2", ty));
+        for model in ["empty_env", "ok"] {
+            assert_eq!(run_both_backends(&src, model).outcome, Outcome::Ok, "{ty} {model}");
+        }
+        for model in ["bad", "bad_step"] {
+            assert!(
+                matches!(
+                    run_both_backends(&src, model).outcome,
+                    Outcome::TemporalViolated { ending: Ending::Prefix, .. }
+                ),
+                "{ty} {model}"
+            );
+        }
+    }
+}
+
+#[test]
 fn guarantees_step_constants_respect_stuttering_and_both_endpoints() {
     let src = r#"
         struct State { b: Bool }
