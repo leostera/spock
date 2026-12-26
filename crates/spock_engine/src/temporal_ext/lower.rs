@@ -571,14 +571,17 @@ fn lower_ltl(
     if let Some(checks) = checks {
         let finite = is_small_finite_state(program);
         for (atom, f) in atoms {
+            // Even a predicate independent of the visible state may
+            // be partial in a hidden value. Keep those predicates lazy.
+            if Hoist::new(program).function_fails(f) {
+                continue;
+            }
             let step = properties::level(&atom) == Level::Step;
             if !step && (!fn_reads_state(program, f) || self_contradiction(program, &atom)) {
                 checks.atoms.insert(f, AtomCheck::Independent);
                 continue;
             }
-            // Don't evaluate a partial predicate on an unreachable state or
-            // on a stutter where the temporal operator would skip its body.
-            if (!step && !finite) || Hoist::new(program).function_fails(f) {
+            if !step && !finite {
                 continue;
             }
             // A constant step can still require a distinct endpoint. Even

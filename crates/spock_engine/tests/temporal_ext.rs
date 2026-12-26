@@ -1444,6 +1444,102 @@ fn guarantees_continuations_recheck_the_last_observed_state() {
 }
 
 #[test]
+fn guarantees_hidden_continuations_use_both_step_endpoints() {
+    let src = r#"
+        struct State { b: Bool }
+        impl State {
+            action init() -> State { Self { b: false } }
+            action stay(self) -> State { self }
+            action lock(self) -> State { Self { b: true } }
+        }
+        fn env() -> Temporal { always(fn(s: State) { true }) }
+        fn full_stutter() -> Temporal {
+            forall_var h: Bool {
+                guarantees(env(), eventually(fn(s: State, t: State) { s.b == t.b && h == after(h) }))
+            }
+        }
+        fn hidden_only() -> Temporal {
+            forall_var h: Bool {
+                guarantees(env(), eventually(fn(s: State, t: State) { s.b == t.b && h != after(h) }))
+            }
+        }
+        fn visible_only() -> Temporal {
+            forall_var h: Bool {
+                guarantees(env(), eventually(fn(s: State, t: State) { s.b != t.b && h == after(h) }))
+            }
+        }
+        fn mixed() -> Temporal {
+            forall_var h: Bool {
+                guarantees(env(), eventually(fn(s: State, t: State) { s.b != t.b && h != after(h) }))
+            }
+        }
+        fn one_way() -> Temporal {
+            forall_var h: Bool {
+                guarantees(env(), always(fn(s: State, t: State) { !h && after(h) }) &&
+                    always(eventually(fn(s: State, t: State) { !h && after(h) })))
+            }
+        }
+        fn blocked() -> Temporal {
+            forall_var h: Bool {
+                guarantees(env(), always(fn(s: State, t: State) { !s.b || h }) &&
+                    eventually(fn(s: State) { s.b && h }))
+            }
+        }
+        fn partial() -> Temporal {
+            forall_var h: Bool {
+                guarantees(env(), always(fn(s: State, t: State) { s.b == t.b || 1 / 0 == 0 }) &&
+                    eventually(fn(s: State) { true }))
+            }
+        }
+        model ok {
+            init = State::init;
+            next = State::stay;
+            properties = [hidden_only, visible_only, mixed, blocked, partial];
+        }
+        model equal { ..ok; properties = [full_stutter]; }
+        model no_chain { ..ok; properties = [one_way]; }
+        model locked { ..ok; next = State::lock; properties = [blocked]; }
+    "#;
+    assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
+    // Every initial hidden value works for blocked. Only after entering
+    // (b=true, h=false) can the prefix no longer extend to b && h.
+    for (model, depth) in [("equal", 1), ("no_chain", 1), ("locked", 2)] {
+        assert!(
+            matches!(
+                run_both_backends(src, model).outcome,
+                Outcome::TemporalViolated { ending: Ending::Prefix, ref trace, .. } if trace.len() == depth
+            ),
+            "{model}"
+        );
+    }
+}
+
+#[test]
+fn guarantees_bounds_hidden_pairs_before_tabulation() {
+    let src = r#"
+        struct State { a: Bool, b: Bool, c: Bool, d: Bool, e: Bool, f: Bool, g: Bool, i: Bool }
+        impl State {
+            action init() -> State {
+                Self { a: false, b: false, c: false, d: false, e: false, f: false, g: false, i: false }
+            }
+            action next(self) -> State { self }
+        }
+        fn prop() -> Temporal {
+            forall_var h in 0..16 {
+                guarantees(always(fn(s: State) { true }),
+                    eventually(fn(s: State, t: State) { s.a != t.a && h != after(h) }))
+            }
+        }
+        model m { init = State::init; next = State::next; properties = [prop]; }
+    "#;
+    // One reachable visible state, but 256 * 16 concrete valuations.
+    assert!(matches!(
+        run_both_backends(src, "m").outcome,
+        Outcome::Error { ref message, .. } if message.contains("continuation truth tables")
+    ));
+}
+
+#[test]
 fn guarantees_checks_finite_state_atoms_over_unrestricted_continuations() {
     let src = r#"
         struct State { b: Bool }

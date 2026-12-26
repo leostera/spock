@@ -158,7 +158,6 @@ pub(crate) fn check_ltl(
     // A continuation may leave the reachable graph. Check the full state
     // type for every hidden assignment before pruning any automaton branch.
     let mut constants = HashMap::new();
-    let mut tables = vec![None; planner.states.len()];
     let hidden = view.prod.map_or(1, |dom| dom.len);
     let states = match checks.domain {
         Some(f) => live::domain(&mut ctx.env((ctx.words)(0)), f, args)?,
@@ -171,6 +170,23 @@ pub(crate) fn check_ltl(
     let rows = hidden * width;
     let keep =
         rows <= super::MAX_BELIEF_DOMAIN && (planner.states.len() > 1 || !planner.steps.is_empty());
+    // A row is (hidden assignment, State). Bound the total number of
+    // predicate evaluations and table entries before allocating any tables.
+    // A missing finite State domain or a partial step has no pair table.
+    const MAX_TABLE_ENTRIES: usize = 1 << 22;
+    let pairs = if states.is_empty() { 0 } else { rows.saturating_mul(rows) };
+    let tabulated = |predicates: &[(Pred, String)]| {
+        predicates.iter().filter(|(p, _)| checks.atoms.contains_key(&p.f)).count()
+    };
+    let state_entries = if keep { rows.saturating_mul(tabulated(&planner.states)) } else { 0 };
+    if state_entries.saturating_add(pairs.saturating_mul(tabulated(&planner.steps)))
+        > MAX_TABLE_ENTRIES
+    {
+        return Err(Error::new(
+            "guarantees continuation truth tables exceed the finite product limit",
+        ));
+    }
+    let mut tables = vec![None; planner.states.len()];
     'pred: for (idx, (pred, _)) in planner.states.iter().enumerate() {
         let Some(check) = checks.atoms.get(&pred.f) else { continue };
         let mut args = pred.args.clone();
@@ -218,26 +234,37 @@ pub(crate) fn check_ltl(
             Some(AtomCheck::Independent) => {
                 let val = ctx.eval_step_bool(pred.f, 0, 0, &pred.args)?;
                 constants.insert(atom, val);
-                if view.prod.is_none() && !states.is_empty() {
-                    step_tables[idx] = Some(vec![val; width * width]);
+                if pairs != 0 {
+                    step_tables[idx] = Some(vec![val; pairs]);
                 }
             }
-            Some(AtomCheck::Finite(predicate)) if view.prod.is_none() && !states.is_empty() => {
+            Some(AtomCheck::Finite(predicate)) if pairs != 0 => {
                 let mut args = vec![Word::FALSE; 2];
                 args.extend_from_slice(&pred.args);
-                let mut values = vec![false; width * width];
+                let mut values = vec![false; pairs];
                 let mut first = None;
                 let mut constant = true;
-                for (x, &pre) in states.iter().enumerate() {
-                    args[0] = pre;
-                    for (y, &post) in states.iter().enumerate() {
-                        if x == y {
-                            continue; // Stutter truth is supplied by the temporal operator.
+                // Unrestricted continuations may change either component or
+                // both. Only equality of the full pair is a stutter. Install
+                // binder values once per hidden pair, outside the State loops.
+                for pre in 0..hidden {
+                    view.fill_pre(pre as u32, &mut args[2..]);
+                    for post in 0..hidden {
+                        view.fill_post(post as u32, &mut args[2..]);
+                        for (i, &s) in states.iter().enumerate() {
+                            let x = pre * width + i;
+                            args[0] = s;
+                            for (j, &t) in states.iter().enumerate() {
+                                let y = post * width + j;
+                                if x == y {
+                                    continue;
+                                }
+                                args[1] = t;
+                                let value = ctx.eval_const_bool(*predicate, &args)?;
+                                values[x * rows + y] = value;
+                                constant &= *first.get_or_insert(value) == value;
+                            }
                         }
-                        args[1] = post;
-                        let value = ctx.eval_const_bool(*predicate, &args)?;
-                        values[x * width + y] = value;
-                        constant &= *first.get_or_insert(value) == value;
                     }
                 }
                 if constant && let Some(val) = first {
@@ -358,15 +385,14 @@ fn continuations(
     view: &StateView<'_>,
     ctx: &EvalCtx<'_, '_, '_>,
 ) -> Result<Continuations, Error> {
-    let width = states.len();
+    let hidden = view.prod.map_or(1, |dom| dom.len);
+    let width = states.len() * hidden;
     let table = |l: &Literal| {
         let tables = if l.atom.step { step_tables } else { state_tables };
         tables[l.atom.pred as usize].as_deref()
     };
-    // Preserve lazy evaluation for partial atoms. A hidden assignment also
-    // belongs in the alphabet, so a State-only product cannot handle it.
-    if view.prod.is_some()
-        || width == 0
+    // Partial atoms must remain lazy, even on hidden-only transitions.
+    if width == 0
         || !aut.labels.iter().flatten().any(|l| l.atom.step)
         || aut.labels.iter().flatten().any(|l| table(l).is_none())
     {
@@ -385,11 +411,16 @@ fn continuations(
     // domain excludes maps, the only fields that can span multiple slots.
     let index: FxHashMap<_, _> =
         states.iter().enumerate().map(|(i, &word)| (ctx.store.words(word), i)).collect();
+    // The observed graph uses visible_id * hidden + assignment. Tables
+    // instead enumerate every State within an assignment, including values
+    // absent from the observed graph.
     let rows = (0..view.graph.states())
         .map(|u| {
-            index.get((ctx.words)(u as u32)).copied().ok_or_else(|| {
+            let visible = view.visible_state(u as u32);
+            let i = index.get((ctx.words)(visible)).copied().ok_or_else(|| {
                 Error::new("reachable State is missing from the continuation domain")
-            })
+            })?;
+            Ok::<_, Error>((u % hidden) * states.len() + i)
         })
         .collect::<Result<Vec<_>, _>>()?;
 
