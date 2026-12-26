@@ -404,7 +404,14 @@ const NAMES_NO_STEP: &str = "names no step of next: spock names a step by the in
 /// `program.model.next` — matching the exact tail-call step sites (`compiled.code.sites`)
 /// that `spock trace` uses to label transitions and validate `hidden` / trace labels.
 pub fn step_actions(program: &Program) -> Vec<String> {
-    use spock_ir::{ActionId, Expr, ExprKind, LocalId, Step};
+    step_action_ids(program)
+        .into_iter()
+        .map(|id| program.actions[id.index()].name.clone())
+        .collect()
+}
+
+fn step_action_ids(program: &Program) -> Vec<ActionId> {
+    use spock_ir::{Expr, ExprKind, LocalId, Step};
 
     #[allow(clippy::too_many_arguments)]
     fn walk(
@@ -504,7 +511,7 @@ pub fn step_actions(program: &Program) -> Vec<String> {
     walk(program, &next_action.body, next_id, true, &init_self, &mut visiting, &mut ids);
     ids.sort_unstable_by_key(|id| id.0);
     ids.dedup();
-    ids.into_iter().map(|id| program.actions[id.index()].name.clone()).collect()
+    ids
 }
 
 /// Checks `trace` against `program`'s model: whether some behavior of the model matches it.
@@ -1743,11 +1750,10 @@ impl Model {
     ) -> Result<GenerateReport, Outcome> {
         let started = Instant::now();
         let inits = self.initial_slots(machines, opts.max_states.clamp(1, 1024))?;
-        let leaf_total = self
-            .steps
-            .iter()
-            .enumerate()
-            .filter(|&(i, &is_step)| is_step && !self.hidden[i])
+        // The compiled sites include init, which cannot count toward next-step coverage.
+        let leaf_total = step_action_ids(&self.program)
+            .into_iter()
+            .filter(|id| !self.hidden[id.index()])
             .count();
         if inits.is_empty() {
             return Ok(GenerateReport {
@@ -1770,12 +1776,13 @@ impl Model {
                 struct BfsNode {
                     slots: Vec<Word>,
                     parent: Option<usize>,
-                    step: Option<(u32, u32, Vec<Word>)>, // (site, action, raw_args)
+                    step: Option<(u32, Vec<Word>)>, // (site, raw_args)
                     depth: usize,
                 }
                 let mut arena: Vec<BfsNode> = Vec::new();
                 let mut queue: VecDeque<usize> = VecDeque::new();
-                let mut action_witness: FxHashMap<u32, usize> = FxHashMap::default();
+                let mut witnesses = Vec::new();
+                let target = opts.count.max(1).min(leaf_total);
                 for init in &inits {
                     if seen_states.insert(Box::from(init.as_slice())) {
                         let id = arena.len();
@@ -1788,56 +1795,44 @@ impl Model {
                         queue.push_back(id);
                     }
                 }
-                let mut deepest_id = 0usize;
-                while let Some(id) = queue.pop_front() {
-                    if arena[id].depth > arena[deepest_id].depth {
-                        deepest_id = id;
+                // Discovery order is already BFS order. Keep exactly the first witness for
+                // each emitted action, and stop before exploring an unrequested suffix.
+                'search: while let Some(id) = queue.pop_front() {
+                    if arena.len() >= opts.max_states || witnesses.len() >= target {
+                        break;
                     }
                     if arena[id].depth >= opts.steps {
                         continue;
                     }
-                    let cur = arena[id].slots.clone();
-                    let succs = self.next_succs(machines, &cur, 256, false)?;
+                    let succs = self.next_succs(machines, &arena[id].slots, 256, false)?;
                     for s in succs {
-                        let is_new_action = !action_witness.contains_key(&s.action);
+                        let is_new_action = covered_actions.insert(s.action);
                         let is_new_state = seen_states.insert(Box::from(s.slots.as_slice()));
                         if !is_new_state && !is_new_action {
                             continue;
                         }
-                        if arena.len() >= opts.max_states {
-                            break;
-                        }
                         let child_id = arena.len();
-                        let act = s.action;
                         arena.push(BfsNode {
                             slots: s.slots,
                             parent: Some(id),
-                            step: Some((s.site, act, s.args)),
+                            step: Some((s.site, s.args)),
                             depth: arena[id].depth + 1,
                         });
                         if is_new_action {
-                            action_witness.insert(act, child_id);
-                            covered_actions.insert(act);
+                            witnesses.push(child_id);
+                        }
+                        if arena.len() >= opts.max_states || witnesses.len() >= target {
+                            break 'search;
                         }
                         if is_new_state {
                             queue.push_back(child_id);
                         }
                     }
-                    if leaf_total > 0 && action_witness.len() >= leaf_total {
-                        break;
-                    }
-                    if arena.len() >= opts.max_states {
-                        break;
-                    }
                 }
-                let mut witnesses: Vec<usize> = action_witness.values().copied().collect();
-                witnesses.sort_unstable();
-                witnesses.dedup();
-                if witnesses.is_empty() && !arena.is_empty() {
-                    witnesses.push(deepest_id);
+                if witnesses.is_empty() {
+                    witnesses.push(0);
                 }
-                let count = opts.count.max(1);
-                for wid in witnesses.into_iter().take(count) {
+                for wid in witnesses {
                     let mut chain = Vec::new();
                     let mut cur = wid;
                     loop {
@@ -1852,7 +1847,7 @@ impl Model {
                     for &nid in &chain {
                         let node = &arena[nid];
                         let st = match (&node.parent, &node.step) {
-                            (Some(p), Some((site, _, raw_args))) => self.decode_state(
+                            (Some(p), Some((site, raw_args))) => self.decode_state(
                                 &node.slots,
                                 Some((*site, raw_args, &arena[*p].slots)),
                             ),

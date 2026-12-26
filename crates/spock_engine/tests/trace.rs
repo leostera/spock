@@ -2216,3 +2216,55 @@ fn duplicate_transitions_count_once_per_state_and_preserve_input_order() {
     assert_eq!(steps[1].action_name, "State::second");
     assert_eq!(steps[1].enablement, Enablement::All);
 }
+
+#[test]
+fn bfs_counts_only_emitted_actions_and_respects_the_state_budget() {
+    use spock_engine::trace::{GenerateOptions, GenerateStrategy};
+    let program = load(
+        r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action left(self) -> State { Self { x: self.x + 1 } }
+            action right(self) -> State { Self { x: self.x + 2 } }
+            action silent(self) -> State { self }
+            action next(self) -> State { any { self.left(), self.right(), self.silent() } }
+        }
+        model m { init = State::init; next = State::next; hidden = [State::silent]; }
+    "#,
+        "m",
+    );
+    let mut session = Session::open(&program, &Options::default()).unwrap();
+    for (count, max_states, distinct, names) in [
+        (1, 100, 2, vec!["State::left"]),
+        (3, 100, 3, vec!["State::left", "State::right"]),
+        (2, 1, 1, vec![]),
+        (2, 2, 2, vec!["State::left"]),
+    ] {
+        let report = session
+            .generate_traces(&GenerateOptions {
+                strategy: GenerateStrategy::Bfs,
+                count,
+                max_states,
+                ..GenerateOptions::default()
+            })
+            .unwrap();
+        assert_eq!(report.total_leaf_actions, 2);
+        assert_eq!(report.covered_actions, names);
+        assert_eq!(report.distinct_states, distinct);
+        assert_eq!(report.traces.len(), names.len().max(1));
+        let emitted: Vec<_> = report
+            .traces
+            .iter()
+            .flat_map(|trace| trace.states.iter().skip(1))
+            .map(|s| program.actions[s.action.unwrap().index()].name.as_str())
+            .collect();
+        assert_eq!(emitted, names);
+    }
+    for strategy in [GenerateStrategy::Random, GenerateStrategy::Coverage] {
+        let opts = GenerateOptions { strategy, count: 1, steps: 1, ..GenerateOptions::default() };
+        let report = session.generate_traces(&opts).unwrap();
+        assert_eq!(report.total_leaf_actions, 2);
+        assert_eq!(report.covered_actions.len(), 1);
+    }
+}
