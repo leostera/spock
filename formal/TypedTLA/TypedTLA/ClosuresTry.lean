@@ -672,7 +672,7 @@ def evalTry (env : Nat → Option TVal) : TryExpr → Option TVal
     | some (.ok (.int m)) =>
       match evalTry env b with
       | some (.ok (.int n)) =>
-        if n = 0 then none else some (.ok (.int (m / n)))
+        if n = 0 then none else some (.ok (.int (Int.tdiv m n)))
       | some (.err errV) => some (.err errV)
       | _ => none
     | some (.err errV) => some (.err errV)
@@ -716,7 +716,7 @@ def evalPure (env : Nat → Option TVal) : PureExpr → Option TVal
     | _, _ => none
   | .div a b =>
     match evalPure env a, evalPure env b with
-    | some (.int m), some (.int n) => if n = 0 then none else some (.int (m / n))
+    | some (.int m), some (.int n) => if n = 0 then none else some (.int (Int.tdiv m n))
     | _, _ => none
   | .pair a b =>
     match evalPure env a, evalPure env b with
@@ -1184,6 +1184,13 @@ theorem try_hoist_equiv (e : TryExpr) (fresh : Nat) (env : Nat → Option TVal)
     (hvb : e.varsBelow fresh) :
     evalPure env (lowerTryValue fresh e).1 = evalTry env e :=
   try_hoist_equiv_gen e fresh fresh env env (Nat.le_refl fresh) hvb (fun _ _ => rfl)
+
+/-- Spock integer division truncates toward zero in both evaluators. -/
+theorem try_div_truncates :
+    let e : TryExpr := .div (.tryOp (.mkOk (.constInt (-7)))) (.constInt 2)
+    evalTry (fun _ => none) e = some (.ok (.int (-3))) ∧
+    evalPure (fun _ => none) (lowerTryValue 0 e).1 = some (.ok (.int (-3))) := by
+  decide
 
 /-- **Left-to-Right Short-Circuiting Skips Failing RHS (`try_short_circuit_skips_rhs`):**
     In `Err(42)? + (1 / 0)`, the LHS `?` short-circuits immediately to `Err(42)` WITHOUT
