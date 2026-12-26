@@ -1250,6 +1250,47 @@ fn forall_var_liveness_pass_and_fail_with_model_fairness() {
 }
 
 #[test]
+fn quantified_mixed_step_conjunction_keeps_one_stutter_bracket() {
+    let src = r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action idle(self) -> State { self }
+            action advance(self) -> State { Self { x: 1 } }
+        }
+        fn guarded() -> Temporal {
+            exists_var h in 0..1 {
+                always(fn(s: State, t: State) { h != 0 } && fn(s: State) { 1 / h == 1 })
+            }
+        }
+        fn mixed() -> Temporal {
+            forall_var h in 0..1 {
+                always(fn(s: State) { h != 0 } && fn(s: State, t: State) { s.x != t.x })
+            }
+        }
+        fn separate() -> Temporal {
+            forall_var h in 0..1 {
+                always(fn(s: State) { h != 0 }) && always(fn(s: State, t: State) { s.x != t.x })
+            }
+        }
+        model idle { init = State::init; next = State::idle; properties = [mixed, guarded]; }
+        model fair { ..idle; fairness = [weakly_fair(State::idle)]; }
+        model progress { ..idle; next = State::advance; properties = [guarded]; }
+        model invariant { ..idle; properties = [separate]; }
+    "#;
+    for model in ["idle", "fair"] {
+        assert_eq!(run_both_backends(src, model).outcome, Outcome::Ok);
+    }
+    // A real step fails the left guard without evaluating the division.
+    for (model, depth) in [("progress", 2), ("invariant", 1)] {
+        assert!(matches!(
+            run_both_backends(src, model).outcome,
+            Outcome::TemporalViolated { ending: Ending::Prefix, ref trace, .. } if trace.len() == depth
+        ));
+    }
+}
+
+#[test]
 fn quantified_safety_checks_fair_prefixes_and_hidden_stutters() {
     // From 0 there is a fair continuation via 2. From 1 no continuation
     // can take the continuously enabled ack. Hidden steps cannot take it.

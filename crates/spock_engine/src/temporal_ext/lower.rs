@@ -472,7 +472,10 @@ fn collect_always(
     out: &mut RawSafetySpec,
 ) -> Option<()> {
     match formula {
-        Temporal::And(ps) => {
+        // Like lower_ltl_rec, keep a mixed state/step predicate inside one
+        // stutter bracket. Splitting it would impose the state conjunct on
+        // stutters and could evaluate it despite a false step guard.
+        Temporal::And(ps) if properties::level_opt(formula)? != Level::Step => {
             for p in ps {
                 collect_always(p, binders, out)?;
             }
