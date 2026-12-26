@@ -4,7 +4,7 @@
 - Status: Draft
 - Target Version: v0.20.0
 - Start Date: 2026-12-22
-- Updated: 2026-12-22
+- Updated: 2026-12-26
 
 ## Summary
 
@@ -19,8 +19,9 @@ Spock adds TLA+'s two remaining behavioral temporal combinators over finite type
    finite typed hidden variable `x: T` (modulo stuttering), together with first-class
    refinement sugar `refines = [abs::main via State::as_abs hiding x: T]`.
 
-Unlike TLC — which rejects `-+->`, `\EE`, and `\AA` outright — Spock checks both
-operators **exactly**:
+The design targets exact checking over finite domains. For `guarantees`, exactness
+requires deciding whether a prefix has a typed continuation for each operand.
+The two phases below describe the intended reductions.
 
 - **Phase 1 (safety + universal liveness, CPU + VM + SMT):**
   - Safety `guarantees(F, G)` compiles to a **1-bit deterministic `env_ok` monitor** in
@@ -40,9 +41,10 @@ operators **exactly**:
   - Liveness inside `exists_var x: T { F }` via NBA projection and weak/general Büchi
     complementation.
 
-The core semantics and soundness/completeness theorems are mechanized with zero `sorry`
-in [`formal/TypedTLA/TypedTLA/TemporalOps.lean`](../../formal/TypedTLA/TypedTLA/TemporalOps.lean)
-and axiom-audited in [`formal/TypedTLA/TypedTLA.lean`](../../formal/TypedTLA/TypedTLA.lean).
+[TemporalOps.lean](../../formal/TypedTLA/TypedTLA/TemporalOps.lean) proves the semantic
+reductions under explicit assumptions on the recognizers and their domains. The
+[proof scope](../../formal/TypedTLA/PROOF_SCOPE.md) describes the remaining implementation
+obligations. [Audit.lean](../../formal/TypedTLA/Audit.lean) checks declaration dependencies.
 
 ## Motivation
 
@@ -95,10 +97,23 @@ For any behavior property `P : Behavior S → Prop`:
   Guarantees F G σ  ≜  ∀ n : Nat, PrefExt F σ n → PrefExt G σ (n + 1)
   ```
 
-Key semantic properties proved in `TemporalOps.lean`:
+The observed prefix and its extensions have different constraints. The observed
+`σ` must be a model behavior satisfying the declared fairness clauses. Suppose an
+acknowledgement stays enabled after the system parks, but no step can ever take it.
+Under weak fairness for that action, a violation reachable only through parking
+cannot occur on any fair behavior. The monitor can skip the parked state. It
+must still check a violation on another branch that admits a fair continuation.
+
+The `τ` in each `PrefExt` ranges over **all typed behaviors**. It may leave the
+model immediately after the shared prefix. Restricting these witnesses to the
+reachable graph would incorrectly rule out an otherwise legal extension.
+
+The following properties are proved in `TemporalOps.lean`.
 
 | Theorem | Statement |
 |---|---|
+| `fair_prefix_iff` | Under shift-invariant fairness, a legal nonempty prefix from the start state belongs to a fair behavior iff its last state admits a fair continuation |
+| `guarantees_on_fair_paths_iff` | Checking these prefixes suffices for `guarantees` on every fair model behavior, including the first test with an empty environment prefix |
 | `safetyClosure_idempotent` | `C(C(P)) ≡ C(P)` |
 | `guarantees_isSafety` | `IsSafety (Guarantees F G)` — `F -+-> G` is **always** a safety property, even when `F` or `G` contains liveness |
 | `guarantees_eq_closures` | `F -+-> G ≡ C(F) -+-> C(G)` — depends solely on the safety closures |
@@ -382,6 +397,10 @@ Backed by `safety_guarantees_iff_monitor` and `envOk_stutter_step` in `TemporalO
      always satisfies `[StepM]_s`, BFS requires **no synthetic stutter edges** (unlike
      `previously` in RFD0012).
 3. **BFS transitions:**
+   - With model fairness, compute the [fair continuation set](RFD0012-branching-and-bounded-properties.md#can-the-run-continue-fairly-after-it-reaches-the-target)
+     once on the visible graph. Skip initial states and step destinations outside this
+     set before testing the monitor. In a hidden-variable product, use the visible
+     state for this test. Apply the same filter to Phase 2.
    - **Initial state `s₀`:**
      - If `InitE` is satisfiable and `!InitM(s₀)`, immediately report `TemporalViolated`
        with 1-state trace `[s₀]`.
@@ -546,7 +565,23 @@ Backed by `forallVar_iff_product` in `TemporalOps.lean`:
 
 By `guarantees_eq_closures` in `TemporalOps.lean`, `F -+-> G ≡ C(F) -+-> C(G)` for **all**
 LTL formulas `F` and `G` (including `eventually`, `leads_to`, nested `always`, and step
-predicates). Phase 2 constructs exact finite-prefix automata for `C(F)` and `C(G)`:
+predicates). The following construction needs exact finite-prefix automata for
+`C(F)` and `C(G)`.
+
+For step predicates, two individually realizable edges need a common intermediate
+valuation. For example, a step ending at `x = 1` cannot be followed by one that
+requires `x = 0` at its start. Retain that endpoint, including hidden variables,
+when computing live states. This is the product used in
+`StepNBA.withValuation_prefix_iff`. The same obligation applies to the first step
+after a nonempty prefix.
+
+The [explicit checker](../../crates/spock_engine/src/temporal_ext/guarantees.rs)
+can build truth tables for small finite domains and total predicates. It reports
+an error when the dense continuation product exceeds its limits, including 2²²
+potential edges. Where tables are unavailable, for example with partial predicates
+or domains too large to enumerate, control-state reachability can admit unrealizable
+extensions. This can hide a violation in G or produce a spurious violation through F.
+The exactness claim below requires a realizable continuation at each retained state.
 
 1. **GPVW Büchi construction:** build generalized Büchi automata `A_F` and `A_G` for `F`
    and `G` using `crates/spock_engine/src/live/`'s existing tableau builder.
