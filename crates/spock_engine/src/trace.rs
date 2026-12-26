@@ -1427,6 +1427,21 @@ impl Session {
         threads::on_session_stack(|| progress.behavior(model)).map_err(|no| no_stack(no, None))
     }
 
+    /// Distinct actions of the same witness as [`Session::behavior`], including
+    /// hidden steps. Walk the parent links without decoding states or arguments.
+    pub fn covered_actions(&self) -> BTreeSet<ActionId> {
+        let mut actions = BTreeSet::new();
+        let mut id = self.progress.states.first().copied().unwrap_or(ROOT);
+        while id != ROOT {
+            let node = &self.progress.nodes.nodes[id as usize];
+            if let Step::Event { site, .. } | Step::Hidden { site } = node.step {
+                actions.insert(ActionId(self.model.compiled.code.sites[site as usize].action));
+            }
+            id = node.parent;
+        }
+        actions
+    }
+
     /// Clears matched events and candidate states so this compiled session can check another
     /// trace without recompiling the model or reallocating its store.
     pub fn reset(&mut self) {

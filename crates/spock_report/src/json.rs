@@ -49,6 +49,35 @@ pub struct TraceCoverage {
     pub unobserved_by_line: Vec<LineUnobserved>,
 }
 
+/// Field paths observed so far in a stream of accepted events.
+/// The caller decides when a speculative observation becomes permanent.
+pub struct ObservedFields<'p> {
+    program: &'p Program,
+    state_ty: Option<Ty>,
+    paths: BTreeSet<String>,
+}
+
+impl<'p> ObservedFields<'p> {
+    pub fn new(program: &'p Program) -> Self {
+        let state_ty = program
+            .tys
+            .iter()
+            .position(|t| *t == Type::Def(program.state))
+            .map(|idx| Ty(idx as u32));
+        Self { program, state_ty, paths: BTreeSet::new() }
+    }
+
+    pub fn record(&mut self, event: &spock_ir::Event) {
+        if let Some(ty) = self.state_ty {
+            collect_observed_paths(self.program, ty, "", &event.state, &mut self.paths);
+        }
+    }
+
+    pub fn into_paths(self) -> BTreeSet<String> {
+        self.paths
+    }
+}
+
 impl TraceCoverage {
     /// What `behavior`, a behavior of `program`'s model that matches `trace`, covers: the
     /// actions its steps take, of those that can name a step, its stutters, and the fields
@@ -67,16 +96,12 @@ impl TraceCoverage {
         let missing_actions =
             leaf_actions.iter().filter(|a| !actions.contains(*a)).cloned().collect();
         let spec_fields = state_field_paths(program);
-        let mut observed = BTreeSet::new();
-        let state_ty = program.tys.iter().position(|t| *t == Type::Def(program.state));
-        if let Some(ty_idx) = state_ty {
-            let state_ty = Ty(ty_idx as u32);
-            for ev in
-                behavior.iter().filter_map(|step| step.event.and_then(|i| trace.events.get(i)))
-            {
-                collect_observed_paths(program, state_ty, "", &ev.state, &mut observed);
-            }
+        let mut fields = ObservedFields::new(program);
+        for event in behavior.iter().filter_map(|step| step.event.and_then(|i| trace.events.get(i)))
+        {
+            fields.record(event);
         }
+        let observed = fields.into_paths();
         let missing_fields =
             spec_fields.iter().filter(|f| !observed.contains(*f)).cloned().collect();
         TraceCoverage {
@@ -154,49 +179,10 @@ impl TraceCoverage {
         }
     }
 
-    /// Like [`TraceCoverage::of`], but restricts observed fields to the trace events actually
-    /// matched by `behavior` (ignoring diverging, violating, or trailing unvalidated events).
+    /// Counts only events in the matched prefix. As in [`TraceCoverage::of`],
+    /// diverging or unvalidated trailing events do not contribute fields.
     pub fn of_matched(program: &Program, trace: &Trace, behavior: &[Matched]) -> TraceCoverage {
-        let mut actions = BTreeSet::new();
-        let mut stutters = 0usize;
-        for (idx, step) in behavior.iter().enumerate() {
-            if let Some(id) = step.state.action {
-                actions.insert(program.actions[id.index()].name.clone());
-            } else if idx > 0 {
-                stutters += 1;
-            }
-        }
-        let leaf_actions = spock_engine::trace::step_actions(program);
-        let missing_actions =
-            leaf_actions.iter().filter(|a| !actions.contains(*a)).cloned().collect();
-        let spec_fields = state_field_paths(program);
-        let mut observed = BTreeSet::new();
-        let state_ty = program.tys.iter().position(|t| *t == Type::Def(program.state));
-        if let Some(ty_idx) = state_ty {
-            let state_ty = Ty(ty_idx as u32);
-            for step in behavior {
-                if let Some(ev_idx) = step.event
-                    && let Some(ev) = trace.events.get(ev_idx)
-                {
-                    collect_observed_paths(program, state_ty, "", &ev.state, &mut observed);
-                }
-            }
-        }
-        let missing_fields =
-            spec_fields.iter().filter(|f| !observed.contains(*f)).cloned().collect();
-        TraceCoverage {
-            actions: actions.into_iter().collect(),
-            leaf_actions,
-            missing_actions,
-            observed_fields: observed.into_iter().collect(),
-            spec_fields,
-            missing_fields,
-            stutters,
-            terminal: None,
-            ended: None,
-            observed_fields_projection: None,
-            unobserved_by_line: Vec::new(),
-        }
+        Self::of(program, trace, behavior)
     }
 }
 

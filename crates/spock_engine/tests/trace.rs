@@ -1205,6 +1205,11 @@ fn a_session_answers_an_event_at_a_time_as_validate_does_the_trace() {
             let Outcome::Matches { behavior } = &whole.outcome else { panic!("case {case}") };
             assert_eq!(session.matched(), events.len(), "case {case}");
             assert_eq!(&session.behavior().expect("a stack"), behavior, "case {case}");
+            assert_eq!(
+                session.covered_actions(),
+                behavior.iter().filter_map(|step| step.state.action).collect(),
+                "case {case}"
+            );
             matched += 1;
             continue;
         };
@@ -1244,6 +1249,7 @@ fn a_refusal_can_only_narrow_the_existing_frontier() {
     let refused = session.push_stutter(&events[2]).expect_err("a refusal cannot increment");
     assert!(matches!(refused.outcome, Outcome::Diverges { at: 2, .. }));
     assert_eq!(session.matched(), 2);
+    assert!(session.covered_actions().is_empty());
     // An ordinary unnamed observation of the same state can take either increment.
     assert_eq!(session.push(&events[2]), Ok(2));
 }

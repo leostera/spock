@@ -1292,6 +1292,11 @@ fn run_drive_mode(
             );
         }
 
+        // Only committed events count. The intermediate saw probes are rewound.
+        // On failure the report below still uses the exact matched prefix.
+        let mut fields = spock_report::json::ObservedFields::new(program);
+        fields.record(&init_event);
+
         let mut failed_outcome: Option<(Vec<DrivenStep>, String, spock_engine::trace::Report)> =
             None;
 
@@ -1390,6 +1395,7 @@ fn run_drive_mode(
                             ) {
                                 Ok(ev) => match session.push_stutter(&ev) {
                                     Ok(_) => {
+                                        fields.record(&ev);
                                         ndjson_lines.push(stutter_line);
                                         cur_state_hash = state_json_hash(&probe_resp);
                                     }
@@ -1463,6 +1469,7 @@ fn run_drive_mode(
                         failed_outcome = Some((taken_steps.clone(), ndjson_lines.join("\n"), rep));
                         break;
                     }
+                    fields.record(&event);
                     continue;
                 }
             }
@@ -1554,14 +1561,13 @@ fn run_drive_mode(
             }
             if outcome == StepOutcome::Refused {
                 if !session.has_hidden() && chosen.enablement == Enablement::All {
-                    let prefix_ndjson = ndjson_lines.join("\n");
-                    if let Ok(trace) = spock_types::trace(program, "<prefix>", &prefix_ndjson)
-                        && let Ok(behavior) = session.behavior()
-                    {
-                        let cov = TraceCoverage::of(program, &trace, &behavior);
-                        seen_actions.extend(cov.actions);
-                        seen_fields.extend(cov.observed_fields);
-                    }
+                    seen_actions.extend(
+                        session
+                            .covered_actions()
+                            .into_iter()
+                            .map(|id| program.actions[id.index()].name.clone()),
+                    );
+                    seen_fields.extend(fields.into_paths());
                     driver.quit();
                     let actual = "refused_enabled".to_owned();
                     let passed = matches_expect(&test.expect, &actual, None, None);
@@ -1602,6 +1608,7 @@ fn run_drive_mode(
                     ) {
                         Ok(ev) => match session.push_stutter(&ev) {
                             Ok(_) => {
+                                fields.record(&ev);
                                 ndjson_lines.push(stutter_line);
                                 cur_state_hash = state_json_hash(&driver_resp);
                             }
@@ -1717,6 +1724,7 @@ fn run_drive_mode(
                 failed_outcome = Some((taken_steps.clone(), ndjson_lines.join("\n"), rep));
                 break;
             }
+            fields.record(&ev);
         }
 
         if let Some((steps_before_shrink, mut ndjson, mut rep)) = failed_outcome {
@@ -1770,30 +1778,13 @@ fn run_drive_mode(
             );
         }
 
-        // Use the actual session witness. Revalidating unnamed refusal observations
-        // as ordinary trace events could credit a step the driver never took.
-        let ndjson = ndjson_lines.join("\n");
-        let trace_name = format!("{}#seed={seed}", test.name);
-        if let Ok(trace) = spock_types::trace(program, &trace_name, &ndjson) {
-            let behavior = match session.behavior() {
-                Ok(behavior) => behavior,
-                Err(err) => {
-                    driver.quit();
-                    return make_err(
-                        spec_str,
-                        test,
-                        "error",
-                        format!("{err:?}"),
-                        Some(seed),
-                        seeds_run,
-                        started,
-                    );
-                }
-            };
-            let cov = TraceCoverage::of(program, &trace, &behavior);
-            seen_actions.extend(cov.actions);
-            seen_fields.extend(cov.observed_fields);
-        }
+        seen_actions.extend(
+            session
+                .covered_actions()
+                .into_iter()
+                .map(|id| program.actions[id.index()].name.clone()),
+        );
+        seen_fields.extend(fields.into_paths());
     }
 
     driver.quit();

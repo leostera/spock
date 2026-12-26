@@ -714,6 +714,42 @@ test malformed {{
 }
 
 #[test]
+fn drive_coverage_excludes_rewound_observations() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = format!(
+        r#"{LEDGER_BASE}
+test observations {{
+    model = ledger;
+    mode = drive;
+    runtime = python;
+    entry = "driver.py";
+    steps = 1;
+    coverage = partial;
+}}
+"#
+    );
+    let driver = r#"
+import json, sys
+for line in sys.stdin:
+    op = json.loads(line)["op"]
+    if op == "quit":
+        break
+    if op == "reset":
+        print('{"state":{}}', flush=True)
+    else:
+        print('{"saw":[{"reserved":0}],"state":{"available":3}}', flush=True)
+"#;
+    fs::write(dir.path().join("ledger.spock"), spec).unwrap();
+    fs::write(dir.path().join("driver.py"), driver).unwrap();
+    let run = run_spock(dir.path(), &["test", "ledger.spock", "--seed", "0", "--json"]);
+    let reports: Vec<Value> = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!(run.code, 0, "{}", run.stdout);
+    assert_eq!(reports[0]["actions_covered"], 1);
+    assert_eq!(reports[0]["fields_covered"], 1);
+    assert_eq!(reports[0]["missing_fields"], serde_json::json!(["reserved"]));
+}
+
+#[test]
 fn malformed_step_metadata_cannot_pass_with_a_valid_state() {
     let dir = tempfile::tempdir().unwrap();
     let spec = format!(
