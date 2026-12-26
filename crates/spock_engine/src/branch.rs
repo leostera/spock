@@ -2,6 +2,7 @@
 //! non-stuttering successors until it stops at a deadlock or changes states forever.
 //! Finite prefixes can always be extended to such a path.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
 use spock_ir::{BranchFormula as Formula, BranchOp, FnId, Program, Property, Temporal, Type};
@@ -130,7 +131,8 @@ pub(crate) enum Decision {
 
 pub(crate) struct Check<'a> {
     next: &'a Graph,
-    prev: Graph,
+    // EX and zero-change budgets need no reverse edges.
+    prev: OnceCell<Graph>,
     /// Absent when there are no fairness obligations: every state has a valid continuation.
     fair_states: Option<Vec<bool>>,
 }
@@ -145,7 +147,7 @@ fn within(rank: u32, bound: Option<u32>) -> bool {
 
 impl<'a> Check<'a> {
     pub fn new(next: &'a Graph) -> Self {
-        Self { next, prev: next.reverse(), fair_states: None }
+        Self { next, prev: OnceCell::new(), fair_states: None }
     }
 
     /// Shift invariance: any valid finite prefix can precede a fair continuation.
@@ -155,10 +157,10 @@ impl<'a> Check<'a> {
     }
 
     pub fn fair_predecessors(&self, seeds: &[bool]) -> Vec<bool> {
-        self.ranks(seeds, false).into_iter().map(|r| r != NEVER).collect()
+        self.ranks(seeds, false, None).into_iter().map(|r| r != NEVER).collect()
     }
 
-    fn reach_ranks(&self, mut target: Vec<bool>, op: &BranchOp) -> Vec<u32> {
+    fn reach_ranks(&self, mut target: Vec<bool>, op: &BranchOp, bound: Option<u32>) -> Vec<u32> {
         if matches!(op, BranchOp::PossiblyFair(_))
             && let Some(fair) = &self.fair_states
         {
@@ -166,13 +168,18 @@ impl<'a> Check<'a> {
                 *holds &= *admits_fair_suffix;
             }
         }
-        self.ranks(&target, false)
+        self.ranks(&target, false, bound)
     }
 
     /// Backward BFS (EF), or the same layered queue with universal admission (AF).
     /// AF admits a non-target only when it has successors and every one has been
     /// admitted. Its rank is one more than the greatest of those successors' ranks.
-    fn ranks(&self, target: &[bool], all: bool) -> Vec<u32> {
+    /// A finite budget needs exact ranks only up to the deadline. Larger
+    /// ranks and unreachable states both fail every remaining budget.
+    fn ranks(&self, target: &[bool], all: bool, bound: Option<u32>) -> Vec<u32> {
+        if bound == Some(0) {
+            return target.iter().map(|&holds| if holds { 0 } else { NEVER }).collect();
+        }
         let mut ranks = vec![NEVER; target.len()];
         let mut queue = Vec::new();
         for (s, &holds) in target.iter().enumerate() {
@@ -181,6 +188,10 @@ impl<'a> Check<'a> {
                 queue.push(s as u32);
             }
         }
+        if queue.is_empty() || queue.len() == target.len() {
+            return ranks;
+        }
+        let prev = self.prev.get_or_init(|| self.next.reverse());
         let mut left: Vec<_> = if all {
             (0..target.len()).map(|s| self.next.successors(s as u32).len()).collect()
         } else {
@@ -188,8 +199,12 @@ impl<'a> Check<'a> {
         };
         let mut head = 0;
         while let Some(&t) = queue.get(head) {
+            // Queue ranks are nondecreasing, including for universal admission.
+            if Some(ranks[t as usize]) == bound {
+                break;
+            }
             head += 1;
-            for &s in self.prev.successors(t) {
+            for &s in prev.successors(t) {
                 let i = s as usize;
                 if ranks[i] != NEVER {
                     continue;
@@ -214,13 +229,16 @@ impl<'a> Check<'a> {
                     .map(|s| self.next.successors(s as u32).iter().any(|&t| p[t as usize]))
                     .collect();
             }
-            BranchOp::Possibly(_) | BranchOp::PossiblyFair(_) => self.reach_ranks(p, op),
-            BranchOp::Inevitably(_) => self.ranks(&p, true),
+            BranchOp::Possibly(k) | BranchOp::PossiblyFair(k) => self.reach_ranks(p, op, *k),
+            BranchOp::Inevitably(k) => self.ranks(&p, true, *k),
             BranchOp::Always(_) | BranchOp::PotentiallyAlways => {
                 for b in &mut p {
                     *b = !*b;
                 }
-                self.ranks(&p, matches!(op, BranchOp::PotentiallyAlways))
+                match op {
+                    BranchOp::Always(k) => self.ranks(&p, false, *k),
+                    _ => self.ranks(&p, true, None),
+                }
             }
         };
         ranks
@@ -279,7 +297,7 @@ impl<'a> Check<'a> {
     ) -> Decision {
         if let Formula::Paths(op @ (BranchOp::Possibly(k) | BranchOp::PossiblyFair(k)), p) = formula
         {
-            let ranks = self.reach_ranks(self.truth(p, &atom), op);
+            let ranks = self.reach_ranks(self.truth(p, &atom), op, *k);
             if let Some(&s) = initial.iter().find(|&&s| !within(ranks[s as usize], *k)) {
                 return Decision::Fails(Failure { states: vec![s], end: End::Diagnostic });
             }
@@ -312,7 +330,7 @@ impl<'a> Check<'a> {
                 for b in &mut bad {
                     *b = !*b;
                 }
-                let ranks = self.ranks(&bad, false);
+                let ranks = self.ranks(&bad, false, *k);
                 // Shortest prefix across all initial states, breaking ties in BFS order.
                 let s = initial
                     .iter()
@@ -322,7 +340,7 @@ impl<'a> Check<'a> {
                 Some(Failure { states: self.shortest(s, &ranks), end: End::Diagnostic })
             }
             Formula::Paths(BranchOp::Inevitably(k), p) => {
-                let ranks = self.ranks(&self.truth(p, &atom), true);
+                let ranks = self.ranks(&self.truth(p, &atom), true, *k);
                 let s = initial.iter().copied().find(|&s| !within(ranks[s as usize], *k))?;
                 Some(self.avoiding(s, &ranks, *k))
             }

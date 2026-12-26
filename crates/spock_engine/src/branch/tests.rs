@@ -94,3 +94,23 @@ fn exact_on_every_three_state_graph_and_labelling() {
         }
     }
 }
+
+#[test]
+fn bounded_search_stops_at_the_last_required_layer() {
+    let graph = Graph::new(4, &[(0, 1), (1, 2), (2, 3)]);
+    let check = Check::new(&graph);
+    let target = [false, false, false, true];
+    assert_eq!(check.ranks(&target, true, Some(0)), [NEVER, NEVER, NEVER, 0]);
+    assert!(check.prev.get().is_none());
+    for all in [false, true] {
+        assert_eq!(check.ranks(&target, all, Some(1)), [NEVER, NEVER, 1, 0]);
+        assert_eq!(check.ranks(&target, all, None), [3, 2, 1, 0]);
+    }
+    // Truncated AF ranks must still yield a valid prefix through the deadline.
+    let af = Formula::Paths(BranchOp::Inevitably(Some(2)), Box::new(Formula::State(FnId(0))));
+    let Decision::Fails(f) = check.decide(&af, &[0], |_, s| target[s as usize]) else {
+        panic!("the goal needs three changes")
+    };
+    assert_eq!(f.states, [0, 1, 2]);
+    assert!(matches!(f.end, End::Diagnostic));
+}
