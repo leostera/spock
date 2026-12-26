@@ -100,12 +100,9 @@ jobs:
             | sh -s -- -y --default-toolchain none
           export PATH="$HOME/.elan/bin:$PATH"
           cd formal/TypedTLA
-          out="$(lake build 2>&1)"
-          printf '%s\n' "$out"
-          if printf '%s\n' "$out" | grep -q 'sorryAx'; then
-            echo "ERROR: Lean 4 proof depends on sorryAx" >&2
-            exit 1
-          fi
+          lake build
+          lake env lean Audit.lean
+          lake env leanchecker --fresh TypedTLA
 
   wasm:
     runs-on: ubuntu-24.04
