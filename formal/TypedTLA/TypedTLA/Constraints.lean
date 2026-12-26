@@ -67,37 +67,51 @@ theorem constrained_sound {S : Type} {I : S → Prop} {R : S → S → Prop}
   | init hi => exact .init hi
   | step hexp hr => exact .step (hExp _ hexp) (Or.inl hr)
 
-/-- A non-stuttering path `[s₀, ..., s_n]` whose interior states `0..n-1` satisfy `C_st`
-and interior steps `0..n-2` satisfy `C_step`. -/
-inductive InteriorConstrainedPath {S : Type}
-    (I : S → Prop) (R : S → S → Prop) (C_st : S → Prop) (C_step : S → S → Prop) :
-    S → Prop where
-  | single {s₀} : I s₀ → InteriorConstrainedPath I R C_st C_step s₀
-  | snocInit {s₀ s₁} :
-      I s₀ → C_st s₀ → R s₀ s₁ → InteriorConstrainedPath I R C_st C_step s₁
-  | snocStep {u v w} :
-      ConstrainedExpandable I R C_st C_step u →
-      R u v → C_step u v → C_st v → R v w →
-      InteriorConstrainedPath I R C_st C_step w
+/-- A finite path specified from its first state, independently of the
+explorer. The last edge must be real but may cross either constraint.
+Only edges before that last edge must satisfy the step constraint. -/
+inductive InteriorWalk {S : Type} (R : S → S → Prop) (C_st : S → Prop)
+    (C_step : S → S → Prop) : S → S → Prop where
+  | stop {x} : InteriorWalk R C_st C_step x x
+  | last {x y} : C_st x → R x y → InteriorWalk R C_st C_step x y
+  | more {x y z} : C_st x → R x y → C_step x y →
+      InteriorWalk R C_st C_step y z → InteriorWalk R C_st C_step x z
 
-/-- **Exact Boundary Characterization (`constrained_iff_interior_prefix`):** -/
+def InteriorConstrainedPath {S : Type}
+    (I : S → Prop) (R : S → S → Prop) (C_st : S → Prop) (C_step : S → S → Prop)
+    (s : S) : Prop := ∃ x, I x ∧ InteriorWalk R C_st C_step x s
+
+/-- The explorer visits exactly the endpoints of interior-constrained paths. -/
 theorem constrained_iff_interior_prefix {S : Type}
     (I : S → Prop) (R : S → S → Prop) (C_st : S → Prop) (C_step : S → S → Prop) (s : S) :
     ConstrainedVisited I R C_st C_step s ↔
       InteriorConstrainedPath I R C_st C_step s := by
   constructor
-  · intro hv
+  · have extendWalk : ∀ x, ConstrainedExpandable I R C_st C_step x →
+        C_st x ∧ (InteriorWalk R C_st C_step x s → InteriorConstrainedPath I R C_st C_step s) := by
+      intro x hx
+      induction hx with
+      | init hi hc => exact ⟨hc, fun w => ⟨_, hi, w⟩⟩
+      | step _ hr hstep hc ih => exact ⟨hc, fun w => ih.2 (.more ih.1 hr hstep w)⟩
+    intro hv
     cases hv with
-    | init hi => exact .single hi
-    | step hexp hr =>
-      cases hexp with
-      | init hi hc => exact .snocInit hi hc hr
-      | step hexp' hr' hcs hct => exact .snocStep hexp' hr' hcs hct hr
-  · intro hp
-    cases hp with
-    | single hi => exact .init hi
-    | snocInit hi hc hr => exact .step (.init hi hc) hr
-    | snocStep hexp hr1 hcs hct hr2 => exact .step (.step hexp hr1 hcs hct) hr2
+    | init hi => exact ⟨_, hi, .stop⟩
+    | step he hr =>
+      have h := extendWalk _ he
+      exact h.2 (.last h.1 hr)
+  · rintro ⟨x, hi, walk⟩
+    have visit : ∀ u v, InteriorWalk R C_st C_step u v →
+        ConstrainedVisited I R C_st C_step u →
+        (C_st u → ConstrainedExpandable I R C_st C_step u) →
+        ConstrainedVisited I R C_st C_step v := by
+      intro u v path
+      induction path with
+      | stop => exact fun hu _ => hu
+      | last hc hr => exact fun _ expand => .step (expand hc) hr
+      | more hc hr hstep _ ih =>
+        intro _ expand
+        exact ih (.step (expand hc) hr) (fun hy => .step (expand hc) hr hstep hy)
+    exact visit _ _ walk (.init hi) (fun hc => .init hi hc)
 
 /-- Naive pre-filtering (`NaiveVisited`: discarding `s'` before checking invariants when
 `¬ C_st s'`) misses a 1-step reachable bug that `ConstrainedVisited` catches! -/
