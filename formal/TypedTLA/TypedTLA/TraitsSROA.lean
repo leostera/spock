@@ -14,7 +14,7 @@ subfield flattening (`crates/spock_ir/src/sroa.rs`):
    - Proves any statically linear step never consumes a handle twice (`Nodup consumed`) and
      never consumes a borrowed handle along any execution path.
 2. **Inter-Procedural Commit Rule Soundness (`canStop_sound`, `performsEffect_sound`, `commit_rule_sound`)**:
-   - Exact inter-procedural call-graph fixed points `performsEffect` and `canStop` matching
+   - Conservative inter-procedural call-graph closure conditions `performsEffect` and `canStop` matching
      `check_commit_rules` in `crates/spock_types/src/lower/traits.rs`.
    - Proves that once a program passes `CommitStepOk`, NO execution path can ever fail
      (`stop` / empty `one_of` / stopping helper) after executing a direct or transitive
@@ -27,10 +27,12 @@ subfield flattening (`crates/spock_ir/src/sroa.rs`):
      any disjoint `FieldMap`.
 4. **SROA Exact Bisimulation & Full Preservation (`sroa_k_step_reach_iff`, `sroa_safety_deadlock_iff`,
    `sroa_temporal_iff`, `sroa_fairness_iff`, `sroa_trace_unflatten_iff`)**:
-   - Any state isomorphism `(flatten, unflatten)` yields a strong bisimulation preserving
+   - The concrete `sroaStateIso` below instantiates the transport laws. For a system defined
+     by transport, any state isomorphism yields a strong bisimulation preserving
      exact `k`-step reachability, distinct state bijection, safety invariants, shortest
      counterexample depth, deadlocks, full `TemporalFormula` (including step predicates, `WF`,
-     and `SF`), and 1:1 counterexample trace decoding (`UnflattenPlan::unflatten_fields`).
+     and `SF`), and 1:1 trace decoding. Identifying an independently rewritten program
+     with the transported system is a separate obligation.
 -/
 
 namespace TypedTLA
@@ -838,6 +840,33 @@ structure StateIso (S F : Type) where
   left_inv  : ∀ s, fromFlat (toFlat s) = s
   right_inv : ∀ f, toFlat (fromFlat f) = f
 
+/-- Reconstruction always produces the record shape specified by the layout. -/
+theorem unflattenOne_matchesShape {V : Type} (flat : Nat → V) :
+    ∀ fm, MatchesShape fm (unflattenOne flat fm)
+  | .leaf _ => .leaf
+  | .struct fms => .struct (go fms)
+where
+  go : ∀ fms, MatchesShapeList fms (unflattenOne.unflattenList flat fms)
+    | [] => .nil
+    | fm :: fms => .cons (unflattenOne_matchesShape flat fm) (go fms)
+
+/-- A layout with distinct leaves gives a genuine state isomorphism. Use a
+fixed padding value at each unused index, since reconstruction cannot recover
+arbitrary data stored outside the leaves. -/
+def sroaStateIso {V : Type} (fm : FieldMap) (base : Nat → V) (hnd : fm.leaves.Nodup) :
+    StateIso {v : SroaVal V // MatchesShape fm v}
+             {flat : Nat → V // ∀ i, i ∉ fm.leaves → flat i = base i} where
+  toFlat v := ⟨flattenInto fm v.val base, flattenInto_agrees_outside fm v.val base⟩
+  fromFlat f := ⟨unflattenOne f.val fm, unflattenOne_matchesShape f.val fm⟩
+  left_inv v := _root_.Subtype.ext (sroa_unflatten_flatten_eq fm v.val base hnd v.property)
+  right_inv f := by
+    apply _root_.Subtype.ext
+    funext i
+    by_cases hi : i ∈ fm.leaves
+    · exact sroa_flatten_unflatten_eq fm f.val base hnd i hi
+    · exact (flattenInto_agrees_outside fm (unflattenOne f.val fm) base i hi).trans
+        (f.property i hi).symm
+
 /-- Flat transition system induced by transport along `iso : StateIso S F`. -/
 def transportSystem {S F : Type} (iso : StateIso S F) (M : TransitionSystem S) :
     TransitionSystem F where
@@ -994,8 +1023,7 @@ theorem sroa_fairness_iff {S F : Type} (iso : StateIso S F)
 
 /-- **SROA Concrete Trace Unflattening Exactness (`sroa_trace_unflatten_iff`):**
     A finite flat trace `tr` is valid in `transportSystem iso M` **iff** `tr.map iso.fromFlat`
-    is a valid concrete trace in `M` (certifying `UnflattenPlan::unflatten_fields` decodes every
-    counterexample trace 1:1!). -/
+    is a valid concrete trace in `M`. -/
 theorem sroa_trace_unflatten_iff {S F : Type} (iso : StateIso S F)
     (M : TransitionSystem S) (tr : List F) :
     ValidFiniteTrace (transportSystem iso M) tr ↔
