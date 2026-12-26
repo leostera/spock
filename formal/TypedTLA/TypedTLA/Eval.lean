@@ -156,6 +156,79 @@ theorem sortVals_sorted (xs : List Val) : IsSorted (sortVals xs) := by
   | nil => trivial
   | cons x xs ih => exact insertSorted_sorted ih
 
+private theorem dedupSorted_strict {xs : List Val} (hs : IsSorted xs) :
+    (dedupSorted xs).Pairwise Val.lt := by
+  induction xs with
+  | nil => exact .nil
+  | cons x xs ih =>
+    cases xs with
+    | nil => exact .cons (by simp) .nil
+    | cons y ys =>
+      have ht := ih hs.2
+      simp only [dedupSorted]
+      split
+      · exact ht
+      · next hxy =>
+        have hlt : Val.lt x y := by
+          rcases Val.lt_trichotomy x y with h | h | h
+          · exact h
+          · exact False.elim (hxy h)
+          · exact False.elim (hs.1 _ List.mem_cons_self h)
+        refine .cons ?_ ht
+        intro z hz
+        rcases List.mem_cons.1 (mem_dedupSorted.1 hz) with rfl | hm
+        · exact hlt
+        · rcases Val.lt_trichotomy y z with h | rfl | h
+          · exact Val.lt_trans hlt h
+          · exact hlt
+          · exact False.elim (hs.2.1 _ hm h)
+
+/-- Every canonical set is strictly increasing, hence duplicate-free. -/
+theorem canonSet_strict (xs : List Val) : (canonSet xs).Pairwise Val.lt :=
+  dedupSorted_strict (sortVals_sorted xs)
+
+private theorem strictList_ext {xs ys : List Val}
+    (hx : xs.Pairwise Val.lt) (hy : ys.Pairwise Val.lt)
+    (hm : ∀ v, v ∈ xs ↔ v ∈ ys) : xs = ys := by
+  induction xs generalizing ys with
+  | nil =>
+    cases ys with
+    | nil => rfl
+    | cons y ys => exact False.elim (List.not_mem_nil ((hm y).2 List.mem_cons_self))
+  | cons x xs ih =>
+    cases ys with
+    | nil => exact False.elim (List.not_mem_nil ((hm x).1 List.mem_cons_self))
+    | cons y ys =>
+      obtain ⟨hxt, hxs⟩ := List.pairwise_cons.1 hx
+      obtain ⟨hyt, hys⟩ := List.pairwise_cons.1 hy
+      have heq : x = y := by
+        rcases List.mem_cons.1 ((hm x).1 List.mem_cons_self) with he | h₁
+        · exact he
+        rcases List.mem_cons.1 ((hm y).2 List.mem_cons_self) with he | h₂
+        · exact he.symm
+        exact False.elim (Val.lt_asymm (hxt y h₂) (hyt x h₁))
+      subst y
+      apply congrArg (List.cons x)
+      apply ih hxs hys
+      intro z
+      by_cases he : z = x
+      · subst z
+        exact iff_of_false (fun h => Val.lt_irrefl x (hxt x h))
+          (fun h => Val.lt_irrefl x (hyt x h))
+      · simpa only [List.mem_cons, he, false_or] using hm z
+
+/-- Structural equality of canonical sets is exactly equality of membership.
+The elements themselves are compared using structural `Val` equality. -/
+theorem canonSet_eq_iff {xs ys : List Val} :
+    canonSet xs = canonSet ys ↔ ∀ v, v ∈ xs ↔ v ∈ ys := by
+  constructor
+  · intro h v
+    rw [← mem_canonSet, h, mem_canonSet]
+  · intro h
+    apply strictList_ext (canonSet_strict xs) (canonSet_strict ys)
+    intro v
+    simpa only [mem_canonSet] using h v
+
 /-- Short-circuit witness selection for `choose x ∈ xs. P(x)` traversed in canonical
 `Val.lt` order (`sortVals`): returns `.ok x` at the first witness where `P(x)` is `true`,
 without evaluating later elements. -/
