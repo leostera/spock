@@ -86,7 +86,11 @@ fn a_warm_success_cache_cannot_bypass_a_configured_limit() {
 #[test]
 fn gpu_defaults_and_overrides_use_the_real_cpu_fallback_without_requiring_hardware() {
     let dir = project();
-    // Fixed-width fields are rejected before GPU initialization on every platform.
+    // A view is ineligible before device selection, even on a GPU that supports u8.
+    let model = MODEL
+        .replace("fn safe", "fn key(self) -> u8 { self.x } fn safe")
+        .replace("init=", "view = State::key; init=");
+    fs::write(dir.path().join("spec/four.spock"), model).unwrap();
     config(dir.path(), "[check]\ngpu = true\nmax_distinct = 1");
     let inherited = run(dir.path(), &["check", "--json", "--max-distinct", "8", "--no-cache"]);
     assert!(inherited.status.success(), "{inherited:?}");
