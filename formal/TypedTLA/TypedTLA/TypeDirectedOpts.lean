@@ -683,8 +683,8 @@ theorem bitset_lex_order_iff :
         rw [listLexLt_map_succ]
         exact bitset_lex_order_iff n (a / 2) (b / 2) htail
 
-/-- Universal empty set word `Word::EMPTY_SET = 16 <<< 56`. -/
-def EMPTY_SET_WORD : Nat := 16 * 2 ^ 56
+/-- Universal empty set word `Word::EMPTY_SET = Tag::SmallIntSet <<< 56`. -/
+def EMPTY_SET_WORD : Nat := 17 * 2 ^ 56
 
 /-- Canonical encoding of a named small bitset (`SmallAtomSet` / `SmallCtorSet`):
     mask 0 maps to `EMPTY_SET_WORD`; non-zero mask maps to `hdr + mask` where
@@ -700,7 +700,7 @@ theorem encodeNamedSmallSet_low32 (hdr_hi mask : Nat) (hm : mask < 2 ^ 32) :
   split
   · next h0 =>
     subst h0
-    have : 16 * 2 ^ 56 = (16 * 2 ^ 24) * 2 ^ 32 := by decide
+    have : 17 * 2 ^ 56 = (17 * 2 ^ 24) * 2 ^ 32 := by decide
     rw [this, Nat.mul_mod_left]
   · rw [Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt hm]
 
@@ -844,6 +844,16 @@ theorem smallCtor1_tag_exact (ty ctor pkind payload : Nat)
     encodeSmallCtor1 ty ctor pkind payload / 2 ^ 56 = 16 := by
   simp only [encodeSmallCtor1]
   omega
+
+/-- Even a zero payload and zero type and constructor indices cannot encode the empty set. -/
+theorem smallCtor1_ne_emptySet (ty ctor pkind payload : Nat)
+    (hty : ty < 2 ^ 14) (hctor : ctor < 2 ^ 6)
+    (hpk : pkind < 4) (hpay : payload < 2 ^ 34) :
+    encodeSmallCtor1 ty ctor pkind payload ≠ EMPTY_SET_WORD := by
+  intro h
+  have htag := smallCtor1_tag_exact ty ctor pkind payload hty hctor hpk hpay
+  rw [h] at htag
+  exact (by decide : EMPTY_SET_WORD / 2 ^ 56 ≠ 16) htag
 
 /-! ### Part 11: Type-Directed Hybrid Bit-Packing for CPU `SeenSet` -/
 
