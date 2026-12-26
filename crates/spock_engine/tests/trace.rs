@@ -1227,6 +1227,28 @@ fn a_session_answers_an_event_at_a_time_as_validate_does_the_trace() {
 }
 
 #[test]
+fn a_refusal_can_only_narrow_the_existing_frontier() {
+    let program = load(COUNTER, "two");
+    let events = read(
+        &program,
+        r#"{"state": {"x": 0, "done": []}}
+{"state": {"x": 0}}
+{"state": {"x": 1}}
+"#,
+    )
+    .events;
+    let mut session = Session::open(&program, &Options::default()).unwrap();
+    assert!(session.push_stutter(&events[0]).is_err());
+    assert_eq!(session.push(&events[0]), Ok(1));
+    assert_eq!(session.push_stutter(&events[1]), Ok(1));
+    let refused = session.push_stutter(&events[2]).expect_err("a refusal cannot increment");
+    assert!(matches!(refused.outcome, Outcome::Diverges { at: 2, .. }));
+    assert_eq!(session.matched(), 2);
+    // An ordinary unnamed observation of the same state can take either increment.
+    assert_eq!(session.push(&events[2]), Ok(2));
+}
+
+#[test]
 fn an_event_a_session_refuses_leaves_it_as_it_was() {
     let program = load(COUNTER, "two");
     let events = read(

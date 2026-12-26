@@ -1388,7 +1388,7 @@ fn run_drive_mode(
                                 (ndjson_lines.len() + 1) as u32,
                                 false,
                             ) {
-                                Ok(ev) => match session.push(&ev) {
+                                Ok(ev) => match session.push_stutter(&ev) {
                                     Ok(_) => {
                                         ndjson_lines.push(stutter_line);
                                         cur_state_hash = state_json_hash(&probe_resp);
@@ -1550,15 +1550,12 @@ fn run_drive_mode(
             if outcome == "refused" {
                 if !session.has_hidden() && chosen.enablement == Enablement::All {
                     let prefix_ndjson = ndjson_lines.join("\n");
-                    if let Ok(trace) = spock_types::trace(program, "<prefix>", &prefix_ndjson) {
-                        let rep = session.validate(&trace);
-                        record_outcome_coverage(
-                            program,
-                            &trace,
-                            &rep.outcome,
-                            &mut seen_actions,
-                            &mut seen_fields,
-                        );
+                    if let Ok(trace) = spock_types::trace(program, "<prefix>", &prefix_ndjson)
+                        && let Ok(behavior) = session.behavior()
+                    {
+                        let cov = TraceCoverage::of(program, &trace, &behavior);
+                        seen_actions.extend(cov.actions);
+                        seen_fields.extend(cov.observed_fields);
                     }
                     driver.quit();
                     let actual = "refused_enabled".to_owned();
@@ -1598,7 +1595,7 @@ fn run_drive_mode(
                         (ndjson_lines.len() + 1) as u32,
                         false,
                     ) {
-                        Ok(ev) => match session.push(&ev) {
+                        Ok(ev) => match session.push_stutter(&ev) {
                             Ok(_) => {
                                 ndjson_lines.push(stutter_line);
                                 cur_state_hash = state_json_hash(&driver_resp);
@@ -1783,16 +1780,29 @@ fn run_drive_mode(
             );
         }
 
-        // Accumulate coverage for this passing run.
+        // Use the actual session witness. Revalidating unnamed refusal observations
+        // as ordinary trace events could credit a step the driver never took.
         let ndjson = ndjson_lines.join("\n");
         let trace_name = format!("{}#seed={seed}", test.name);
         if let Ok(trace) = spock_types::trace(program, &trace_name, &ndjson) {
-            let rep = session.validate(&trace);
-            if let Outcome::Matches { behavior } = &rep.outcome {
-                let cov = TraceCoverage::of(program, &trace, behavior);
-                seen_actions.extend(cov.actions);
-                seen_fields.extend(cov.observed_fields);
-            }
+            let behavior = match session.behavior() {
+                Ok(behavior) => behavior,
+                Err(err) => {
+                    driver.quit();
+                    return make_err(
+                        spec_str,
+                        test,
+                        "error",
+                        format!("{err:?}"),
+                        Some(seed),
+                        seeds_run,
+                        started,
+                    );
+                }
+            };
+            let cov = TraceCoverage::of(program, &trace, &behavior);
+            seen_actions.extend(cov.actions);
+            seen_fields.extend(cov.observed_fields);
         }
     }
 

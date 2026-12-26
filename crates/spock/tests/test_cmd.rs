@@ -549,7 +549,7 @@ test f0022_good_midcall_saw {{
 }
 
 #[test]
-fn a_malformed_disabled_probe_is_a_driver_error_even_with_partial_coverage() {
+fn disabled_probes_reject_malformed_states_and_mutations_even_with_partial_coverage() {
     let dir = tempfile::tempdir().unwrap();
     let driver = r#"
 import json, sys
@@ -585,6 +585,21 @@ test malformed {{
     assert_eq!(reports[0]["actual"], "error", "{}", run.stdout);
     assert_eq!(reports[0]["failed_seed"], 0);
     assert!(reports[0]["detail"].as_str().unwrap().contains("available"), "{}", run.stdout);
+
+    // Refusing release but silently taking reserve is still a mutation, even
+    // though the result is a perfectly legal successor of the current state.
+    for (available, reserved, expected) in [(3, 1, "diverges"), (4, 0, "ok")] {
+        let refused = driver.replace("took", "refused").replace(
+            r#""available":"broken","reserved":0"#,
+            &format!(r#""available":{available},"reserved":{reserved}"#),
+        );
+        fs::write(dir.path().join("driver.py"), refused).unwrap();
+        let run = run_spock(dir.path(), &["test", "probe.spock", "--seed", "0", "--json"]);
+        let reports: Vec<Value> = serde_json::from_str(&run.stdout).expect("probe JSON");
+        assert_eq!(run.code == 0, expected == "ok", "{}", run.stdout);
+        assert_eq!(reports[0]["actual"], expected, "{}", run.stdout);
+        assert_eq!(reports[0]["actions_covered"], 0, "{}", run.stdout);
+    }
 }
 
 #[test]

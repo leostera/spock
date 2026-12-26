@@ -1262,9 +1262,23 @@ impl Session {
     /// report of why not, its `at` the event's index, and the session is as it was before.
     #[allow(clippy::result_large_err)]
     pub fn push(&mut self, event: &Event) -> Result<usize, Report> {
+        self.push_observation(event, false)
+    }
+
+    /// Refine the current frontier with an observation of an unchanged state.
+    /// Unlike an unnamed trace event, a driver's refusal cannot take a step of
+    /// `next`. A failed observation leaves the session unchanged, as in [Self::push].
+    #[allow(clippy::result_large_err)]
+    pub fn push_stutter(&mut self, event: &Event) -> Result<usize, Report> {
+        self.push_observation(event, true)
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn push_observation(&mut self, event: &Event, stutter_only: bool) -> Result<usize, Report> {
         let (model, machines, progress) = self.parts();
         let started = Instant::now();
-        let pushed = threads::on_session_stack(|| progress.push(model, machines, event));
+        let pushed =
+            threads::on_session_stack(|| progress.push(model, machines, event, stutter_only));
         pushed.unwrap_or_else(|no| {
             let outcome = no_stack(no, Some(progress.events.len()));
             Err(progress.report(started, outcome, None))
@@ -2144,14 +2158,25 @@ impl Progress {
         model: &'m Model,
         machines: &mut Machines<'m>,
         event: &Event,
+        stutter_only: bool,
     ) -> Result<usize, Report> {
         let before = (self.events.len(), self.nodes.len(), self.generated, self.most);
         let at = before.0;
+        if stutter_only && (event.action.is_some() || self.states.is_empty()) {
+            let outcome = Outcome::Error {
+                message: "a stutter needs a prior state and cannot name an action".to_owned(),
+                span: None,
+                at: Some(at),
+                behavior: Vec::new(),
+            };
+            return Err(self.report(Instant::now(), outcome, None));
+        }
         if let Err(message) = self.read(model, &mut machines.heap, event) {
             let outcome =
                 Outcome::Error { message, span: None, at: Some(at), behavior: Vec::new() };
             return Err(self.report(Instant::now(), outcome, None));
         }
+        self.lines[at].stutter_only = stutter_only;
         match self.advance(model, machines) {
             Ok(()) => Ok(self.states.len()),
             Err(outcome) => {
@@ -2335,6 +2360,8 @@ struct ArgPat {
 
 /// An event, ready to match.
 struct Line {
+    /// Driver refusals constrain the pre-state without running any transition.
+    stutter_only: bool,
     /// The action the event names, by index, and what it saw of the arguments after `self`.
     action: Option<(u32, Vec<ArgPat>)>,
     state: StatePat,
@@ -2371,7 +2398,7 @@ impl Reader<'_, '_, '_> {
             }
             _ => None,
         };
-        Ok(Line { action, state })
+        Ok(Line { action, state, stutter_only: false })
     }
 
     fn arg(&mut self, seen: &Seen, ty: Ty) -> Result<ArgPat, String> {
@@ -3017,7 +3044,7 @@ impl<'s> Check<'_, 's> {
         // hidden steps reach from them (up to `max_hidden` hidden steps when bounded).
         let mut closure: Vec<(u32, usize)> = before.iter().map(|&id| (id, 0)).collect();
         let mut in_closure = FxHashSet::<Box<[Word]>>::default();
-        let allow_hidden = m.any_hidden && m.max_hidden != Some(0);
+        let allow_hidden = !line.stutter_only && m.any_hidden && m.max_hidden != Some(0);
         if allow_hidden {
             in_closure.extend(before.iter().map(|&id| Box::from(self.nodes.slots(id))));
         }
@@ -3035,6 +3062,9 @@ impl<'s> Check<'_, 's> {
             {
                 in_after.insert(Box::from(&cur[..]));
                 after.push(self.nodes.push(&cur, from, Step::Stutter { event }, &[]));
+            }
+            if line.stutter_only {
+                continue;
             }
             let (nodes, generated) = (&mut self.nodes, &mut self.generated);
             let mut stop = None;
@@ -3210,6 +3240,14 @@ impl<'s> Check<'_, 's> {
     ) -> Result<Why, Stop> {
         let m = &self.m;
         let cur = self.nodes.slots(from).to_vec();
+        if m.lines[i].stutter_only {
+            return Ok(Why::Differs {
+                step: None,
+                differences: m.differences(heap, &cur, &m.lines[i].state),
+                candidates: 1,
+                allowed: Vec::new(),
+            });
+        }
         let mut succs = Vec::new();
         if let Err(error) = grow(m.store) {
             return Err(Stop::Spec { error, from: Some(from) });
