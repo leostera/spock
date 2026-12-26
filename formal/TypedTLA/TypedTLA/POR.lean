@@ -344,14 +344,14 @@ theorem split_first_in_amp {S A : Type} {step : A → S → S → Prop} {amp : A
         | head _ => exact hAmpB
         | tail _ hxt => exact hNoPref x hxt
 
-/-! ### Part 4: Finite-Depth BFS Ample-Set POR Graph (Exact Model of `search.rs`) -/
+/-! ### Part 4: Finite-Depth BFS Ample-Set POR Graph -/
 
 /-- A completed finite-depth BFS exploration with Ample-Set POR and C3-BFS proviso
-(exact abstraction of `crates/spock_engine/src/search.rs`):
+(assumptions for the exploration in `crates/spock_engine/src/search.rs`):
 - `PorReach s`: states discovered in `SeenSet` during POR-BFS.
 - `lvl s ≤ maxLvl`: the BFS level at which `s` was first inserted into `SeenSet`.
-- Every `Init` state is in `PorReach`, and every `PorReach` state is reachable in the full
-  transition system (generated strictly by `Init` and `step`).
+- Every initial state is discovered. Each non-initial discovery has a real
+  incoming transition from a discovered state at a strictly smaller level.
 - At every `PorReach s`, either:
   - **Full expansion**: every enabled transition `step a s s'` enters `PorReach`, OR
   - **Ample expansion** (`amp : A → Prop`):
@@ -367,7 +367,8 @@ structure PorBfsGraph {S A : Type}
   maxLvl : Nat
   lvl_le : ∀ s, PorReach s → lvl s ≤ maxLvl
   init_in : ∀ s, Init s → PorReach s
-  subset_full : ∀ s, PorReach s → Reachable Init (fullNext step) s
+  discovered : ∀ s, PorReach s →
+    Init s ∨ ∃ p a, PorReach p ∧ lvl p < lvl s ∧ step a p s
   expand : ∀ s, PorReach s →
     (∀ a s', step a s s' → PorReach s') ∨
     (∃ amp : A → Prop,
@@ -381,8 +382,22 @@ Every state explored by POR-BFS is genuinely reachable in the full transition sy
 theorem por_reach_subset_full {S A : Type}
     {Init : S → Prop} {step : A → S → S → Prop} {Inv : S → Prop}
     (G : PorBfsGraph Init step Inv) :
-    ∀ s, G.PorReach s → Reachable Init (fullNext step) s :=
-  G.subset_full
+    ∀ s, G.PorReach s → Reachable Init (fullNext step) s := by
+  -- A cycle of spurious discoveries cannot justify itself: each parent is earlier.
+  suffices ∀ n s, G.lvl s ≤ n → G.PorReach s → Reachable Init (fullNext step) s from
+    fun s hs => this (G.lvl s) s (Nat.le_refl _) hs
+  intro n
+  induction n with
+  | zero =>
+    intro s hlevel hs
+    rcases G.discovered s hs with hi | ⟨p, a, hp, hlt, hstep⟩
+    · exact .init hi
+    · omega
+  | succ n ih =>
+    intro s hlevel hs
+    rcases G.discovered s hs with hi | ⟨p, a, hp, hlt, hstep⟩
+    · exact .init hi
+    · exact .step (ih p (by omega) hp) (Or.inl ⟨a, hstep⟩)
 
 /-- Core lexicographic induction lemma for safety preservation under POR-BFS (C0+C1+C2+C3-BFS):
 from any `PorReach` state `s` that can reach a violation in `n` full-system steps, some
@@ -486,7 +501,7 @@ theorem por_safety_sound_and_complete {S A : Type}
     have hs₀ : G.PorReach s₀ := G.init_in s₀ hi
     exact por_safety_from G w.length (G.maxLvl - G.lvl s₀) s₀ sBad w rfl hs₀ (Nat.le_refl _) hp hbad
   · rintro ⟨q, hq, hbad⟩
-    exact ⟨q, G.subset_full q hq, hbad⟩
+    exact ⟨q, por_reach_subset_full G q hq, hbad⟩
 
 /-- Core induction lemma for deadlock preservation under POR-BFS:
 Subcase 2b is vacuously impossible because a deadlock has zero enabled actions! -/
@@ -548,7 +563,7 @@ theorem por_deadlock_sound_and_complete {S A : Type}
     rcases reachable_iff_labeledPath.mp hr with ⟨s₀, w, hi, hp⟩
     exact por_deadlock_from G w.length s₀ sDead w rfl (G.init_in s₀ hi) hp hdl
   · rintro ⟨q, hq, hdl⟩
-    exact ⟨q, G.subset_full q hq, hdl⟩
+    exact ⟨q, por_reach_subset_full G q hq, hdl⟩
 
 /-! ### Part 5: Sharpness Counterexample — Why C3-BFS Is Mandatory -/
 
@@ -671,9 +686,7 @@ theorem por_nonvacuous_witness :
   have h00_01 : sys.step true s00 s01 := ⟨rfl, by funext f; cases f <;> rfl⟩
   have h10_11 : sys.step true s10 s11 := ⟨rfl, by funext f; cases f <;> rfl⟩
   have hReach00 : Reachable Init (fullNext sys.step) s00 := .init ⟨rfl, rfl⟩
-  have hReach10 : Reachable Init (fullNext sys.step) s10 := .step hReach00 (Or.inl ⟨false, h00_10⟩)
   have hReach01 : Reachable Init (fullNext sys.step) s01 := .step hReach00 (Or.inl ⟨true, h00_01⟩)
-  have hReach11 : Reachable Init (fullNext sys.step) s11 := .step hReach10 (Or.inl ⟨true, h10_11⟩)
   let G : PorBfsGraph Init sys.step Inv :=
     { PorReach := fun s => s = s00 ∨ s = s10 ∨ s = s11
       lvl := fun s => if s false = false then 0 else if s true = false then 1 else 2
@@ -686,12 +699,12 @@ theorem por_nonvacuous_witness :
       init_in := by
         intro s ⟨h0, h1⟩
         left; funext f; cases f <;> assumption
-      subset_full := by
+      discovered := by
         intro s hs
         rcases hs with rfl | rfl | rfl
-        · exact hReach00
-        · exact hReach10
-        · exact hReach11
+        · exact Or.inl ⟨rfl, rfl⟩
+        · exact Or.inr ⟨s00, false, Or.inl rfl, Nat.lt_succ_self 0, h00_10⟩
+        · exact Or.inr ⟨s10, true, Or.inr (Or.inl rfl), Nat.lt_succ_self 1, h10_11⟩
       expand := by
         intro s hs
         rcases hs with rfl | rfl | rfl
@@ -843,12 +856,12 @@ theorem por_bounded_depth_unsound_counterexample :
         · omega
         · split <;> omega
       init_in := by intro s ⟨h0, h1⟩; left; funext f; cases f <;> assumption
-      subset_full := by
+      discovered := by
         intro s hs
         rcases hs with rfl | rfl | rfl
-        · exact .init ⟨rfl, rfl⟩
-        · exact .step (.init ⟨rfl, rfl⟩) (Or.inl ⟨false, h00_10⟩)
-        · exact .step (.step (.init ⟨rfl, rfl⟩) (Or.inl ⟨false, h00_10⟩)) (Or.inl ⟨true, h10_11⟩)
+        · exact Or.inl ⟨rfl, rfl⟩
+        · exact Or.inr ⟨s00, false, Or.inl rfl, Nat.lt_succ_self 0, h00_10⟩
+        · exact Or.inr ⟨s10, true, Or.inr (Or.inl rfl), Nat.lt_succ_self 1, h10_11⟩
       expand := by
         intro s hs
         rcases hs with rfl | rfl | rfl
