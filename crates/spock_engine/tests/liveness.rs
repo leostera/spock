@@ -74,6 +74,30 @@ fn lasso(report: &Report) -> (Vec<i64>, usize) {
 const FAIR: &str = "fairness = [weakly_fair(State::next)];";
 
 #[test]
+fn contradictory_branches_can_prune_an_unexpanded_eventuality() {
+    let src = r#"
+        struct State { x: Int }
+        impl State {
+          action init() -> State { Self { x: 0 } }
+          action next(self) -> State { self }
+          fn p(self) -> Bool { self.x == 0 }
+          fn q(self) -> Bool { self.x == 1 }
+        }
+        fn clash() -> Temporal {
+            !(always(State::p) && !eventually(State::p) && eventually(eventually(State::q)))
+        }
+        fn bad() -> Temporal {
+            !((always(State::p) && !eventually(State::p) && eventually(eventually(State::q))) || always(State::p))
+        }
+        model ok { init = State::init; next = State::next; properties = [clash]; }
+        model bad_model { ..ok; properties = [bad]; }
+    "#;
+    assert_eq!(check_both(&load(src, "ok")).outcome, Outcome::Ok);
+    // The surviving disjunct still witnesses a violation.
+    assert_eq!(lasso(&check_both(&load(src, "bad_model"))), (vec![0], 0));
+}
+
+#[test]
 fn without_fairness_a_behavior_may_stop() {
     for property in ["ticks", "sees_three"] {
         let report = clock(&format!("properties = [State::{property}];"));

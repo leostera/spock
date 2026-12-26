@@ -790,7 +790,10 @@ impl Automaton {
         // A set for each `eventually(q)`: the states where it isn't promised, or `q` holds.
         let promises: Vec<(u32, u32)> = (0..t.forms.len() as u32)
             .filter_map(|f| match &t.forms[f as usize] {
-                Ltl::Eventually(q) => Some((f, t.ids[&**q])),
+                // A clash can discard every pending branch containing f before
+                // expanding it. An uninterned body means f was never expanded,
+                // so no completed node can have this promise in its old set.
+                Ltl::Eventually(q) => t.ids.get(&**q).map(|&body| (f, body)),
                 _ => None,
             })
             .collect();
