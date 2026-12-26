@@ -64,7 +64,7 @@ fn exact_on_every_three_state_graph_and_labelling() {
                     );
                     let ef_query =
                         Formula::Paths(BranchOp::Possibly(k), Box::new(Formula::State(FnId(0))));
-                    let decision = check.decide(&ef_query, &[s as u32], |_, t| holds(t));
+                    let decision = check.decide(&ef_query, &[s as u32], |_| p.clone());
                     match (shortest, decision) {
                         (None, Decision::Fails(f)) => assert_eq!(f.states, [s as u32]),
                         (
@@ -108,7 +108,7 @@ fn bounded_search_stops_at_the_last_required_layer() {
     }
     // Truncated AF ranks must still yield a valid prefix through the deadline.
     let af = Formula::Paths(BranchOp::Inevitably(Some(2)), Box::new(Formula::State(FnId(0))));
-    let Decision::Fails(f) = check.decide(&af, &[0], |_, s| target[s as usize]) else {
+    let Decision::Fails(f) = check.decide(&af, &[0], |_| target.to_vec()) else {
         panic!("the goal needs three changes")
     };
     assert_eq!(f.states, [0, 1, 2]);

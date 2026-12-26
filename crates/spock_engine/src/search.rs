@@ -2393,7 +2393,7 @@ impl Search<'_, '_> {
         let values = eval.values();
         for (k, (name, formula)) in branch.formulas.iter().enumerate() {
             let failure =
-                match check.decide(formula, initial, |f, s| values.state(branch.indices[&f], s)) {
+                match check.decide(formula, initial, |f| values.state_mask(branch.indices[&f])) {
                     branch::Decision::Holds => continue,
                     branch::Decision::Witness { kind, states } => {
                         let trace = match self.witness_trace(ids, &states) {

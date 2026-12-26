@@ -254,9 +254,9 @@ impl<'a> Check<'a> {
             .collect()
     }
 
-    fn truth(&self, formula: &Formula, atom: &impl Fn(FnId, u32) -> bool) -> Vec<bool> {
+    fn truth(&self, formula: &Formula, atom: &impl Fn(FnId) -> Vec<bool>) -> Vec<bool> {
         match formula {
-            Formula::State(f) => (0..self.next.states()).map(|s| atom(*f, s as u32)).collect(),
+            Formula::State(f) => atom(*f),
             Formula::Not(p) => self.truth(p, atom).into_iter().map(|b| !b).collect(),
             Formula::Paths(op, p) => self.unary(op, self.truth(p, atom)),
             Formula::And(p, q) | Formula::Or(p, q) | Formula::Implies(p, q) => self
@@ -293,7 +293,7 @@ impl<'a> Check<'a> {
         &self,
         formula: &Formula,
         initial: &[u32],
-        atom: impl Fn(FnId, u32) -> bool,
+        atom: impl Fn(FnId) -> Vec<bool>,
     ) -> Decision {
         if let Formula::Paths(op @ (BranchOp::Possibly(k) | BranchOp::PossiblyFair(k)), p) = formula
         {
@@ -322,7 +322,7 @@ impl<'a> Check<'a> {
         &self,
         formula: &Formula,
         initial: &[u32],
-        atom: impl Fn(FnId, u32) -> bool,
+        atom: impl Fn(FnId) -> Vec<bool>,
     ) -> Option<Failure> {
         match formula {
             Formula::Paths(BranchOp::Always(k), p) => {

@@ -176,6 +176,24 @@ impl Graph {
 mod tests {
     use super::Graph;
 
+    #[test]
+    fn state_masks_match_individual_labels_across_word_boundaries() {
+        use super::{Bits, Values};
+
+        for n in [0, 1, 63, 64, 65, 127, 128, 129] {
+            let graph = Graph::new(n, &[]);
+            let states = [Bits::new(n), Bits::new(n)];
+            for i in 0..n.div_ceil(64) {
+                states[1].set_word(i, 0xa507_80fd_912d_f803u64.rotate_left(i as u32));
+            }
+            let values = Values { graph: &graph, states: &states, steps: &[] };
+            for pred in [0, 1] {
+                let expected: Vec<_> = (0..n as u32).map(|s| values.state(pred, s)).collect();
+                assert_eq!(values.state_mask(pred), expected);
+            }
+        }
+    }
+
     /// The graph `Graph::new` should build: every state's successors sorted and unique,
     /// without the state itself.
     fn obvious(states: usize, steps: &[(u32, u32)]) -> (Vec<u32>, Vec<u32>) {
@@ -1089,6 +1107,19 @@ impl Run<'_, '_, '_> {
 impl Values<'_> {
     pub fn state(&self, predicate: u32, s: u32) -> bool {
         self.states[predicate as usize].get(s as usize)
+    }
+
+    /// CTL needs a whole column. After workers flush their labels, load
+    /// each packed word once and ignore the unused bits of the last word.
+    pub fn state_mask(&self, predicate: u32) -> Vec<bool> {
+        let mut mask = vec![false; self.graph.states()];
+        for (chunk, word) in mask.chunks_mut(64).zip(&self.states[predicate as usize].0) {
+            let bits = word.load(Ordering::Relaxed);
+            for (bit, value) in chunk.iter_mut().enumerate() {
+                *value = bits & (1 << bit) != 0;
+            }
+        }
+        mask
     }
 
     pub fn step(&self, predicate: u32, e: u32) -> bool {
