@@ -173,3 +173,19 @@ fn support_only_models_cannot_silently_use_other_entry_points() {
         spock_engine::trace::Session::open(&program, &spock_engine::trace::Options::default());
     assert!(matches!(trace, Err(spock_engine::trace::Outcome::Error { .. })));
 }
+
+#[test]
+fn shared_probability_target_preserves_property_order_and_failure_kind() {
+    // Goal has a positive chance under every choice, but a draw can leak
+    // directly into state 2. The later partial predicate must stay unchecked.
+    let queries = [
+        ("chance", PositivelyAll, 0),
+        ("safe_now", AlmostSurely, 1),
+        ("possible", PositivelyExists, 0),
+        ("certain", AlmostSurely, 0),
+        ("broken", PositivelyExists, 2),
+    ];
+    let report = compare(&fixture("leaking", &queries), None);
+    assert_eq!(report.unchecked, ["broken"]);
+    failed_initial(report, "certain", 0);
+}

@@ -1,6 +1,7 @@
 //! Rebuild the choice boundaries after the safety search has finished.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use spock_ir::{FnId, ProbabilityOp};
 
@@ -26,18 +27,33 @@ impl Search<'_, '_> {
             Ok(mdp) => mdp,
             Err(err) => return (temporal_error(err), unchecked(0)),
         };
+        // All three questions use the same support and closed target. Remember
+        // only their first losing initials, not a state-sized mask per predicate.
+        // Evaluate on first use so errors still follow the property order.
+        let mut losses = HashMap::new();
         for (i, &(name, op, predicate)) in queries.iter().enumerate() {
-            let target = match self.probability_target(&ids, predicate) {
-                Ok(target) => target,
-                Err(err) => return (temporal_error(err.context(name)), unchecked(i)),
+            let (exists, all, sure) = match losses.entry(predicate) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    let target = match self.probability_target(&ids, predicate) {
+                        Ok(target) => target,
+                        Err(err) => return (temporal_error(err.context(name)), unchecked(i)),
+                    };
+                    let regions = mdp.reachability(|state| target[state]);
+                    let loss = |wins: &[bool]| wins[..initial].iter().position(|&wins| !wins);
+                    *entry.insert((
+                        loss(&regions.positively_exists),
+                        loss(&regions.positively_all),
+                        loss(&regions.almost_surely),
+                    ))
+                }
             };
-            let regions = mdp.reachability(|state| target[state]);
-            let winning = match op {
-                ProbabilityOp::AlmostSurely => regions.almost_surely,
-                ProbabilityOp::PositivelyAll => regions.positively_all,
-                ProbabilityOp::PositivelyExists => regions.positively_exists,
+            let lost = match op {
+                ProbabilityOp::PositivelyExists => exists,
+                ProbabilityOp::PositivelyAll => all,
+                ProbabilityOp::AlmostSurely => sure,
             };
-            if let Some(failed) = winning[..initial].iter().position(|&wins| !wins) {
+            if let Some(failed) = lost {
                 let outcome = Outcome::TemporalViolated {
                     name: name.into(),
                     trace: vec![self.values(ids[failed])],
