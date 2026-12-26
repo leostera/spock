@@ -4,7 +4,6 @@
 use std::collections::{HashMap, VecDeque};
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use spock_ir::FnId;
 
 use crate::{
     live::{self, Atom, Automaton, Literal, Ltl, Planner, Pred, STUTTER},
@@ -13,6 +12,7 @@ use crate::{
     word::Word,
 };
 
+use super::lower::{AtomCheck, AtomChecks};
 use super::{BeliefSet, EvalCtx, ExtEnding, ExtFailure, SafetySpecFns, StateView, automata};
 
 /// Phase 1: exact 1-bit `env_ok` monitor for safety `guarantees(E, M)`.
@@ -142,7 +142,7 @@ pub(crate) fn check_ltl(
     name: &str,
     lhs: &Formula,
     rhs: &Formula,
-    state_reads: &HashMap<FnId, bool>,
+    checks: &AtomChecks,
     args: &mut Vec<Word>,
     ctx: &mut EvalCtx<'_, '_, '_>,
 ) -> Result<Option<ExtFailure>, Error> {
@@ -155,29 +155,31 @@ pub(crate) fn check_ltl(
         (f, g)
     };
 
-    // A predicate that ignores the visible state may still read a hidden binder.
-    // Fold it only if every hidden assignment agrees: an eventuality with an
-    // impossible predicate has no live prefix, even inside `forall_var`.
+    // A continuation may leave the reachable graph. Check the full state
+    // type for every hidden assignment before pruning any automaton branch.
     let mut constants = HashMap::new();
     'pred: for (idx, (pred, _)) in planner.states.iter().enumerate() {
-        if state_reads.get(&pred.f) != Some(&false) {
-            continue;
-        }
+        let Some(check) = checks.get(&pred.f) else { continue };
         let mut args = pred.args.clone();
         view.fill_pre(0, &mut args);
         let val = ctx.eval_state_bool(pred.f, 0, &args)?;
-        if let Some(dom) = view.prod {
-            for x in 1..dom.len {
-                dom.write_pre(x, &mut args);
-                if ctx.eval_state_bool(pred.f, 0, &args)? != val {
-                    continue 'pred;
-                }
+        if matches!(check, AtomCheck::Differs(_)) {
+            args.push(Word::bool(val));
+        }
+        for x in 0..view.prod.map_or(1, |dom| dom.len) {
+            view.fill_pre(x as u32, &mut args);
+            let differs = match check {
+                AtomCheck::Independent => x != 0 && ctx.eval_state_bool(pred.f, 0, &args)? != val,
+                AtomCheck::Differs(f) => ctx.eval_const_bool(*f, &args)?,
+            };
+            if differs {
+                continue 'pred;
             }
         }
         constants.insert(Atom { step: false, pred: idx as u32 }, val);
     }
     for (idx, (pred, _)) in planner.steps.iter().enumerate() {
-        if state_reads.get(&pred.f) == Some(&false) {
+        if matches!(checks.get(&pred.f), Some(AtomCheck::Independent)) {
             let val = ctx.eval_step_bool(pred.f, 0, 0, &pred.args)?;
             constants.insert(Atom { step: true, pred: idx as u32 }, val);
         }

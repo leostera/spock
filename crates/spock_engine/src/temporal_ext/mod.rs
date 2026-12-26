@@ -469,8 +469,8 @@ pub(crate) fn check_property(
             ExtKind::GuaranteesSafety { lhs, rhs } => {
                 guarantees::check_safety(&view, lhs, rhs, &mut args, ctx)
             }
-            ExtKind::GuaranteesLtl { lhs, rhs, state_reads } => {
-                guarantees::check_ltl(&view, &prop.name, lhs, rhs, state_reads, &mut args, ctx)
+            ExtKind::GuaranteesLtl { lhs, rhs, checks } => {
+                guarantees::check_ltl(&view, &prop.name, lhs, rhs, checks, &mut args, ctx)
             }
             ExtKind::ExistsVarSafety { binders, spec } => {
                 exists_var::check_safety(&view, binders, spec, &mut args, ctx)

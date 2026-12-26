@@ -9,6 +9,7 @@ use spock_ir::{
 };
 
 use crate::{
+    hoist::Hoist,
     properties::{self, Formula, Level},
     rt::Error,
 };
@@ -37,13 +38,23 @@ pub(crate) struct SafetySpecFns {
     pub init_sat: Option<FnId>,
 }
 
+/// A proof that an atom is constant, or a way to check that for fixed binder values.
+#[derive(Debug)]
+pub(crate) enum AtomCheck {
+    Independent,
+    /// `exists s: State { atom(s, locals..) != expected }` on a small finite state type.
+    Differs(FnId),
+}
+
+pub(crate) type AtomChecks = HashMap<FnId, AtomCheck>;
+
 /// Body of a `forall_var` quantifier (evaluated on the `S x T` product graph).
 #[derive(Debug)]
 pub(crate) enum ForallBody {
     Safety(SafetySpecFns),
     Ltl(Formula),
     GuaranteesSafety { lhs: SafetySpecFns, rhs: SafetySpecFns },
-    GuaranteesLtl { lhs: Formula, rhs: Formula, state_reads: HashMap<FnId, bool> },
+    GuaranteesLtl { lhs: Formula, rhs: Formula, checks: AtomChecks },
     ExistsVarSafety { binders: Vec<TemporalBinder>, spec: SafetySpecFns },
     ExistsVarLtl { binders: Vec<TemporalBinder>, body: Formula },
 }
@@ -52,7 +63,7 @@ pub(crate) enum ForallBody {
 #[derive(Debug)]
 pub(crate) enum ExtKind {
     GuaranteesSafety { lhs: SafetySpecFns, rhs: SafetySpecFns },
-    GuaranteesLtl { lhs: Formula, rhs: Formula, state_reads: HashMap<FnId, bool> },
+    GuaranteesLtl { lhs: Formula, rhs: Formula, checks: AtomChecks },
     ExistsVarSafety { binders: Vec<TemporalBinder>, spec: SafetySpecFns },
     ExistsVarLtl { binders: Vec<TemporalBinder>, body: Formula },
     ForallVar { binders: Vec<TemporalBinder>, body: Box<ForallBody> },
@@ -209,10 +220,10 @@ fn lower_ext_kind(
                 let rhs_fns = compile_safety_spec(program, property, &rhs_spec, false, fns);
                 Ok(ExtKind::GuaranteesSafety { lhs: lhs_fns, rhs: rhs_fns })
             } else {
-                let mut state_reads = HashMap::new();
-                let lhs_f = lower_ltl(program, property, lhs, fns, &mut state_reads);
-                let rhs_f = lower_ltl(program, property, rhs, fns, &mut state_reads);
-                Ok(ExtKind::GuaranteesLtl { lhs: lhs_f, rhs: rhs_f, state_reads })
+                let mut checks = HashMap::new();
+                let lhs_f = lower_ltl(program, property, lhs, fns, Some(&mut checks));
+                let rhs_f = lower_ltl(program, property, rhs, fns, Some(&mut checks));
+                Ok(ExtKind::GuaranteesLtl { lhs: lhs_f, rhs: rhs_f, checks })
             }
         }
         Temporal::ExistsVar { .. } => {
@@ -231,8 +242,7 @@ fn lower_ext_kind(
                 let spec_fns = compile_safety_spec(program, property, &spec, false, fns);
                 Ok(ExtKind::ExistsVarSafety { binders, spec: spec_fns })
             } else {
-                let mut state_reads = HashMap::new();
-                let body = lower_ltl(program, property, &inner, fns, &mut state_reads);
+                let body = lower_ltl(program, property, &inner, fns, None);
                 Ok(ExtKind::ExistsVarLtl { binders, body })
             }
         }
@@ -280,10 +290,10 @@ fn lower_forall_body(
                 let rhs_fns = compile_safety_spec(program, property, &rhs_spec, false, fns);
                 Ok(ForallBody::GuaranteesSafety { lhs: lhs_fns, rhs: rhs_fns })
             } else {
-                let mut state_reads = HashMap::new();
-                let lhs_f = lower_ltl(program, property, lhs, fns, &mut state_reads);
-                let rhs_f = lower_ltl(program, property, rhs, fns, &mut state_reads);
-                Ok(ForallBody::GuaranteesLtl { lhs: lhs_f, rhs: rhs_f, state_reads })
+                let mut checks = HashMap::new();
+                let lhs_f = lower_ltl(program, property, lhs, fns, Some(&mut checks));
+                let rhs_f = lower_ltl(program, property, rhs, fns, Some(&mut checks));
+                Ok(ForallBody::GuaranteesLtl { lhs: lhs_f, rhs: rhs_f, checks })
             }
         }
         Temporal::ExistsVar { .. } => {
@@ -302,8 +312,7 @@ fn lower_forall_body(
                 let spec_fns = compile_safety_spec(program, property, &spec, false, fns);
                 Ok(ForallBody::ExistsVarSafety { binders, spec: spec_fns })
             } else {
-                let mut state_reads = HashMap::new();
-                let body = lower_ltl(program, property, &inner, fns, &mut state_reads);
+                let body = lower_ltl(program, property, &inner, fns, None);
                 Ok(ForallBody::ExistsVarLtl { binders, body })
             }
         }
@@ -319,8 +328,7 @@ fn lower_forall_body(
                 let spec_fns = compile_safety_spec(program, property, &spec, false, fns);
                 return Ok(ForallBody::Safety(spec_fns));
             }
-            let mut state_reads = HashMap::new();
-            let ltl = lower_ltl(program, property, formula, fns, &mut state_reads);
+            let ltl = lower_ltl(program, property, formula, fns, None);
             Ok(ForallBody::Ltl(ltl))
         }
     }
@@ -475,7 +483,7 @@ fn compile_safety_spec(
         && (init.is_some() || inv.is_some())
         && is_small_finite_state(program)
     {
-        Some(build_exists_state_fn(program, property, init, inv, fns))
+        Some(build_exists_state_fn(program, property, StateTest::Initial { init, inv }, fns))
     } else {
         None
     };
@@ -483,13 +491,16 @@ fn compile_safety_spec(
     SafetySpecFns { init, inv, step, init_reads_state, init_const_false, init_sat }
 }
 
-/// Synthesizes `fn(locals..) -> Bool { exists s: State { init(s, locals..) && inv(s, locals..) } }`
-/// for exact `InitE` satisfiability on small finite `State` types.
+enum StateTest {
+    Initial { init: Option<FnId>, inv: Option<FnId> },
+    Differs(FnId),
+}
+
+/// Synthesizes an existential check over the full state type, not just reachable states.
 fn build_exists_state_fn(
     program: &mut Program,
     property: &Property,
-    init: Option<FnId>,
-    inv: Option<FnId>,
+    test: StateTest,
     fns: &mut Vec<(FnId, usize, usize)>,
 ) -> FnId {
     let span = property.span;
@@ -497,6 +508,10 @@ fn build_exists_state_fn(
     let bool_ty = program.intern(Type::Bool);
     let locals_n = property.locals.len();
     let mut locals = property.locals.clone();
+    if matches!(test, StateTest::Differs(_)) {
+        locals.push(Local { name: "__expected".to_owned(), ty: bool_ty, span });
+    }
+    let params = locals.len();
     let s_local = LocalId(locals.len() as u32);
     locals.push(Local { name: "__s".to_owned(), ty: state_ty, span });
 
@@ -509,14 +524,25 @@ fn build_exists_state_fn(
         Expr { kind: ExprKind::Call(f, args), ty: bool_ty, span }
     };
 
-    let pred = match (init, inv) {
-        (Some(a), Some(b)) => Expr {
-            kind: ExprKind::Binary(BinOp::And, Box::new(call(a)), Box::new(call(b))),
-            ty: bool_ty,
-            span,
+    let pred = match test {
+        StateTest::Initial { init, inv } => match (init, inv) {
+            (Some(a), Some(b)) => Expr {
+                kind: ExprKind::Binary(BinOp::And, Box::new(call(a)), Box::new(call(b))),
+                ty: bool_ty,
+                span,
+            },
+            (Some(a), None) | (None, Some(a)) => call(a),
+            (None, None) => Expr { kind: ExprKind::Bool(true), ty: bool_ty, span },
         },
-        (Some(a), None) | (None, Some(a)) => call(a),
-        (None, None) => Expr { kind: ExprKind::Bool(true), ty: bool_ty, span },
+        StateTest::Differs(f) => {
+            let expected =
+                Expr { kind: ExprKind::Local(LocalId(locals_n as u32)), ty: bool_ty, span };
+            Expr {
+                kind: ExprKind::Binary(BinOp::Ne, Box::new(call(f)), Box::new(expected)),
+                ty: bool_ty,
+                span,
+            }
+        }
     };
     let body = Expr {
         kind: ExprKind::Quant {
@@ -528,8 +554,8 @@ fn build_exists_state_fn(
         span,
     };
     program.fns.push(Function {
-        name: format!("{} (env init sat)", property.name),
-        params: locals_n as u32,
+        name: format!("{} (state witness)", property.name),
+        params: params as u32,
         locals,
         ret: bool_ty,
         body,
@@ -537,22 +563,48 @@ fn build_exists_state_fn(
         span,
     });
     let f = FnId(u32::try_from(program.fns.len() - 1).expect("fewer than 2^32 functions"));
-    fns.push((f, 0, locals_n));
+    fns.push((f, 0, params));
     f
 }
 
-/// Lowers an ordinary LTL formula (without nested extended ops) into `properties::Formula`,
-/// recording whether each atom reads the visible state or (for step atoms)
-/// any other parameter that could change across an edge.
+/// Lower a plain LTL formula. Only `guarantees` needs unrestricted continuation checks.
 fn lower_ltl(
     program: &mut Program,
     property: &Property,
     formula: &Temporal,
     fns: &mut Vec<(FnId, usize, usize)>,
-    state_reads: &mut HashMap<FnId, bool>,
+    checks: Option<&mut AtomChecks>,
 ) -> Formula {
-    let mut atoms: Vec<(Temporal, FnId)> = Vec::new();
-    lower_ltl_rec(program, property, formula, fns, &mut atoms, state_reads)
+    let mut atoms = Vec::new();
+    let result = lower_ltl_rec(program, property, formula, fns, &mut atoms);
+    if let Some(checks) = checks {
+        let finite = is_small_finite_state(program);
+        for (atom, f) in atoms {
+            let step = properties::level(&atom) == Level::Step;
+            if !step && !fn_reads_state(program, f) {
+                checks.insert(f, AtomCheck::Independent);
+                continue;
+            }
+            // Don't evaluate a partial predicate on an unreachable state or
+            // on a stutter where the temporal operator would skip its body.
+            if (!step && !finite) || Hoist::new(program).function_fails(f) {
+                continue;
+            }
+            if step {
+                // A hidden binder may change across an edge even on a visible stutter.
+                let mut visiting = HashSet::new();
+                if !(0..program.fns[f.index()].params)
+                    .any(|i| fn_reads_param(program, f, LocalId(i), &mut visiting))
+                {
+                    checks.insert(f, AtomCheck::Independent);
+                }
+            } else {
+                let differs = build_exists_state_fn(program, property, StateTest::Differs(f), fns);
+                checks.insert(f, AtomCheck::Differs(differs));
+            }
+        }
+    }
+    result
 }
 
 fn lower_ltl_rec(
@@ -561,7 +613,6 @@ fn lower_ltl_rec(
     formula: &Temporal,
     fns: &mut Vec<(FnId, usize, usize)>,
     atoms: &mut Vec<(Temporal, FnId)>,
-    state_reads: &mut HashMap<FnId, bool>,
 ) -> Formula {
     let lvl = properties::level(formula);
     if lvl != Level::Temporal {
@@ -574,23 +625,9 @@ fn lower_ltl_rec(
         program.fns[f.index()].params += property.locals.len() as u32;
         fns.push((f, states as usize, property.locals.len()));
         atoms.push((formula.clone(), f));
-        // For steps, require independence of both endpoints and all captures.
-        // A hidden binder may change across an edge even on a visible stutter.
-        let reads = if step {
-            // A stutter can skip a partial predicate entirely.
-            if crate::hoist::Hoist::new(program).function_fails(f) {
-                return Formula::Atom { f, step };
-            }
-            let mut visiting = HashSet::new();
-            (0..program.fns[f.index()].params)
-                .any(|i| fn_reads_param(program, f, LocalId(i), &mut visiting))
-        } else {
-            fn_reads_state(program, f)
-        };
-        state_reads.insert(f, reads);
         return Formula::Atom { f, step };
     }
-    let mut go = |p: &Temporal| lower_ltl_rec(program, property, p, fns, atoms, state_reads);
+    let mut go = |p: &Temporal| lower_ltl_rec(program, property, p, fns, atoms);
     match formula {
         Temporal::Not(p) => Formula::Not(Box::new(go(p))),
         Temporal::Implies(p, q) => Formula::Implies(Box::new(go(p)), Box::new(go(q))),
@@ -602,7 +639,7 @@ fn lower_ltl_rec(
         Temporal::All(local, domain, body) | Temporal::Any(local, domain, body) => {
             let exists = matches!(formula, Temporal::Any(..));
             let domain = add_domain_fn(program, property, domain, fns);
-            let body = Box::new(lower_ltl_rec(program, property, body, fns, atoms, state_reads));
+            let body = Box::new(lower_ltl_rec(program, property, body, fns, atoms));
             Formula::Quant { exists, local: *local, domain, body }
         }
         _ => unreachable!("handled by level != Temporal or rejected before lower_ltl"),

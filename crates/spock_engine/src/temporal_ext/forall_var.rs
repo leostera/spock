@@ -100,8 +100,8 @@ pub(crate) fn check(
         ForallBody::GuaranteesSafety { lhs, rhs } => {
             guarantees::check_safety(&view, lhs, rhs, args, ctx)
         }
-        ForallBody::GuaranteesLtl { lhs, rhs, state_reads } => {
-            guarantees::check_ltl(&view, name, lhs, rhs, state_reads, args, ctx)
+        ForallBody::GuaranteesLtl { lhs, rhs, checks } => {
+            guarantees::check_ltl(&view, name, lhs, rhs, checks, args, ctx)
         }
         ForallBody::ExistsVarSafety { binders: inner, spec } => {
             exists_var::check_safety(&view, inner, spec, args, ctx)

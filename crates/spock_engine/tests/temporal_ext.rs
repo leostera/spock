@@ -1369,3 +1369,72 @@ fn guarantees_step_constants_respect_stuttering_and_both_endpoints() {
         Outcome::TemporalViolated { ending: Ending::Prefix, ref trace, .. } if trace.len() == 1
     ));
 }
+
+#[test]
+fn guarantees_checks_finite_state_atoms_over_unrestricted_continuations() {
+    let src = r#"
+        struct State { b: Bool }
+        impl State {
+            action init() -> State { Self { b: false } }
+            action next(self) -> State { self }
+        }
+
+        fn env() -> Temporal { always(fn(s: State) { true }) }
+        fn impossible() -> Temporal {
+            guarantees(env(), eventually(fn(s: State) { s.b && !s.b }))
+        }
+        fn possible() -> Temporal {
+            guarantees(env(), eventually(fn(s: State) { s.b }))
+        }
+        fn vacuous() -> Temporal {
+            guarantees(eventually(fn(s: State) { s.b && !s.b }), always(fn(s: State) { false }))
+        }
+        fn hidden() -> Temporal {
+            forall_var h: Bool {
+                guarantees(env(), eventually(fn(s: State) { h && s.b }))
+            }
+        }
+
+        model bad { init = State::init; next = State::next; properties = [impossible]; }
+        model ok { ..bad; properties = [possible, vacuous, hidden]; }
+    "#;
+
+    // The only reachable state has b = false, but the type also admits b = true.
+    assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
+    assert!(matches!(
+        run_both_backends(src, "bad").outcome,
+        Outcome::TemporalViolated { ending: Ending::Prefix, ref trace, .. } if trace.len() == 1
+    ));
+}
+
+#[test]
+fn guarantees_only_evaluates_partial_predicates_on_demand() {
+    let src = r#"
+        struct State { b: Bool }
+        impl State {
+            action init() -> State { Self { b: false } }
+            action next(self) -> State { self }
+        }
+
+        fn env() -> Temporal { always(fn(s: State) { true }) }
+        fn off_graph() -> Temporal {
+            guarantees(env(), eventually(fn(s: State) { !s.b || 1 / 0 == 0 }))
+        }
+        fn on_graph() -> Temporal {
+            guarantees(env(), eventually(fn(s: State) { s.b || 1 / 0 == 0 }))
+        }
+        fn stuttering() -> Temporal {
+            guarantees(env(), always(fn(s: State, t: State) { 1 / 0 == 0 }) &&
+                              eventually(fn(s: State) { true }))
+        }
+
+        model ok { init = State::init; next = State::next; properties = [off_graph, stuttering]; }
+        model bad { ..ok; properties = [on_graph]; }
+    "#;
+
+    assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
+    assert!(matches!(
+        run_both_backends(src, "bad").outcome,
+        Outcome::Error { ref message, .. } if message.contains("division by zero")
+    ));
+}
