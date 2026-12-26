@@ -139,9 +139,9 @@ fn file_cases(file: &SpecFile, selection: &Selection, color: bool) -> Vec<Case> 
             return vec![case(source, None, Subject::File(problem))];
         }
     };
-    let root = match selection.root.as_deref() {
-        Some(dir) => spock_types::SourceRoot::new(dir),
-        None => spock_types::SourceRoot::infer(&spec),
+    let root = match super::load::source_root(&spec, selection.root.as_deref()) {
+        Ok(root) => root,
+        Err(problem) => return vec![case(source, Some(parsed), Subject::File(problem))],
     };
     let entry =
         spock_types::Entry { path: &spec, source: &source, root: &root, files: &spock_types::Disk };

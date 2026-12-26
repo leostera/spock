@@ -150,6 +150,28 @@ model mem_only {
     assert!(combined.contains("app[db::Db=db::Flaky]"), "{combined}");
     assert!(combined.contains("App::no_zombies"), "{combined}");
 
+    // From within spec/, inferring the entry's parent as the root silently checks
+    // only Mem. The failure in the other implementation must still be reported.
+    let root = dir.path().join("spec");
+    fs::create_dir_all(root.join("lib")).unwrap();
+    fs::copy(&db_path, root.join("db.spock")).unwrap();
+    fs::copy(&app_path, root.join("lib/app.spock")).unwrap();
+    let nested = Command::new(env!("CARGO_BIN_EXE_spock"))
+        .current_dir(root)
+        .env("SPOCK_CACHE_DIR", cache())
+        .args(["check", "lib/app.spock", "--model", "app", "--json", "--no-cache"])
+        .output()
+        .unwrap();
+    assert_eq!(nested.status.code(), Some(1), "{nested:?}");
+    let reports: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(&nested.stdout)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(reports.len(), 2);
+    assert_eq!(reports[0]["model"], "app[db::Db=db::Mem]");
+    assert_eq!(reports[1]["model"], "app[db::Db=db::Flaky]");
+    assert_eq!(reports[1]["outcome"]["name"], "App::no_zombies");
+
     // 2. `--model app[db::Db=db::Mem]` runs only the passing impl.
     let (code, stdout, stderr) =
         run_spock(&["check", app, "--model", "app[db::Db=db::Mem]", "--workers", "2"]);

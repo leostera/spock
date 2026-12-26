@@ -15,6 +15,19 @@ pub(crate) enum Binding {
     Concrete,
 }
 
+/// Discovery and lowering must resolve imports from the same directory, even
+/// when a relative entry path omits the enclosing `spec/` directory.
+pub(super) fn source_root(spec: &str, root: Option<&Path>) -> Result<SourceRoot, FileProblem> {
+    match root {
+        Some(dir) => Ok(SourceRoot::new(dir)),
+        None => SourceRoot::infer_on_disk(spec).map_err(|error| FileProblem {
+            detail: format!("{spec}: {error}\n"),
+            message: error.to_string(),
+            location: None,
+        }),
+    }
+}
+
 /// `case`'s model, from the source read when it was selected.
 pub(crate) fn load(
     case: &Case,
@@ -23,14 +36,7 @@ pub(crate) fn load(
     root: Option<&Path>,
     color: bool,
 ) -> Result<Loaded, FileProblem> {
-    let root = match root {
-        Some(dir) => SourceRoot::new(dir),
-        None => SourceRoot::infer_on_disk(&case.spec).map_err(|error| FileProblem {
-            detail: format!("{}: {error}\n", case.spec),
-            message: error.to_string(),
-            location: None,
-        })?,
-    };
+    let root = source_root(&case.spec, root)?;
     let constants = match binding {
         Binding::AllowAbstract => spock_types::Constants::Abstract,
         Binding::Concrete => spock_types::Constants::Bound,
