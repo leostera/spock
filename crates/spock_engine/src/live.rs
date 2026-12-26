@@ -1155,8 +1155,15 @@ impl<'v> PartSearch<'v> {
     /// The shortest behavior that violates the part, once the fairness's predicates are known.
     pub fn finish(mut self) -> Option<Lasso> {
         let candidates = std::mem::take(&mut self.candidates);
-        let fair: Vec<FairCycle> =
-            candidates.into_iter().filter_map(|c| self.product.fair_component(c)).collect();
+        // Strong fairness can split one candidate into several fair components.
+        // DFS order among them says nothing about distance from the roots.
+        let mut fair = Vec::new();
+        for component in candidates {
+            self.product.visit_fair(component, &mut |cycle| {
+                fair.push(cycle);
+                false
+            });
+        }
         let (states, back_to) = self.product.nearest(&self.roots, &fair)?;
         Some(Lasso { name: self.name.to_owned(), states, back_to })
     }
@@ -1613,10 +1620,20 @@ impl<'v> Product<'v> {
         false
     }
 
-    /// `component`, sorted, if it has a cycle that meets every acceptance set and satisfies
-    /// the fairness; or such a component inside it. Witness selection is deferred to
-    /// [`Product::lasso`] so the constructed cycle avoids unnecessary detours.
+    /// A single fair seed suffices for backward reachability. Each node in
+    /// the original SCC can reach every fair subcomponent of it.
     fn fair_component(&mut self, component: Vec<u32>) -> Option<FairCycle> {
+        let mut found = None;
+        self.visit_fair(component, &mut |cycle| {
+            found = Some(cycle);
+            true
+        });
+        found
+    }
+
+    /// Visit fair subcomponents of an accepting SCC until the caller stops.
+    /// Every recursive SCC must still contain a cycle meeting all acceptance sets.
+    fn visit_fair(&mut self, component: Vec<u32>, emit: &mut dyn FnMut(FairCycle) -> bool) -> bool {
         // The component's steps, which each fairness may look through: gathered once while
         // the product keeps its successors, and walked again each time once it doesn't, when
         // one component can have more of them than fit.
@@ -1629,10 +1646,6 @@ impl<'v> Product<'v> {
             steps
         });
         let gathered = gathered.as_deref();
-        self.step_inside(gathered, &component, |_, _| true)?;
-        for set in &self.automaton.accepting {
-            component.iter().find(|&&n| set[self.nodes[n as usize].1 as usize])?;
-        }
         let values = self.values;
         for instance in self.fair {
             let taken = self.step_inside(gathered, &component, |n, e| {
@@ -1651,26 +1664,26 @@ impl<'v> Product<'v> {
                 continue;
             }
             if !instance.strong {
-                component.iter().find(|n| !enabled(n))?;
+                if component.iter().all(enabled) {
+                    return false;
+                }
                 continue;
             }
             // Strong fairness: a fair cycle must avoid every state where the action is enabled.
             let rest: Vec<u32> = component.iter().copied().filter(|n| !enabled(n)).collect();
             let mut marks = Marks::sparse();
-            let mut found = None;
             for &root in &rest {
                 if marks.get(root).is_none()
                     && self.tarjan(root, Some(&rest), &mut marks, &mut |this, inner| {
-                        found = this.fair_component(inner);
-                        found.is_some()
+                        this.accepting(&inner) && this.visit_fair(inner, emit)
                     })
                 {
-                    break;
+                    return true;
                 }
             }
-            return found;
+            return false;
         }
-        Some(FairCycle { component })
+        emit(FairCycle { component })
     }
 
     fn state(&self, n: u32) -> u32 {

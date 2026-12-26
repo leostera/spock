@@ -476,6 +476,36 @@ model m {
 }
 
 #[test]
+fn strong_fairness_selects_the_nearest_remaining_component() {
+    // All six states form one SCC. Ack is enabled in 0..4, yet Next
+    // never takes it. Pruning leaves two stuttering SCCs. DFS reaches
+    // state 4 first, but state 5 has the shorter fair prefix.
+    let src = r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action goto(self, x: Int) -> State { Self { x: x } }
+            action next(self) -> State {
+                if self.x == 0 { any { self.goto(1), self.goto(2) } }
+                else if self.x == 1 { self.goto(3) }
+                else if self.x == 3 { self.goto(4) }
+                else if self.x == 2 { self.goto(5) }
+                else { self.goto(0) }
+            }
+            action ack(self) -> State { require self.x < 4; self.goto(99) }
+            fn progress() -> Temporal { eventually(fn(s: State) { s.x == 99 }) }
+        }
+        model m {
+            init = State::init;
+            next = State::next;
+            fairness = [strongly_fair(State::ack)];
+            properties = [State::progress];
+        }
+    "#;
+    assert_eq!(lasso(&check_both(&load(src, "m"))), (vec![0, 2, 5], 2));
+}
+
+#[test]
 fn weak_fairness_lasso_skips_already_satisfied_witnesses() {
     // Reproducer from #59: three processes and one lock with weak fairness on acquire & release.
     // A minimal 4-state lasso exists: init -> request(a) -> request(b) -> acquire(b),
