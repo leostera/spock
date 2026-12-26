@@ -76,7 +76,7 @@ pub(crate) enum ForallBody {
     Safety(SafetySpecFns),
     Ltl(Formula),
     GuaranteesSafety { lhs: SafetySpecFns, rhs: SafetySpecFns },
-    GuaranteesLtl { lhs: Formula, rhs: Formula, checks: AtomChecks },
+    GuaranteesLtl { lhs: Formula, rhs: Formula, checks: Box<AtomChecks> },
     ExistsVarSafety { binders: Vec<TemporalBinder>, spec: ExistsSafety },
     ExistsVarLtl { binders: Vec<TemporalBinder>, body: ExistsLtl },
 }
@@ -85,7 +85,7 @@ pub(crate) enum ForallBody {
 #[derive(Debug)]
 pub(crate) enum ExtKind {
     GuaranteesSafety { lhs: SafetySpecFns, rhs: SafetySpecFns },
-    GuaranteesLtl { lhs: Formula, rhs: Formula, checks: AtomChecks },
+    GuaranteesLtl { lhs: Formula, rhs: Formula, checks: Box<AtomChecks> },
     ExistsVarSafety { binders: Vec<TemporalBinder>, spec: ExistsSafety },
     ExistsVarLtl { binders: Vec<TemporalBinder>, body: ExistsLtl },
     ForallVar { binders: Vec<TemporalBinder>, body: Box<ForallBody> },
@@ -336,7 +336,7 @@ fn lower_ext_kind(
                 let rhs_fns = compile_safety_spec(program, property, &rhs_spec, false, fns);
                 Ok(ExtKind::GuaranteesSafety { lhs: lhs_fns, rhs: rhs_fns })
             } else {
-                let mut checks = AtomChecks::default();
+                let mut checks = Box::<AtomChecks>::default();
                 let lhs_f = lower_ltl(program, property, lhs, fns, Some(&mut checks));
                 let rhs_f = lower_ltl(program, property, rhs, fns, Some(&mut checks));
                 Ok(ExtKind::GuaranteesLtl { lhs: lhs_f, rhs: rhs_f, checks })
@@ -391,7 +391,7 @@ fn lower_forall_body(
                 let rhs_fns = compile_safety_spec(program, property, &rhs_spec, false, fns);
                 Ok(ForallBody::GuaranteesSafety { lhs: lhs_fns, rhs: rhs_fns })
             } else {
-                let mut checks = AtomChecks::default();
+                let mut checks = Box::<AtomChecks>::default();
                 let lhs_f = lower_ltl(program, property, lhs, fns, Some(&mut checks));
                 let rhs_f = lower_ltl(program, property, rhs, fns, Some(&mut checks));
                 Ok(ForallBody::GuaranteesLtl { lhs: lhs_f, rhs: rhs_f, checks })
