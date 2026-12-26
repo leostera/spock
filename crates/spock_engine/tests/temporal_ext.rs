@@ -1382,6 +1382,68 @@ fn guarantees_step_constants_respect_stuttering_and_both_endpoints() {
 }
 
 #[test]
+fn guarantees_step_continuations_share_concrete_endpoints() {
+    let src = r#"
+        struct State { b: Bool }
+        impl State {
+            action off() -> State { Self { b: false } }
+            action on() -> State { Self { b: true } }
+            action next(self) -> State { self }
+        }
+        fn env() -> Temporal { always(fn(s: State) { true }) }
+        fn one_way() -> Temporal {
+            always(fn(s: State, t: State) { !s.b && t.b })
+        }
+        fn repeats() -> Temporal {
+            one_way() && always(eventually(fn(s: State, t: State) { !s.b && t.b }))
+        }
+        fn impossible() -> Temporal { guarantees(env(), repeats()) }
+        fn vacuous() -> Temporal { guarantees(repeats(), always(fn(s: State) { false })) }
+        fn once_only() -> Temporal {
+            guarantees(env(), one_way() && eventually(fn(s: State, t: State) { !s.b && t.b }))
+        }
+        fn alternating() -> Temporal {
+            guarantees(env(), always(eventually(fn(s: State, t: State) { !s.b && t.b })))
+        }
+        model ok { init = State::off; next = State::next; properties = [once_only, alternating, vacuous]; }
+        model no_chain { ..ok; properties = [impossible]; }
+        model wrong_start { ..ok; init = State::on; properties = [once_only]; }
+    "#;
+    // Extensions can leave the reachable graph, but must begin at the
+    // observed state. After the one-way edge only stutters are possible.
+    assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
+    for model in ["no_chain", "wrong_start"] {
+        assert!(matches!(
+            run_both_backends(src, model).outcome,
+            Outcome::TemporalViolated { ending: Ending::Prefix, ref trace, .. } if trace.len() == 1
+        ));
+    }
+}
+
+#[test]
+fn guarantees_continuations_recheck_the_last_observed_state() {
+    let src = r#"
+        struct State { locked: Bool, done: Bool }
+        impl State {
+            action init() -> State { Self { locked: false, done: false } }
+            action next(self) -> State { Self { locked: true, done: false } }
+        }
+        fn prop() -> Temporal {
+            guarantees(always(fn(s: State) { true }),
+                always(fn(s: State, t: State) { !s.locked }) &&
+                eventually(fn(s: State) { s.done }))
+        }
+        model m { init = State::init; next = State::next; properties = [prop]; }
+    "#;
+    // At index zero, a continuation could set done. The first actual
+    // transition is legal but makes progress impossible from index one.
+    assert!(matches!(
+        run_both_backends(src, "m").outcome,
+        Outcome::TemporalViolated { ending: Ending::Prefix, ref trace, .. } if trace.len() == 2
+    ));
+}
+
+#[test]
 fn guarantees_checks_finite_state_atoms_over_unrestricted_continuations() {
     let src = r#"
         struct State { b: Bool }

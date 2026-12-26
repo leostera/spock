@@ -169,7 +169,8 @@ pub(crate) fn check_ltl(
     // A hidden-only formula still needs one row per hidden assignment.
     let width = states.len().max(1);
     let rows = hidden * width;
-    let keep = rows <= super::MAX_BELIEF_DOMAIN && planner.states.len() > 1;
+    let keep =
+        rows <= super::MAX_BELIEF_DOMAIN && (planner.states.len() > 1 || !planner.steps.is_empty());
     'pred: for (idx, (pred, _)) in planner.states.iter().enumerate() {
         let Some(check) = checks.atoms.get(&pred.f) else { continue };
         let mut args = pred.args.clone();
@@ -210,32 +211,42 @@ pub(crate) fn check_ltl(
         }
         constants.insert(Atom { step: false, pred: idx as u32 }, val);
     }
-    'step: for (idx, (pred, _)) in planner.steps.iter().enumerate() {
-        let val = match checks.atoms.get(&pred.f) {
-            Some(AtomCheck::Independent) => ctx.eval_step_bool(pred.f, 0, 0, &pred.args)?,
-            // On a product edge the hidden assignment can change independently.
-            // Only enumerate ordinary edges when State is the full alphabet.
-            Some(AtomCheck::Finite(predicate)) if view.prod.is_none() && states.len() > 1 => {
-                let mut args = vec![states[0], states[1]];
+    let mut step_tables = vec![None; planner.steps.len()];
+    for (idx, (pred, _)) in planner.steps.iter().enumerate() {
+        let atom = Atom { step: true, pred: idx as u32 };
+        match checks.atoms.get(&pred.f) {
+            Some(AtomCheck::Independent) => {
+                let val = ctx.eval_step_bool(pred.f, 0, 0, &pred.args)?;
+                constants.insert(atom, val);
+                if view.prod.is_none() && !states.is_empty() {
+                    step_tables[idx] = Some(vec![val; width * width]);
+                }
+            }
+            Some(AtomCheck::Finite(predicate)) if view.prod.is_none() && !states.is_empty() => {
+                let mut args = vec![Word::FALSE; 2];
                 args.extend_from_slice(&pred.args);
-                let first = ctx.eval_const_bool(*predicate, &args)?;
-                for &pre in &states {
+                let mut values = vec![false; width * width];
+                let mut first = None;
+                let mut constant = true;
+                for (x, &pre) in states.iter().enumerate() {
                     args[0] = pre;
-                    for &post in &states {
-                        if pre == post {
+                    for (y, &post) in states.iter().enumerate() {
+                        if x == y {
                             continue; // Stutter truth is supplied by the temporal operator.
                         }
                         args[1] = post;
-                        if ctx.eval_const_bool(*predicate, &args)? != first {
-                            continue 'step;
-                        }
+                        let value = ctx.eval_const_bool(*predicate, &args)?;
+                        values[x * width + y] = value;
+                        constant &= *first.get_or_insert(value) == value;
                     }
                 }
-                first
+                if constant && let Some(val) = first {
+                    constants.insert(atom, val);
+                }
+                step_tables[idx] = Some(values);
             }
-            _ => continue,
-        };
-        constants.insert(Atom { step: true, pred: idx as u32 }, val);
+            _ => {}
+        }
     }
     let ltl_f = fold_const_atoms(&ltl_f, &constants);
     let ltl_g = fold_const_atoms(&ltl_g, &constants);
@@ -244,12 +255,12 @@ pub(crate) fn check_ltl(
     let mut aut_g = Automaton::new(&ltl_g);
     prune_infeasible_labels(&mut aut_f, &tables);
     prune_infeasible_labels(&mut aut_g, &tables);
-    let live_f = automata::live_states(&aut_f);
-    let live_g = automata::live_states(&aut_g);
+    let live_f = continuations(&aut_f, &states, &tables, &step_tables, view, ctx)?;
+    let live_g = continuations(&aut_g, &states, &tables, &step_tables, view, ctx)?;
 
     // Check `PrefExt F σ 0`: if `A_F` has no live initial state, `F` is unsatisfiable and
     // `F -+-> G` holds vacuously.
-    if !aut_f.initial.iter().any(|&q| live_f[q as usize]) {
+    if !aut_f.initial.iter().any(|&q| live_f.can_start(q as usize)) {
         return Ok(None);
     }
 
@@ -310,6 +321,118 @@ pub(crate) fn check_ltl(
     }
 
     Ok(None)
+}
+
+/// For step formulas, two adjacent edges must agree on the shared State.
+/// A live control state alone can overapproximate prefix extensibility.
+enum Continuations {
+    Control(Vec<bool>),
+    Concrete { live: Vec<bool>, width: usize, rows: Vec<usize> },
+}
+
+impl Continuations {
+    /// The empty prefix may start at any valuation, including unreachable ones.
+    fn can_start(&self, q: usize) -> bool {
+        match self {
+            Self::Control(live) => live[q],
+            Self::Concrete { live, width, .. } => {
+                live[q * width..(q + 1) * width].iter().any(|&b| b)
+            }
+        }
+    }
+
+    /// A nonempty prefix fixes the last valuation.
+    fn allows(&self, q: usize, u: u32) -> bool {
+        match self {
+            Self::Control(live) => live[q],
+            Self::Concrete { live, width, rows } => live[q * width + rows[u as usize]],
+        }
+    }
+}
+
+fn continuations(
+    aut: &Automaton,
+    states: &[Word],
+    state_tables: &[Option<Vec<bool>>],
+    step_tables: &[Option<Vec<bool>>],
+    view: &StateView<'_>,
+    ctx: &EvalCtx<'_, '_, '_>,
+) -> Result<Continuations, Error> {
+    let width = states.len();
+    let table = |l: &Literal| {
+        let tables = if l.atom.step { step_tables } else { state_tables };
+        tables[l.atom.pred as usize].as_deref()
+    };
+    // Preserve lazy evaluation for partial atoms. A hidden assignment also
+    // belongs in the alphabet, so a State-only product cannot handle it.
+    if view.prod.is_some()
+        || width == 0
+        || !aut.labels.iter().flatten().any(|l| l.atom.step)
+        || aut.labels.iter().flatten().any(|l| table(l).is_none())
+    {
+        return Ok(Continuations::Control(automata::live_states(aut)));
+    }
+
+    // Bound the dense product before allocating adjacency or traversing pairs.
+    const MAX_EDGES: usize = 1 << 22;
+    let nodes = aut.labels.len().saturating_mul(width);
+    let edges = aut.next.iter().map(Vec::len).sum::<usize>().saturating_mul(width * width);
+    if nodes > super::DEFAULT_PRODUCT_LIMIT as usize || edges > MAX_EDGES {
+        return Err(Error::new("guarantees continuation graph exceeds the finite product limit"));
+    }
+
+    // Every enumerable State is a tuple of ordinary field slots. The finite
+    // domain excludes maps, the only fields that can span multiple slots.
+    let index: FxHashMap<_, _> =
+        states.iter().enumerate().map(|(i, &word)| (ctx.store.words(word), i)).collect();
+    let rows = (0..view.graph.states())
+        .map(|u| {
+            index.get((ctx.words)(u as u32)).copied().ok_or_else(|| {
+                Error::new("reachable State is missing from the continuation domain")
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut valid = vec![false; nodes];
+    for (q, label) in aut.labels.iter().enumerate() {
+        for x in 0..width {
+            valid[q * width + x] = label
+                .iter()
+                .all(|l| l.atom.step || table(l).expect("complete truth tables")[x] == l.positive);
+        }
+    }
+    let mut next = vec![Vec::new(); nodes];
+    for (q, successors) in aut.next.iter().enumerate() {
+        if successors.is_empty() {
+            continue;
+        }
+        let label = &aut.labels[q];
+        for x in 0..width {
+            let from = q * width + x;
+            if !valid[from] {
+                continue;
+            }
+            for y in 0..width {
+                let allowed = label.iter().filter(|l| l.atom.step).all(|l| {
+                    if x == y {
+                        l.stutter.expect("signed step stutter")
+                    } else {
+                        table(l).expect("complete truth tables")[x * width + y] == l.positive
+                    }
+                });
+                if allowed {
+                    for &q2 in successors {
+                        let to = q2 as usize * width + y;
+                        if valid[to] {
+                            next[from].push(to as u32);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let live = automata::live_product_states(&next, &aut.accepting, width);
+    Ok(Continuations::Concrete { live, width, rows })
 }
 
 /// Each label is a conjunction at one instant. All its state literals must
@@ -487,7 +610,7 @@ impl<'a> PredCache<'a> {
 
 fn init_subset(
     aut: &Automaton,
-    live: &[bool],
+    live: &Continuations,
     len: usize,
     u0: u32,
     view: &StateView<'_>,
@@ -496,7 +619,9 @@ fn init_subset(
 ) -> Result<BeliefSet, Error> {
     let mut set = BeliefSet::empty(len);
     for &q in &aut.initial {
-        if live[q as usize] && cache.state_lits_hold(&aut.labels[q as usize], u0, view, ctx)? {
+        if live.allows(q as usize, u0)
+            && cache.state_lits_hold(&aut.labels[q as usize], u0, view, ctx)?
+        {
             set.insert(q as usize);
         }
     }
@@ -506,7 +631,7 @@ fn init_subset(
 #[allow(clippy::too_many_arguments)]
 fn advance_subset(
     aut: &Automaton,
-    live: &[bool],
+    live: &Continuations,
     len: usize,
     cur: &BeliefSet,
     u: u32,
@@ -522,7 +647,7 @@ fn advance_subset(
             continue;
         }
         for &q2 in &aut.next[q] {
-            if live[q2 as usize]
+            if live.allows(q2 as usize, v)
                 && !next.contains(q2 as usize)
                 && cache.state_lits_hold(&aut.labels[q2 as usize], v, view, ctx)?
             {

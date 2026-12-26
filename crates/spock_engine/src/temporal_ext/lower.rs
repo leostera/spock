@@ -581,6 +581,14 @@ fn lower_ltl(
             if (!step && !finite) || Hoist::new(program).function_fails(f) {
                 continue;
             }
+            // A constant step can still require a distinct endpoint. Even
+            // then we need to know whether the alphabet is a singleton.
+            if finite {
+                checks.domain.get_or_insert_with(|| {
+                    let ty = program.intern(Type::Def(program.state));
+                    add_domain_fn(program, property, &Domain::Type(ty), fns)
+                });
+            }
             if step {
                 // A hidden binder may change across an edge even on a visible stutter.
                 let mut visiting = HashSet::new();
@@ -594,10 +602,6 @@ fn lower_ltl(
                     continue;
                 }
             }
-            checks.domain.get_or_insert_with(|| {
-                let ty = program.intern(Type::Def(program.state));
-                add_domain_fn(program, property, &Domain::Type(ty), fns)
-            });
             // Pass the actual state argument(s) instead of reading graph nodes.
             let predicate =
                 FnId(u32::try_from(program.fns.len()).expect("fewer than 2^32 functions"));

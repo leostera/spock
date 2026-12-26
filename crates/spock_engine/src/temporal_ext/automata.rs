@@ -76,23 +76,33 @@ pub(crate) fn tarjan_static(n: usize, next: &[Vec<u32>]) -> Vec<Vec<u32>> {
 ///
 /// Used both for safety closure `C(F)` (Phase 2 `guarantees`) and dead-state pruning.
 pub(crate) fn live_states(automaton: &Automaton) -> Vec<bool> {
-    let n = automaton.labels.len();
+    live_product_states(&automaton.next, &automaton.accepting, 1)
+}
+
+/// A block of `width` consecutive valuations has one control state's
+/// acceptance flags. The ordinary graph is the special case of width 1.
+pub(super) fn live_product_states(
+    next: &[Vec<u32>],
+    accepting: &[Vec<bool>],
+    width: usize,
+) -> Vec<bool> {
+    let n = next.len();
     if n == 0 {
         return Vec::new();
     }
-    let sccs = tarjan_static(n, &automaton.next);
+    let sccs = tarjan_static(n, next);
     let mut live = vec![false; n];
     let mut queue = VecDeque::new();
 
     for scc in &sccs {
         let has_cycle = match scc.as_slice() {
-            [q] => automaton.next[*q as usize].contains(q),
+            [q] => next[*q as usize].contains(q),
             _ => true,
         };
         if !has_cycle {
             continue;
         }
-        let all_acc = automaton.accepting.iter().all(|set| scc.iter().any(|&q| set[q as usize]));
+        let all_acc = accepting.iter().all(|set| scc.iter().any(|&q| set[q as usize / width]));
         if all_acc {
             for &q in scc {
                 if !live[q as usize] {
@@ -104,7 +114,7 @@ pub(crate) fn live_states(automaton: &Automaton) -> Vec<bool> {
     }
 
     let mut rev: Vec<Vec<u32>> = vec![Vec::new(); n];
-    for (u, succs) in automaton.next.iter().enumerate() {
+    for (u, succs) in next.iter().enumerate() {
         for &v in succs {
             rev[v as usize].push(u as u32);
         }
