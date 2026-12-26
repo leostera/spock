@@ -56,6 +56,10 @@ pub(crate) fn check(
         )));
     }
 
+    if let ForallBody::Safety(spec) = body {
+        return check_safety(base_graph, base_initial, &dom, spec, args, ctx);
+    }
+
     // Build exact `S x T` product graph (including hidden changes during visible stutters).
     let mut prod_steps = Vec::new();
     for s in 0..n_vis as u32 {
@@ -91,7 +95,7 @@ pub(crate) fn check(
     let view = StateView { graph: &g_prod, initial: &prod_initial, base_graph, prod: Some(&dom) };
 
     match body {
-        ForallBody::Safety(spec) => check_safety(&view, spec, args, ctx),
+        ForallBody::Safety(_) => unreachable!("safety uses the implicit product"),
         ForallBody::Ltl(formula) => check_ltl(&view, name, formula, args, ctx),
         ForallBody::GuaranteesSafety { lhs, rhs } => {
             guarantees::check_safety(&view, lhs, rhs, args, ctx)
@@ -108,59 +112,87 @@ pub(crate) fn check(
     }
 }
 
-/// Fast path for pure safety inside `forall_var` when model fairness is absent.
+/// Every visible prefix admits *every* hidden sequence. Visit each visible state
+/// once in BFS order and check its hidden assignments together, without building
+/// the quadratic product edges or repeating invariants for each incoming edge.
 fn check_safety(
-    view: &StateView<'_>,
+    graph: &Graph,
+    initial: &[u32],
+    dom: &DomainProduct,
     spec: &SafetySpecFns,
     args: &mut [Word],
     ctx: &mut EvalCtx<'_, '_, '_>,
 ) -> Result<Option<ExtFailure>, Error> {
-    let n = view.graph.states();
+    let view = StateView::concrete(graph, initial);
+    let n = graph.states();
     let mut visited = vec![false; n];
     let mut parent = vec![u32::MAX; n];
     let mut queue = VecDeque::new();
 
-    // Check Init && Inv on every `(s0, x)`.
-    for &u0 in view.initial {
-        if !ctx.eval_spec_init(view, spec, u0, args)? {
-            return Ok(Some(ExtFailure {
-                states: vec![view.visible_state(u0)],
-                ending: ExtEnding::Prefix,
-            }));
-        }
-        if !visited[u0 as usize] {
-            visited[u0 as usize] = true;
-            queue.push_back(u0);
+    for &u in initial {
+        if !visited[u as usize] {
+            for x in 0..dom.len {
+                dom.write_pre(x, args);
+                if !ctx.eval_spec_init(&view, spec, u, args)? {
+                    return Ok(Some(ExtFailure { states: vec![u], ending: ExtEnding::Prefix }));
+                }
+            }
+            visited[u as usize] = true;
+            queue.push_back(u);
         }
     }
+    if spec.inv.is_none() && spec.step.is_none() {
+        return Ok(None);
+    }
 
-    // BFS over `G_prod` checking `Step(u, v) && Inv(v)` on every non-stuttering edge
-    // (including hidden changes `(s, x) -> (s, x')` during visible stutters!).
     while let Some(u) = queue.pop_front() {
-        for &v in view.graph.successors(u) {
-            if !ctx.eval_spec_step(view, spec, u, v, args)? {
-                let states = reconstruct_prefix(u, v, &parent, view);
-                return Ok(Some(ExtFailure { states, ending: ExtEnding::Prefix }));
-            }
-            if !visited[v as usize] {
-                visited[v as usize] = true;
-                parent[v as usize] = u;
-                queue.push_back(v);
+        // Without a step predicate, invariants depend only on the destination.
+        let sources = if spec.step.is_some() { dom.len } else { 1 };
+        for x in 0..sources {
+            for (v, _) in graph.steps(u) {
+                let new = !visited[v as usize];
+                if !new && spec.step.is_none() {
+                    continue;
+                }
+                for y in 0..dom.len {
+                    // A visible stutter with a hidden change is still a real step.
+                    if u == v && x == y {
+                        continue;
+                    }
+                    if new && let Some(inv) = spec.inv {
+                        dom.write_pre(y, args);
+                        if !ctx.eval_state_bool(inv, v, args)? {
+                            return Ok(Some(violation(u, v, &parent)));
+                        }
+                    }
+                    if let Some(step) = spec.step {
+                        dom.write_pre(x, args);
+                        dom.write_post(y, args);
+                        if !ctx.eval_step_bool(step, u, v, args)? {
+                            return Ok(Some(violation(u, v, &parent)));
+                        }
+                    }
+                }
+                if new {
+                    visited[v as usize] = true;
+                    parent[v as usize] = u;
+                    queue.push_back(v);
+                }
             }
         }
     }
     Ok(None)
 }
 
-fn reconstruct_prefix(u: u32, v: u32, parent: &[u32], view: &StateView<'_>) -> Vec<u32> {
-    let mut rev = vec![view.visible_state(v), view.visible_state(u)];
+fn violation(u: u32, v: u32, parent: &[u32]) -> ExtFailure {
+    let mut rev = vec![v, u];
     let mut cur = parent[u as usize];
     while cur != u32::MAX {
-        rev.push(view.visible_state(cur));
+        rev.push(cur);
         cur = parent[cur as usize];
     }
     rev.reverse();
-    rev
+    ExtFailure { states: rev, ending: ExtEnding::Prefix }
 }
 
 /// General LTL checker on `G_prod` with GPVW Büchi automaton + Tarjan + Emerson–Lei fairness.

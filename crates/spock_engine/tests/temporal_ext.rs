@@ -1281,6 +1281,31 @@ fn forall_var_nested_and_de_morgan_duality() {
 }
 
 #[test]
+fn forall_var_safety_checks_every_hidden_value_at_later_visible_states() {
+    let src = r#"
+        struct State { pos: Int }
+        impl State {
+            action init() -> State { Self { pos: 0 } }
+            action next(self) -> State { Self { pos: (self.pos + 1) % 4 } }
+        }
+
+        fn bound() -> Temporal {
+            forall_var x in 0..128 {
+                always(fn(s: State) { s.pos + x < 130 })
+            }
+        }
+
+        model m { init = State::init; next = State::next; properties = [bound]; }
+    "#;
+    // Only the final hidden assignment at pos = 3 violates the invariant.
+    assert!(matches!(
+        run_both_backends(src, "m").outcome,
+        Outcome::TemporalViolated { ending: Ending::Prefix, ref trace, .. } if trace.len() == 4
+    ));
+    assert_eq!(run_both_backends(&src.replace("< 130", "< 131"), "m").outcome, Outcome::Ok);
+}
+
+#[test]
 fn guarantees_rejects_impossible_eventuality_under_forall_var() {
     let src = r#"
         struct State { b: Bool }
