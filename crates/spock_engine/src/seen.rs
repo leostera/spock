@@ -371,38 +371,43 @@ impl SeenSet {
     /// Loads the slot `hash` starts probing at into the cache, ahead of an insert.
     #[inline(always)]
     pub fn prefetch(&self, hash: u64) {
-        let (slots, mask) = self.table();
-        let slot = &slots[hash as usize & mask];
         #[cfg(target_arch = "aarch64")]
-        // SAFETY: a prefetch reads nothing and can't fault.
-        unsafe {
-            std::arch::asm!("prfm pldl1keep, [{0}]", in(reg) slot as *const AtomicU64, options(nostack, preserves_flags, readonly));
+        {
+            let (slots, mask) = self.table();
+            let slot = &slots[hash as usize & mask];
+            // SAFETY: a prefetch reads nothing and can't fault.
+            unsafe {
+                std::arch::asm!("prfm pldl1keep, [{0}]", in(reg) slot as *const AtomicU64, options(nostack, preserves_flags, readonly));
+            }
         }
         #[cfg(not(target_arch = "aarch64"))]
-        let _ = slot;
+        let _ = hash;
     }
 
     /// Stage-2 prefetch: given that `slots[hash & mask]` was prefetched earlier, peeks the
     /// slot and prefetches the matching arena entry so comparing duplicate states overlaps
-    /// DRAM latency across a batch.
+    /// DRAM latency across a batch. Without a prefetch instruction, skip the lookup too.
     #[inline(always)]
     pub fn prefetch_arena(&self, hash: u64) {
-        let (slots, mask) = self.table();
-        let slot = slots[hash as usize & mask].load(Ordering::Relaxed);
-        if slot != 0 && slot >> TAG_SHIFT == ((hash >> TAG_SHIFT) | 1) {
-            let id = StateId(slot & ((1 << TAG_SHIFT) - 1));
-            let ptr = self.entry(id);
-            #[cfg(target_arch = "aarch64")]
-            // SAFETY: a prefetch reads nothing and can't fault.
-            unsafe {
-                std::arch::asm!("prfm pldl1keep, [{0}]", in(reg) ptr, options(nostack, preserves_flags, readonly));
-                if self.width > 32 {
-                    std::arch::asm!("prfm pldl1keep, [{0}]", in(reg) ptr.add(32), options(nostack, preserves_flags, readonly));
+        #[cfg(target_arch = "aarch64")]
+        {
+            let (slots, mask) = self.table();
+            // As in find, acquire the published slot before following its arena pointer.
+            let slot = slots[hash as usize & mask].load(Ordering::Acquire);
+            if slot != 0 && slot >> TAG_SHIFT == ((hash >> TAG_SHIFT) | 1) {
+                let id = StateId(slot & ((1 << TAG_SHIFT) - 1));
+                let ptr = self.entry(id);
+                // SAFETY: a prefetch reads nothing and can't fault.
+                unsafe {
+                    std::arch::asm!("prfm pldl1keep, [{0}]", in(reg) ptr, options(nostack, preserves_flags, readonly));
+                    if self.width > 32 {
+                        std::arch::asm!("prfm pldl1keep, [{0}]", in(reg) ptr.add(32), options(nostack, preserves_flags, readonly));
+                    }
                 }
             }
-            #[cfg(not(target_arch = "aarch64"))]
-            let _ = ptr;
         }
+        #[cfg(not(target_arch = "aarch64"))]
+        let _ = hash;
     }
 
     /// The state stored under `id`.
