@@ -577,7 +577,9 @@ fn lower_ltl(
                 continue;
             }
             let step = properties::level(&atom) == Level::Step;
-            if !step && (!fn_reads_state(program, f) || self_contradiction(program, &atom)) {
+            if !step
+                && (!fn_reads_state(program, f) || constant_comparison(program, &atom).is_some())
+            {
                 checks.atoms.insert(f, AtomCheck::Independent);
                 continue;
             }
@@ -775,23 +777,67 @@ fn domain_reads_param(
     }
 }
 
-/// An integer projection cannot be strictly less than, greater than or
-/// different from itself, including on states outside the reachable graph.
-/// Only compare total field paths. Repeated partial expressions may fail.
-fn self_contradiction(program: &Program, atom: &Temporal) -> bool {
+/// A Boolean combination of comparisons of the same two integer projections
+/// depends only on their ordering. Check every possible ordering, even if
+/// none of the observed states realizes it. Reject partial operands here.
+fn constant_comparison(program: &Program, atom: &Temporal) -> Option<bool> {
+    const LT: u8 = 1;
+    const EQ: u8 = 2;
+    const GT: u8 = 4;
+    const ALL: u8 = LT | EQ | GT;
+
     fn same_path(x: &Expr, y: &Expr) -> bool {
         match (&x.kind, &y.kind) {
+            (ExprKind::Int(a), ExprKind::Int(b)) => a == b,
             (ExprKind::Local(a), ExprKind::Local(b)) => a == b,
             (ExprKind::Field(a, i), ExprKind::Field(b, j)) => i == j && same_path(a, b),
             _ => false,
         }
     }
-    let Temporal::State(f, args) = atom else { return false };
-    let body = &program.fns[f.index()].body;
-    let ExprKind::Binary(BinOp::Lt | BinOp::Gt | BinOp::Ne, x, y) = &body.kind else {
-        return false;
-    };
-    args.is_empty() && matches!(program.ty(x.ty), Type::Int | Type::Nat) && same_path(x, y)
+
+    fn mask<'a>(
+        program: &Program,
+        e: &'a Expr,
+        pair: &mut Option<(&'a Expr, &'a Expr)>,
+    ) -> Option<u8> {
+        if let ExprKind::Unary(spock_ir::UnOp::Not, sub) = &e.kind {
+            return Some(ALL ^ mask(program, sub, pair)?);
+        }
+        let ExprKind::Binary(op, x, y) = &e.kind else { return None };
+        let orderings = match op {
+            BinOp::And => return Some(mask(program, x, pair)? & mask(program, y, pair)?),
+            BinOp::Or => return Some(mask(program, x, pair)? | mask(program, y, pair)?),
+            BinOp::Lt => LT,
+            BinOp::Le => LT | EQ,
+            BinOp::Gt => GT,
+            BinOp::Ge => GT | EQ,
+            BinOp::Eq => EQ,
+            BinOp::Ne => LT | GT,
+            _ => return None,
+        };
+        if !matches!(program.ty(x.ty), Type::Int | Type::Nat) {
+            return None;
+        }
+        let (a, b) = *pair.get_or_insert((x, y));
+        if same_path(x, a) && same_path(y, b) {
+            Some(orderings)
+        } else if same_path(x, b) && same_path(y, a) {
+            Some((orderings & EQ) | ((orderings & LT) << 2) | ((orderings & GT) >> 2))
+        } else {
+            None
+        }
+    }
+
+    let Temporal::State(f, args) = atom else { return None };
+    if !args.is_empty() {
+        return None;
+    }
+    let mut pair = None;
+    let accepted = mask(program, &program.fns[f.index()].body, &mut pair)?;
+    let (x, y) = pair?;
+    let possible = if same_path(x, y) { EQ } else { ALL };
+    let matching = accepted & possible;
+    (matching == 0 || matching == possible).then_some(matching != 0)
 }
 
 /// Checks for obvious syntactic contradictions (`false` or `P && !P`) in init conjuncts.
@@ -801,7 +847,7 @@ fn is_syntactic_contradiction(program: &Program, parts: &[Temporal]) -> bool {
         flatten_and(p, &mut flat);
     }
     for p in &flat {
-        if self_contradiction(program, p) {
+        if constant_comparison(program, p) == Some(false) {
             return true;
         }
         if let Temporal::State(f, _) = p

@@ -1689,6 +1689,43 @@ fn existential_safety_respects_fair_extensions() {
 }
 
 #[test]
+fn guarantees_distinguishes_contradictory_and_unobserved_integer_orderings() {
+    let src = r#"
+        struct State { x: Int, y: Int }
+        impl State {
+            action init() -> State { Self { x: 0, y: 0 } }
+            action next(self) -> State { self }
+        }
+        fn empty_env() -> Temporal {
+            guarantees(fn(s: State) { s.x < 0 && s.x >= 0 }, fn(s: State) { false })
+        }
+        fn impossible() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State) { s.x < 0 && s.x >= 0 }))
+        }
+        fn reversed() -> Temporal {
+            guarantees(fn(s: State) { true },
+                       eventually(fn(s: State) { (s.x < s.y || s.y < s.x) && s.x == s.y }))
+        }
+        fn possible() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State) { s.x < 0 && s.y >= 0 }))
+        }
+        fn different_bounds() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State) { s.x < 2 && s.x >= 1 }))
+        }
+        model ok { init = State::init; next = State::next; properties = [empty_env, possible, different_bounds]; }
+        model bad { ..ok; properties = [impossible]; }
+        model swapped { ..ok; properties = [reversed]; }
+    "#;
+    assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
+    for model in ["bad", "swapped"] {
+        assert!(matches!(
+            run_both_backends(src, model).outcome,
+            Outcome::TemporalViolated { ending: Ending::Prefix, .. }
+        ));
+    }
+}
+
+#[test]
 fn impossible_integer_projection_matters_on_both_sides_of_guarantees() {
     let src = r#"
         struct State { x: Int, y: Int }
