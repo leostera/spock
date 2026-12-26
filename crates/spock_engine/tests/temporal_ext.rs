@@ -2487,3 +2487,71 @@ fn guarantees_share_all_integer_fields_at_each_instant() {
         assert_eq!(run_both_backends(src, model).outcome, Outcome::Ok);
     }
 }
+
+#[test]
+fn integer_guards_check_exclusions_beyond_one_machine_word() {
+    let excluded = (0..65).map(|k| format!("s.n != {k}")).collect::<Vec<_>>().join(" && ");
+    let src = r#"
+        struct State { n: Nat, done: Bool }
+        impl State {
+            action init() -> State { Self { n: 0, done: false } }
+            action next(self) -> State { self }
+        }
+        fn impossible() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State) { EXCLUDE && s.n <= 64 }))
+        }
+        fn empty() -> Temporal {
+            guarantees(fn(s: State) { EXCLUDE && s.n <= 64 }, fn(s: State) { false })
+        }
+        fn possible() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State) {
+                (s.n == 0 || s.n == 65) && EXCLUDE
+            }))
+        }
+        fn mixed() -> Temporal {
+            guarantees(fn(s: State) { true }, always(fn(s: State) { s.done || s.n < 1 }) &&
+                eventually(fn(s: State) { !s.done && s.n >= 1 }))
+        }
+        model bad { init=State::init; next=State::next; properties=[impossible]; }
+        model flag { ..bad; properties=[mixed]; }
+        model good { ..bad; properties=[empty,possible]; }
+    "#
+    .replace("EXCLUDE", &excluded);
+    assert_eq!(run_both_backends(&src, "good").outcome, Outcome::Ok);
+    for model in ["bad", "flag"] {
+        assert!(matches!(
+            run_both_backends(&src, model).outcome,
+            Outcome::TemporalViolated { ending: Ending::Prefix, .. }
+        ));
+    }
+}
+
+#[test]
+fn integer_guards_intersect_more_than_4096_joint_profiles() {
+    // 14 independent binary decisions would take 16,384 rows. With n
+    // positive the first guard requires x0 == 0, ruling out the bad goal.
+    let join = |f: fn(usize) -> String, sep: &str| (0..13).map(f).collect::<Vec<_>>().join(sep);
+    let src = r#"
+        struct State { n: Nat, FIELDS }
+        impl State {
+            action init() -> State { Self { n: 0, VALUES } }
+            action next(self) -> State { self }
+        }
+        fn witness() -> Temporal {
+            guarantees(fn(s: State) { true }, CONDITIONS && eventually(fn(s: State) { s.n > 0 && s.x0 == 0 }))
+        }
+        fn impossible() -> Temporal {
+            guarantees(fn(s: State) { true }, CONDITIONS && eventually(fn(s: State) { s.n > 0 && s.x0 > 0 }))
+        }
+        model good { init=State::init; next=State::next; properties=[witness]; }
+        model bad { ..good; properties=[impossible]; }
+    "#
+    .replace("FIELDS",&join(|i| format!("x{i}: Nat"),", "))
+    .replace("VALUES",&join(|i| format!("x{i}: 0"),", "))
+    .replace("CONDITIONS",&join(|i| format!("always(fn(s: State) {{ s.n == 0 || s.x{i} == 0 }})")," && "));
+    assert_eq!(run_both_backends(&src, "good").outcome, Outcome::Ok);
+    assert!(matches!(
+        run_both_backends(&src, "bad").outcome,
+        Outcome::TemporalViolated { ending: Ending::Prefix, .. }
+    ));
+}

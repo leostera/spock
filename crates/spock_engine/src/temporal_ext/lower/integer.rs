@@ -1,5 +1,5 @@
 //! Exact integer guard checks for safety closure on unrestricted typed continuations.
-//! Unsupported syntax and large interval products fall back to the regular checker.
+//! Total comparisons over integer and Boolean fields are decided without enumerating State.
 
 use super::range_bound;
 use crate::properties::{self, Level};
@@ -9,105 +9,315 @@ use std::collections::{BTreeSet, HashMap};
 pub(super) enum IntegerComparison {
     Constant(bool),
     Field(IntegerGuard),
+    Step(IntegerGuard),
 }
 
-/// One dimension of the predicate's truth mask. The path identifies the
-/// same field across closures, even if their predicates visit fields in
-/// different orders or compare against different literals.
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq, Hash)]
 struct Projection {
+    post: bool,
     path: Vec<u32>,
-    points: Vec<i128>,
-    stride: usize,
 }
 
-impl Projection {
-    fn offset(&self, value: i128) -> usize {
-        // Every partition starts at the declared lower bound of the field.
-        (self.points.partition_point(|&k| k <= value) - 1) * self.stride
-    }
+#[derive(Debug)]
+struct Axis {
+    projection: Projection,
+    lo: i128,
+    hi: i128,
+    cuts: Vec<i128>,
 }
 
 #[derive(Debug)]
 pub(in crate::temporal_ext) struct IntegerGuard {
-    axes: Vec<Projection>,
-    accepted: u64,
+    axes: Vec<Axis>,
+    condition: Condition,
 }
 
 impl IntegerGuard {
-    /// All predicates on one letter must admit the same valuation. Refine
-    /// the partition of each field at every cut used by any of the guards.
-    pub(crate) fn compatible<'a>(tests: impl Iterator<Item = (&'a Self, bool)>) -> bool {
-        #[derive(Default)]
-        struct Domain<'a> {
-            points: Vec<i128>,
-            unary: Vec<(&'a IntegerGuard, bool)>,
-            coupled: bool,
-            stride: usize,
-        }
-
-        let mut fields: HashMap<&[u32], Domain<'_>> = HashMap::new();
-        let mut joint = Vec::new();
-        for (guard, sign) in tests {
-            for axis in &guard.axes {
-                let field = fields.entry(&axis.path).or_default();
-                field.points.extend_from_slice(&axis.points);
-                if guard.axes.len() == 1 {
-                    field.unary.push((guard, sign));
-                } else {
-                    field.coupled = true;
-                }
-            }
-            if guard.axes.len() > 1 {
-                joint.push((guard, sign));
-            }
-        }
-
-        // Independent fields never cost a Cartesian product. Apply their
-        // restrictions first, even if the remaining product proves too big.
-        for field in fields.values_mut() {
-            field.points.sort_unstable();
-            field.points.dedup();
-            field.points.retain(|&x| {
-                field.unary.iter().all(|(guard, sign)| {
-                    let slot = guard.axes[0].offset(x);
-                    (guard.accepted & (1 << slot) != 0) == *sign
-                })
-            });
-            if field.points.is_empty() {
-                return false;
-            }
-        }
-        if joint.is_empty() {
-            return true;
-        }
-
-        // Each guard has at most 64 bits. Bound the common refinement
-        // separately and keep the label when we cannot exclude it cheaply.
-        const MAX_ROWS: usize = 4096;
-        let mut rows = 1;
-        for field in fields.values_mut().filter(|f| f.coupled) {
-            field.stride = rows;
-            if field.points.len() > MAX_ROWS / rows {
-                return true;
-            }
-            rows *= field.points.len();
-        }
-        (0..rows).any(|row| {
-            joint.iter().all(|(guard, sign)| {
-                let slot: usize = guard
-                    .axes
-                    .iter()
-                    .map(|axis| {
-                        let field = &fields[axis.path.as_slice()];
-                        let value = field.points[(row / field.stride) % field.points.len()];
-                        axis.offset(value)
-                    })
-                    .sum();
-                (guard.accepted & (1 << slot) != 0) == *sign
-            })
+    /// The lower bound followed by the interior cuts represents every
+    /// comparison profile. Booleans have domain 0..=1.
+    pub(in crate::temporal_ext) fn axes(
+        &self,
+    ) -> impl Iterator<Item = (bool, &[u32], i128, i128, &[i128])> {
+        self.axes.iter().map(|a| {
+            (a.projection.post, a.projection.path.as_slice(), a.lo, a.hi, a.cuts.as_slice())
         })
     }
+
+    pub(in crate::temporal_ext) fn holds(&self, value: impl Fn(bool, &[u32]) -> i128) -> bool {
+        self.condition.holds(&|id| {
+            let p = &self.axes[id].projection;
+            value(p.post, &p.path)
+        })
+    }
+
+    /// All predicates on a letter share the same assignment. Use one
+    /// interval per distinct projection, without forming a product.
+    pub(crate) fn compatible<'a>(tests: impl Iterator<Item = (&'a Self, bool)>) -> bool {
+        let mut fields = HashMap::new();
+        let mut domains = Vec::new();
+        let mut code = vec![Instruction::Accept, Instruction::Reject];
+        let mut start = ACCEPT;
+        // Emit the continuation first. Apply unconditional restrictions
+        // before choices even when the predicates came from separate atoms.
+        let mut tests: Vec<_> = tests.collect();
+        tests.sort_by_key(|(g, sign)| !g.condition.branches(*sign));
+        for (guard, sign) in tests {
+            let axes: Vec<_> = guard
+                .axes
+                .iter()
+                .map(|a| {
+                    *fields.entry(&a.projection).or_insert_with(|| {
+                        let id = domains.len();
+                        domains.push(Domain { lo: a.lo, hi: a.hi, excluded: BTreeSet::new() });
+                        id
+                    })
+                })
+                .collect();
+            start = guard.condition.emit(sign, &axes, start, &mut code);
+        }
+        solve(&code, start, &mut domains)
+    }
+}
+
+/// Signed Boolean formulas are compiled into conjunctions along each path.
+/// Emit alternatives for disjunctions, never their Cartesian product.
+/// A negative polarity exchanges conjunction and disjunction by De Morgan.
+#[derive(Debug)]
+enum Condition {
+    Constant(bool),
+    Test { axis: usize, k: i128, orders: u64 },
+    Not(Box<Self>),
+    Junction { all: bool, parts: Vec<Self> },
+}
+
+impl Condition {
+    fn branches(&self, sign: bool) -> bool {
+        match self {
+            Self::Constant(_) | Self::Test { .. } => false,
+            Self::Not(p) => p.branches(!sign),
+            Self::Junction { all, parts } => *all != sign || parts.iter().any(|p| p.branches(sign)),
+        }
+    }
+
+    fn holds(&self, value: &impl Fn(usize) -> i128) -> bool {
+        match self {
+            Self::Constant(v) => *v,
+            Self::Not(p) => !p.holds(value),
+            Self::Junction { all: true, parts } => parts.iter().all(|p| p.holds(value)),
+            Self::Junction { all: false, parts } => parts.iter().any(|p| p.holds(value)),
+            Self::Test { axis, k, orders } => {
+                let v = value(*axis);
+                let order = if v < *k {
+                    LT
+                } else if v == *k {
+                    EQ
+                } else {
+                    GT
+                };
+                orders & order != 0
+            }
+        }
+    }
+
+    fn emit(
+        &self,
+        sign: bool,
+        axes: &[usize],
+        mut next: usize,
+        code: &mut Vec<Instruction>,
+    ) -> usize {
+        match self {
+            Self::Constant(v) => {
+                if *v == sign {
+                    next
+                } else {
+                    REJECT
+                }
+            }
+            Self::Not(p) => p.emit(!sign, axes, next, code),
+            Self::Test { axis, k, orders } => {
+                code.push(Instruction::Test {
+                    axis: axes[*axis],
+                    k: *k,
+                    orders: if sign { *orders } else { !*orders },
+                    next,
+                });
+                code.len() - 1
+            }
+            Self::Junction { all, parts } if *all == sign => {
+                // These predicates are total. Apply deterministic restrictions
+                // before branching so a late contradiction prunes early.
+                for branch in [true, false] {
+                    for p in parts.iter().rev() {
+                        if p.branches(sign) == branch {
+                            next = p.emit(sign, axes, next, code);
+                        }
+                    }
+                }
+                next
+            }
+            Self::Junction { parts, .. } => {
+                let mut target = REJECT;
+                for p in parts.iter().rev() {
+                    let left = p.emit(sign, axes, next, code);
+                    if target == REJECT || left == target {
+                        target = left;
+                    } else if left != REJECT {
+                        code.push(Instruction::Either(left, target));
+                        target = code.len() - 1;
+                    }
+                }
+                target
+            }
+        }
+    }
+}
+
+// The first two slots in every search program are terminal instructions.
+const ACCEPT: usize = 0;
+const REJECT: usize = 1;
+
+enum Instruction {
+    Accept,
+    Reject,
+    Test { axis: usize, k: i128, orders: u64, next: usize },
+    Either(usize, usize),
+}
+
+struct Domain {
+    lo: i128,
+    hi: i128,
+    excluded: BTreeSet<i128>,
+}
+
+/// The conjunction of unary integer comparisons is an interval minus
+/// finitely many excluded points. Bounds never step past an i64 literal
+/// by more than one, so endpoints fit comfortably in i128.
+impl Domain {
+    fn restrict(&mut self, k: i128, orders: u64) -> bool {
+        let mut inserted = false;
+        match orders & (LT | EQ | GT) {
+            LT => self.hi = self.hi.min(k - 1),
+            EQ => {
+                self.lo = self.lo.max(k);
+                self.hi = self.hi.min(k);
+            }
+            GT => self.lo = self.lo.max(k + 1),
+            x if x == (LT | EQ) => self.hi = self.hi.min(k),
+            x if x == (GT | EQ) => self.lo = self.lo.max(k),
+            x if x == (LT | GT) => inserted = self.excluded.insert(k),
+            _ => unreachable!("signed comparison"),
+        }
+        // Walk excluded endpoints only, never the width of the interval.
+        while self.lo <= self.hi && self.excluded.contains(&self.lo) {
+            self.lo += 1;
+        }
+        inserted
+    }
+}
+
+/// Each branch stores only its continuation and the length of the undo
+/// trail. A single path and its choices take space linear in the syntax.
+fn solve(code: &[Instruction], mut pc: usize, domains: &mut [Domain]) -> bool {
+    let mut choices = Vec::new();
+    let mut trail = Vec::new();
+    loop {
+        match code[pc] {
+            Instruction::Accept => return true,
+            Instruction::Reject => {}
+            Instruction::Either(first, second) => {
+                choices.push((second, trail.len()));
+                pc = first;
+                continue;
+            }
+            Instruction::Test { axis, k, orders, next } => {
+                let d = &mut domains[axis];
+                let (lo, hi) = (d.lo, d.hi);
+                let inserted = d.restrict(k, orders);
+                trail.push((axis, lo, hi, inserted.then_some(k)));
+                if d.lo <= d.hi {
+                    pc = next;
+                    continue;
+                }
+            }
+        }
+        let Some((alternative, mark)) = choices.pop() else { return false };
+        while trail.len() > mark {
+            let (axis, lo, hi, excluded) = trail.pop().expect("trail after choice");
+            let d = &mut domains[axis];
+            d.lo = lo;
+            d.hi = hi;
+            if let Some(k) = excluded {
+                d.excluded.remove(&k);
+            }
+        }
+        pc = alternative;
+    }
+}
+
+trait Boolean: Sized {
+    fn constant(b: bool) -> Self;
+    fn not(self) -> Self;
+    fn join(self, other: Self, all: bool) -> Self;
+}
+
+impl Boolean for u64 {
+    fn constant(b: bool) -> Self {
+        if b { u64::MAX } else { 0 }
+    }
+    fn not(self) -> Self {
+        !self
+    }
+    fn join(self, other: Self, all: bool) -> Self {
+        if all { self & other } else { self | other }
+    }
+}
+
+impl Boolean for Condition {
+    fn constant(b: bool) -> Self {
+        Self::Constant(b)
+    }
+    fn not(self) -> Self {
+        match self {
+            Self::Constant(v) => Self::Constant(!v),
+            Self::Test { axis, k, orders } => {
+                Self::Test { axis, k, orders: !orders & (LT | EQ | GT) }
+            }
+            Self::Not(p) => *p,
+            other => Self::Not(Box::new(other)),
+        }
+    }
+    fn join(self, other: Self, all: bool) -> Self {
+        match (self, other) {
+            (Self::Constant(v), p) | (p, Self::Constant(v)) => {
+                if v == all {
+                    p
+                } else {
+                    Self::Constant(v)
+                }
+            }
+            (Self::Test { axis, k, orders }, Self::Test { axis: b, k: j, orders: rhs })
+                if axis == b && k == j =>
+            {
+                let orders = if all { orders & rhs } else { orders | rhs };
+                if orders == 0 || orders == (LT | EQ | GT) {
+                    Self::Constant(orders != 0)
+                } else {
+                    Self::Test { axis, k, orders }
+                }
+            }
+            (Self::Junction { all: a, mut parts }, p) if a == all => {
+                parts.push(p);
+                Self::Junction { all, parts }
+            }
+            (p, q) => Self::Junction { all, parts: vec![p, q] },
+        }
+    }
+}
+
+enum Leaf<'a> {
+    Bool(&'a Expr),
+    Comparison(BinOp, &'a Expr, &'a Expr),
 }
 
 const LT: u64 = 1;
@@ -126,6 +336,7 @@ fn same_path(x: &Expr, y: &Expr) -> bool {
 
 fn literal(program: &Program, e: &Expr) -> Option<i128> {
     match &e.kind {
+        ExprKind::Bool(v) => Some(i128::from(*v)),
         ExprKind::Int(k) => Some(i128::from(*k)),
         ExprKind::Const(id) => Some(i128::from(range_bound(program, *id)?)),
         ExprKind::Unary(spock_ir::UnOp::Neg, inner) => {
@@ -166,6 +377,7 @@ fn bounds(program: &Program, e: &Expr) -> Option<(i128, i128)> {
         _ => e.ty,
     };
     match program.ty(ty) {
+        Type::Bool => Some((0, 1)),
         Type::Nat => Some((0, i128::MAX)),
         Type::Int => Some((i128::MIN, i128::MAX)),
         Type::Range { lo, hi } => {
@@ -183,6 +395,10 @@ fn orders(program: &Program, x: &Expr, y: &Expr) -> Option<u64> {
     }
     let (a, b) = bounds(program, x)?;
     let (c, d) = bounds(program, y)?;
+    Some(possible_orders(a, b, c, d))
+}
+
+fn possible_orders(a: i128, b: i128, c: i128, d: i128) -> u64 {
     let mut possible = 0;
     if a < d {
         possible |= LT;
@@ -193,33 +409,33 @@ fn orders(program: &Program, x: &Expr, y: &Expr) -> Option<u64> {
     if b > c {
         possible |= GT;
     }
-    Some(possible)
+    possible
 }
 
-// Each bit represents one possible ordering or one interval of integers.
-fn mask<'a>(
+// The same traversal builds cheap order masks and signed field predicates.
+fn mask<'a, T: Boolean>(
     program: &Program,
     e: &'a Expr,
-    compare: &mut impl FnMut(BinOp, &'a Expr, &'a Expr) -> Option<u64>,
-) -> Option<u64> {
+    compare: &mut impl FnMut(Leaf<'a>) -> Option<T>,
+) -> Option<T> {
     if let ExprKind::Bool(v) = e.kind {
-        return Some(if v { u64::MAX } else { 0 });
+        return Some(T::constant(v));
     }
     if let ExprKind::Unary(spock_ir::UnOp::Not, sub) = &e.kind {
-        return Some(!mask(program, sub, compare)?);
+        return Some(mask(program, sub, compare)?.not());
     }
     let ExprKind::Binary(op, x, y) = &e.kind else {
-        return None;
+        return if matches!(program.ty(e.ty), Type::Bool) { compare(Leaf::Bool(e)) } else { None };
     };
-    match op {
-        BinOp::And => return Some(mask(program, x, compare)? & mask(program, y, compare)?),
-        BinOp::Or => return Some(mask(program, x, compare)? | mask(program, y, compare)?),
-        _ => {}
+    if matches!(op, BinOp::And | BinOp::Or) {
+        return Some(
+            mask(program, x, compare)?.join(mask(program, y, compare)?, matches!(op, BinOp::And)),
+        );
     }
-    if !matches!(program.ty(x.ty), Type::Int | Type::Nat | Type::Range { .. }) {
+    if !matches!(program.ty(x.ty), Type::Int | Type::Nat | Type::Range { .. } | Type::Bool) {
         return None;
     }
-    compare(*op, x, y)
+    compare(Leaf::Comparison(*op, x, y))
 }
 
 fn compare(op: BinOp, (lt, eq, gt): (u64, u64, u64)) -> Option<u64> {
@@ -236,21 +452,25 @@ fn compare(op: BinOp, (lt, eq, gt): (u64, u64, u64)) -> Option<u64> {
 
 // A single state or step predicate can be a Boolean combination of
 // closures. Keep its stutter bracket intact while combining truth masks.
-fn formula<'a>(
+fn formula<'a, T: Boolean>(
     program: &'a Program,
     atom: &Temporal,
-    visit: &mut impl FnMut(BinOp, &'a Expr, &'a Expr) -> Option<u64>,
-) -> Option<u64> {
+    visit: &mut impl FnMut(Leaf<'a>) -> Option<T>,
+) -> Option<T> {
     match atom {
         Temporal::State(f, args) | Temporal::Step(f, args) if args.is_empty() => {
             mask(program, &program.fns[f.index()].body, visit)
         }
-        Temporal::Not(p) => Some(!formula(program, p, visit)?),
-        Temporal::And(ps) => {
-            ps.iter().try_fold(u64::MAX, |m, p| Some(m & formula(program, p, visit)?))
+        Temporal::Not(p) => Some(formula(program, p, visit)?.not()),
+        Temporal::And(ps) | Temporal::Or(ps) => {
+            let all = matches!(atom, Temporal::And(_));
+            ps.iter().try_fold(T::constant(all), |acc, p| {
+                Some(acc.join(formula(program, p, visit)?, all))
+            })
         }
-        Temporal::Or(ps) => ps.iter().try_fold(0, |m, p| Some(m | formula(program, p, visit)?)),
-        Temporal::Implies(p, q) => Some(!formula(program, p, visit)? | formula(program, q, visit)?),
+        Temporal::Implies(p, q) => {
+            Some(formula(program, p, visit)?.not().join(formula(program, q, visit)?, false))
+        }
         _ => None,
     }
 }
@@ -258,7 +478,10 @@ fn formula<'a>(
 /// Analyze total projections and integer literals without enumerating State.
 pub(super) fn integer_comparison(program: &Program, atom: &Temporal) -> Option<IntegerComparison> {
     let mut pair = None;
-    if let Some(accepted) = formula(program, atom, &mut |op, x, y| {
+    if let Some(accepted) = formula::<u64>(program, atom, &mut |leaf| {
+        let Leaf::Comparison(op, x, y) = leaf else {
+            return None;
+        };
         let (a, b) = *pair.get_or_insert((x, y));
         if same_path(x, a) && same_path(y, b) {
             compare(op, (LT, EQ, GT))
@@ -280,7 +503,10 @@ pub(super) fn integer_comparison(program: &Program, atom: &Temporal) -> Option<I
 
     // Different paths may appear in one formula. Their comparisons
     // can still have definite truth values on the declared domains.
-    if let Some(value) = formula(program, atom, &mut |op, x, y| {
+    if let Some(value) = formula::<u64>(program, atom, &mut |leaf| {
+        let Leaf::Comparison(op, x, y) = leaf else {
+            return None;
+        };
         let possible = orders(program, x, y)?;
         let matching = possible & compare(op, (LT, EQ, GT))?;
         if matching == 0 {
@@ -294,90 +520,81 @@ pub(super) fn integer_comparison(program: &Program, atom: &Temporal) -> Option<I
         return Some(IntegerComparison::Constant(value != 0));
     }
 
-    // Comparisons against k change truth only at k or k+1. Represent
-    // each resulting interval by its least element. Widen before adding.
-    // A Cartesian product of up to 64 representatives fits one mask.
-    fn split<'a>(program: &Program, x: &'a Expr, y: &'a Expr) -> Option<(&'a Expr, i128, bool)> {
-        match (literal(program, x), literal(program, y)) {
-            (None, Some(k)) => Some((x, k, false)),
-            (Some(k), None) => Some((y, k, true)),
-            _ => None,
-        }
-    }
-
-    struct Axis<'a> {
-        expr: &'a Expr,
-        points: BTreeSet<i128>,
-    }
-    let mut axes: Vec<Axis<'_>> = Vec::new();
-    let mut size = 1;
-    formula(program, atom, &mut |_, x, y| {
-        let (p, k, _) = split(program, x, y)?;
-        let (lo, hi) = bounds(program, p)?;
-        let idx = axes.iter().position(|a| same_path(a.expr, p)).unwrap_or_else(|| {
-            axes.push(Axis { expr: p, points: BTreeSet::from([lo]) });
-            axes.len() - 1
-        });
-        let axis = &mut axes[idx];
-        size /= axis.points.len();
-        for cut in [k, k + 1] {
-            if lo < cut && cut <= hi {
-                axis.points.insert(cut);
-            }
-        }
-        size *= axis.points.len();
-        (size <= 64 && axes.len() <= 64).then_some(0)
-    })?;
-
-    // Each bit is a joint valuation, so two comparisons of the same field
-    // always see the same value. Different fields have independent indices.
-    let mut stride = 1;
-    let axes: Vec<_> = axes
-        .into_iter()
-        .map(|a| {
-            let step = stride;
-            stride *= a.points.len();
-            (a.expr, step, a.points.into_iter().collect::<Vec<_>>())
-        })
-        .collect();
-    let accepted = formula(program, atom, &mut |op, x, y| {
-        let (p, k, reversed) = split(program, x, y)?;
-        let (_, step, points) = axes.iter().find(|(expr, ..)| same_path(expr, p))?;
-        let mut lt = 0;
-        let mut eq = 0;
-        for j in 0..size {
-            let value = points[(j / *step) % points.len()];
-            if value < k {
-                lt |= 1u64 << j;
-            }
-            if value == k {
-                eq |= 1u64 << j;
-            }
-        }
-        let gt = !(lt | eq);
-        compare(op, if reversed { (gt, eq, lt) } else { (lt, eq, gt) })
-    })?;
-    let possible = u64::MAX >> (64 - size);
-    let matching = accepted & possible;
-    if matching == 0 || matching == possible {
-        return Some(IntegerComparison::Constant(matching != 0));
-    }
-
-    // Step predicates may refer to the next valuation as well.
-    if properties::level_opt(atom) != Some(Level::State) {
-        return None;
-    }
-    let mut projections = Vec::with_capacity(axes.len());
-    for (mut e, stride, points) in axes {
+    let step = properties::level_opt(atom)? == Level::Step;
+    let mut axes: Vec<Axis> = Vec::new();
+    let condition = formula(program, atom, &mut |leaf| {
+        let (field, k, accepted) = match leaf {
+            Leaf::Bool(p) => (p, 1, EQ),
+            Leaf::Comparison(op, x, y) => match (literal(program, x), literal(program, y)) {
+                (None, Some(k)) => (x, k, compare(op, (LT, EQ, GT))?),
+                (Some(k), None) => (y, k, compare(op, (GT, EQ, LT))?),
+                _ => {
+                    let possible = orders(program, x, y)?;
+                    let matches = possible & compare(op, (LT, EQ, GT))?;
+                    return (matches == 0 || matches == possible)
+                        .then_some(Condition::Constant(matches != 0));
+                }
+            },
+        };
+        let (lo, hi) = bounds(program, field)?;
+        let mut e = field;
         let mut path = Vec::new();
         while let ExprKind::Field(base, i) | ExprKind::Component(base, i) = &e.kind {
             path.push(*i);
             e = base;
         }
-        if !matches!(e.kind, ExprKind::Local(LocalId(0))) || path.is_empty() {
+        let post = match e.kind {
+            ExprKind::Local(LocalId(0)) => false,
+            ExprKind::Local(LocalId(1)) if step => true,
+            _ => return None,
+        };
+        if path.is_empty() {
             return None;
         }
-        projections.push(Projection { path, points, stride });
+        path.reverse();
+        let projection = Projection { post, path };
+        let axis = axes.iter().position(|a| a.projection == projection).unwrap_or_else(|| {
+            axes.push(Axis { projection, lo, hi, cuts: Vec::new() });
+            axes.len() - 1
+        });
+        // Emit only real changes in truth. Adjacent literals may share a cut.
+        let cuts = &mut axes[axis].cuts;
+        if (accepted & LT != 0) != (accepted & EQ != 0) && lo < k && k <= hi {
+            cuts.push(k);
+        }
+        if (accepted & EQ != 0) != (accepted & GT != 0) && lo <= k && k < hi {
+            cuts.push(k + 1);
+        }
+        Some(Condition::Test { axis, k, orders: accepted })
+    })?;
+    for axis in &mut axes {
+        axis.cuts.sort_unstable();
+        axis.cuts.dedup();
     }
-    Some(IntegerComparison::Field(IntegerGuard { axes: projections, accepted }))
+    let guard = IntegerGuard { axes, condition };
+    // Avoid building a search program for a simple comparison. Its
+    // possible orders are determined by the declared interval alone.
+    match &guard.condition {
+        Condition::Constant(v) => return Some(IntegerComparison::Constant(*v)),
+        Condition::Test { axis, k, orders } => {
+            let a = &guard.axes[*axis];
+            let possible = possible_orders(a.lo, a.hi, *k, *k);
+            if possible & orders == 0 {
+                return Some(IntegerComparison::Constant(false));
+            }
+            if possible & orders == possible {
+                return Some(IntegerComparison::Constant(true));
+            }
+        }
+        _ => {
+            // A single guard may have no admissible valuation or no admissible
+            // counterexample. Both must be classified before labels are joined.
+            for sign in [true, false] {
+                if !IntegerGuard::compatible(std::iter::once((&guard, sign))) {
+                    return Some(IntegerComparison::Constant(!sign));
+                }
+            }
+        }
+    }
+    Some(if step { IntegerComparison::Step(guard) } else { IntegerComparison::Field(guard) })
 }
