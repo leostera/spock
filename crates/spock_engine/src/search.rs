@@ -116,6 +116,29 @@ struct Found {
     kept: Vec<(StateId, u64, Vec<Word>)>,
 }
 
+impl Found {
+    /// Count every generated successor, including duplicates. `at` starts at zero for
+    /// each parent. `generated` already counts the earlier parents on this worker.
+    fn memory_sample_due(&self, at: u32) -> bool {
+        self.generated.wrapping_add(u64::from(at)) & 0xff == 0xff
+    }
+}
+
+#[test]
+fn memory_sampling_counts_successors_across_parents() {
+    let mut found = Found::default();
+    let mut samples = Vec::new();
+    for count in [1u32, 253, 3, 600] {
+        for at in 0..count {
+            if found.memory_sample_due(at) {
+                samples.push(found.generated + u64::from(at) + 1);
+            }
+        }
+        found.generated += u64::from(count);
+    }
+    assert_eq!(samples, [256, 512, 768]);
+}
+
 /// A worker's way to a state's seen-set entry: the state itself, or under a symmetry the
 /// state and then its key (RFD0007).
 #[derive(Default)]
@@ -3110,6 +3133,14 @@ impl<'s> Look<'_, '_, '_, 's> {
                 self.look(heap, at, entry, hash)
             };
             let event = match res {
+                Ok(Flow::Go)
+                    if self.shared.budget.max_bytes.is_some()
+                        && self.found.memory_sample_due(at)
+                        && !self.shared.check_memory(0) =>
+                {
+                    self.level.cut.fetch_min(self.p, Ordering::Relaxed);
+                    None
+                }
                 Ok(Flow::Go) => continue,
                 Ok(Flow::Stop) => None,
                 Ok(Flow::Problem(problem)) => Some((at, problem)),
@@ -3173,10 +3204,6 @@ impl<'s> Look<'_, '_, '_, 's> {
             if let Some(max) = shared.max_generated
                 && shared.generated_count.fetch_add(1, Ordering::Relaxed) + 1 > max
             {
-                level.cut.fetch_min(p, Ordering::Relaxed);
-                return Ok(Flow::Stop);
-            }
-            if shared.budget.max_bytes.is_some() && (at & 0xff) == 0 && !shared.check_memory(0) {
                 level.cut.fetch_min(p, Ordering::Relaxed);
                 return Ok(Flow::Stop);
             }
@@ -3256,10 +3283,6 @@ impl<'s> Look<'_, '_, '_, 's> {
         if let Some(max) = shared.max_generated
             && shared.generated_count.fetch_add(1, Ordering::Relaxed) + 1 > max
         {
-            level.cut.fetch_min(p, Ordering::Relaxed);
-            return Ok(Flow::Stop);
-        }
-        if shared.budget.max_bytes.is_some() && (at & 0xff) == 0 && !shared.check_memory(0) {
             level.cut.fetch_min(p, Ordering::Relaxed);
             return Ok(Flow::Stop);
         }
@@ -3372,10 +3395,6 @@ impl<'s> Look<'_, '_, '_, 's> {
         if let Some(max) = shared.max_generated
             && shared.generated_count.fetch_add(1, Ordering::Relaxed) + 1 > max
         {
-            level.cut.fetch_min(p, Ordering::Relaxed);
-            return Ok(Flow::Stop);
-        }
-        if shared.budget.max_bytes.is_some() && (at & 0xff) == 0 && !shared.check_memory(0) {
             level.cut.fetch_min(p, Ordering::Relaxed);
             return Ok(Flow::Stop);
         }
