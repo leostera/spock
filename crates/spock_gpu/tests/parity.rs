@@ -2997,25 +2997,25 @@ fn parity_slush_small_and_boulanger_gpu_unlocked() {
     let opts = Options::default();
     let cpu = cpu_check(&slush, &opts);
     assert_eq!(cpu.distinct, 274_678);
-    let metal = match gpu_check(&slush, &opts, Backend::Metal).expect("slush metal") {
+    let gpu = match gpu_check(&slush, &opts, Backend::Auto).expect("slush gpu") {
         GpuCheckResult::Checked { report, .. } => report,
         GpuCheckResult::Ineligible(reason) => panic!("slush small ineligible: {reason}"),
     };
-    assert_eq!(outcome_tag(&cpu.outcome), outcome_tag(&metal.outcome));
-    assert_eq!(cpu.distinct, metal.distinct);
-    assert_eq!(cpu.generated, metal.generated);
-    assert_eq!(cpu.depth, metal.depth);
+    assert_eq!(outcome_tag(&cpu.outcome), outcome_tag(&gpu.outcome));
+    assert_eq!(cpu.distinct, gpu.distinct);
+    assert_eq!(cpu.generated, gpu.generated);
+    assert_eq!(cpu.depth, gpu.depth);
 
     // 2. Boulanger (three_procs): `WideSet` over `Set<Int>` const-set `if` & `- {i}` unlocks GPU.
     let boul = load_spec("boulanger.spock", Some("three_procs"));
-    let metal = match gpu_check(&boul, &opts, Backend::Metal).expect("boulanger metal") {
+    let gpu = match gpu_check(&boul, &opts, Backend::Auto).expect("boulanger gpu") {
         GpuCheckResult::Checked { report, .. } => report,
         GpuCheckResult::Ineligible(reason) => panic!("boulanger three_procs ineligible: {reason}"),
     };
-    assert_eq!(outcome_tag(&metal.outcome), "Ok");
-    assert_eq!(metal.distinct, 7_866_982);
-    assert_eq!(metal.generated, 63_482_135);
-    assert_eq!(metal.depth, 84);
+    assert_eq!(outcome_tag(&gpu.outcome), "Ok");
+    assert_eq!(gpu.distinct, 7_866_982);
+    assert_eq!(gpu.generated, 63_482_135);
+    assert_eq!(gpu.depth, 84);
 }
 
 #[test]
@@ -3086,7 +3086,7 @@ model m { init = State::init; next = State::next; }
         "CPU must report type-invariant violation on out-of-domain 99 in Set<1..=3>, got {:?}",
         cpu_taken.outcome
     );
-    match gpu_check(&prog_taken, &Options::default(), Backend::Metal).expect("gpu check") {
+    match gpu_check(&prog_taken, &Options::default(), Backend::Auto).expect("gpu check") {
         GpuCheckResult::Ineligible(_) => {}
         GpuCheckResult::Checked { report, .. } => assert!(
             matches!(report.outcome, Outcome::Error { .. }),
