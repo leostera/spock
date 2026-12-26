@@ -2128,7 +2128,7 @@ impl Search<'_, '_> {
             ) {
                 return (temporal_error(err), ext.names.clone());
             }
-            if !fair_instances.is_empty() && ext.has_guarantees() {
+            if !fair_instances.is_empty() && ext.needs_fair_prefixes() {
                 let seeds = plan.evaluated_cycle_seeds(&eval.values(), initial);
                 fair_suffix = Some(branch::Check::new(&graph).fair_predecessors(&seeds));
             }

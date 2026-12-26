@@ -98,14 +98,15 @@ impl Properties {
         self.items.is_empty()
     }
 
-    pub(crate) fn has_guarantees(&self) -> bool {
+    /// Safety and guarantees inspect finite prefixes. General LTL searches
+    /// already enforce fairness while looking for an accepting cycle.
+    pub(crate) fn needs_fair_prefixes(&self) -> bool {
         self.items.iter().any(|prop| match &prop.kind {
-            ExtKind::GuaranteesSafety { .. } | ExtKind::GuaranteesLtl { .. } => true,
-            ExtKind::ForallVar { body, .. } => matches!(
-                body.as_ref(),
-                ForallBody::GuaranteesSafety { .. } | ForallBody::GuaranteesLtl { .. }
-            ),
-            _ => false,
+            ExtKind::ExistsVarLtl { .. } => false,
+            ExtKind::ForallVar { body, .. } => {
+                !matches!(body.as_ref(), ForallBody::Ltl(_) | ForallBody::ExistsVarLtl { .. })
+            }
+            _ => true,
         })
     }
 
@@ -115,7 +116,6 @@ impl Properties {
         property: &Property,
         outer_binders: &[(LocalId, &Domain)],
         formula: &Temporal,
-        has_model_fairness: bool,
     ) -> Result<(), Error> {
         let mut compiled_outer = Vec::with_capacity(outer_binders.len());
         for &(local, domain) in outer_binders {
@@ -123,8 +123,7 @@ impl Properties {
             compiled_outer.push((local, f));
         }
         let normalized = normalize_ext(formula);
-        let kind =
-            lower_ext_kind(program, property, &normalized, has_model_fairness, &mut self.fns)?;
+        let kind = lower_ext_kind(program, property, &normalized, &mut self.fns)?;
         self.items.push(ExtProperty {
             name: property.name.clone(),
             locals: property.locals.len(),
@@ -217,7 +216,6 @@ fn lower_ext_kind(
     program: &mut Program,
     property: &Property,
     formula: &Temporal,
-    has_model_fairness: bool,
     fns: &mut Vec<(FnId, usize, usize)>,
 ) -> Result<ExtKind, Error> {
     match formula {
@@ -254,9 +252,7 @@ fn lower_ext_kind(
                 .at(property.span));
             }
             let binders = compile_temporal_binders(program, property, &raw_binders, fns);
-            // A bad finite prefix may have no fair infinite extension. Use
-            // the fair product search in that case, just as for forall_var.
-            if !has_model_fairness && let Some(spec) = decompose_safety(&inner) {
+            if let Some(spec) = decompose_safety(&inner) {
                 let spec_fns = compile_safety_spec(program, property, &spec, false, fns);
                 Ok(ExtKind::ExistsVarSafety { binders, spec: spec_fns })
             } else {
@@ -273,7 +269,6 @@ fn lower_ext_kind(
                 program,
                 property,
                 &inner,
-                has_model_fairness,
                 fns,
             )?;
             Ok(ExtKind::ForallVar { binders, body: Box::new(body) })
@@ -290,7 +285,6 @@ fn lower_forall_body(
     program: &mut Program,
     property: &Property,
     formula: &Temporal,
-    has_model_fairness: bool,
     fns: &mut Vec<(FnId, usize, usize)>,
 ) -> Result<ForallBody, Error> {
     match formula {
@@ -326,9 +320,7 @@ fn lower_forall_body(
                 .at(property.span));
             }
             let binders = compile_temporal_binders(program, property, &raw_binders, fns);
-            // A bad finite prefix may have no fair infinite extension. Use
-            // the fair product search in that case, just as for forall_var.
-            if !has_model_fairness && let Some(spec) = decompose_safety(&inner) {
+            if let Some(spec) = decompose_safety(&inner) {
                 let spec_fns = compile_safety_spec(program, property, &spec, false, fns);
                 Ok(ForallBody::ExistsVarSafety { binders, spec: spec_fns })
             } else {
@@ -342,9 +334,7 @@ fn lower_forall_body(
         ))
         .at(property.span)),
         _ => {
-            // Pure safety fast path when model has no fairness; with model fairness, use the
-            // full LTL product checker so fairness is respected on every behavior.
-            if !has_model_fairness && let Some(spec) = decompose_safety(formula) {
+            if let Some(spec) = decompose_safety(formula) {
                 let spec_fns = compile_safety_spec(program, property, &spec, false, fns);
                 return Ok(ForallBody::Safety(spec_fns));
             }

@@ -293,7 +293,7 @@ impl<'a> StateView<'a> {
 pub(crate) struct ModelFair<'a> {
     pub instances: &'a [FairInstance],
     pub values: Option<&'a Values<'a>>,
-    /// Visible states admitting fair continuations, for guarantees monitors only.
+    /// Visible states admitting fair continuations, for finite-prefix checks.
     pub suffix: Option<&'a [bool]>,
 }
 

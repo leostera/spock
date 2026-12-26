@@ -1215,6 +1215,58 @@ fn forall_var_liveness_pass_and_fail_with_model_fairness() {
 }
 
 #[test]
+fn quantified_safety_checks_fair_prefixes_and_hidden_stutters() {
+    // From 0 there is a fair continuation via 2. From 1 no continuation
+    // can take the continuously enabled ack. Hidden steps cannot take it.
+    let src = r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action bad_init() -> State { Self { x: 1 } }
+            action go(self, n: Int) -> State { Self { x: n } }
+            action next(self) -> State {
+                if self.x == 0 { any { self.go(1), self.go(2) } } else { self }
+            }
+            action ack(self) -> State { require self.x != 2; self.go(2) }
+        }
+        fn all_good() -> Temporal {
+            forall_var a: Bool { always(fn(s: State) { s.x != 1 || a }) }
+        }
+        fn some_good() -> Temporal {
+            exists_var h: Bool { always(fn(s: State) { s.x != 1 && h }) }
+        }
+        fn nested() -> Temporal {
+            forall_var a: Bool {
+                exists_var h: Bool { always(fn(s: State) { s.x != 1 && h == a }) }
+            }
+        }
+        fn empty() -> Temporal {
+            exists_var h in 0..0 { always(fn(s: State) { h == 0 }) }
+        }
+        fn stutter() -> Temporal {
+            forall_var a: Bool { always(fn(s: State, t: State) { after(a) == a }) }
+        }
+        fn failed() -> Temporal {
+            exists_var h: Bool { always(fn(s: State) { s.x != 2 && h }) }
+        }
+        model fair { init = State::init; next = State::next; fairness = [strongly_fair(State::ack)]; properties = [all_good, some_good, nested]; }
+        model stuck { ..fair; init = State::bad_init; properties = [empty, all_good, some_good, nested]; }
+        model counter { ..fair; properties = [stutter]; }
+        model failed_m { ..fair; properties = [failed]; }
+        model empty_m { ..fair; properties = [empty]; }
+    "#;
+    for model in ["fair", "stuck"] {
+        assert_eq!(run_both_backends(src, model).outcome, Outcome::Ok);
+    }
+    for (model, depth) in [("counter", 2), ("failed_m", 2), ("empty_m", 1)] {
+        assert!(matches!(
+            run_both_backends(src, model).outcome,
+            Outcome::TemporalViolated { ending: Ending::Prefix, ref trace, .. } if trace.len() == depth
+        ));
+    }
+}
+
+#[test]
 fn forall_var_nested_and_de_morgan_duality() {
     let src = r#"
         struct State { x: Int }

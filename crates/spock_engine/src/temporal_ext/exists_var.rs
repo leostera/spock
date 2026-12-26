@@ -39,9 +39,10 @@ pub(crate) fn check_safety(
         DomainProduct::build(binders, args, &mut env, MAX_BELIEF_DOMAIN)?
     };
     let k = dom.len;
+    // A finite failure is relevant exactly when the visible prefix can be
+    // continued fairly. This also applies to an empty hidden domain.
     if k == 0 {
-        // Empty hidden domain: `\EE x in {} . F` is false at every initial state.
-        if let Some(&u0) = view.initial.first() {
+        if let Some(&u0) = view.initial.iter().find(|&&u| ctx.fair.admits_suffix(view, u)) {
             return Ok(Some(ExtFailure {
                 states: vec![view.visible_state(u0)],
                 ending: ExtEnding::Prefix,
@@ -62,6 +63,9 @@ pub(crate) fn check_safety(
 
     // Initial states: `B_0 = close(u0, { x | Init(u0, x) && Inv(u0, x) })`.
     for &u0 in view.initial {
+        if !ctx.fair.admits_suffix(view, u0) {
+            continue;
+        }
         let b0_raw = cache.init_set(u0, view, args, ctx)?;
         let b0 = cache.close(u0, b0_raw, view, args, ctx)?;
         if b0.is_empty() {
@@ -84,6 +88,9 @@ pub(crate) fn check_safety(
     // `StutterReach` at `u`, visible stutters `u -> u` leave `B` unchanged (no stutter edges needed).
     while let Some((p_idx, u, b)) = queue.pop_front() {
         for &v in view.graph.successors(u) {
+            if !ctx.fair.admits_suffix(view, v) {
+                continue;
+            }
             let b_next_raw = cache.step_raw(u, v, &b, view, args, ctx)?;
             let b_next = cache.close(v, b_next_raw, view, args, ctx)?;
             if b_next.is_empty() {

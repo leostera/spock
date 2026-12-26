@@ -130,7 +130,7 @@ fn check_safety(
     let mut queue = VecDeque::new();
 
     for &u in initial {
-        if !visited[u as usize] {
+        if !visited[u as usize] && ctx.fair.admits_suffix(&view, u) {
             for x in 0..dom.len {
                 dom.write_pre(x, args);
                 if !ctx.eval_spec_init(&view, spec, u, args)? {
@@ -151,7 +151,7 @@ fn check_safety(
         for x in 0..sources {
             for (v, _) in graph.steps(u) {
                 let new = !visited[v as usize];
-                if !new && spec.step.is_none() {
+                if (!new && spec.step.is_none()) || !ctx.fair.admits_suffix(&view, v) {
                     continue;
                 }
                 for y in 0..dom.len {

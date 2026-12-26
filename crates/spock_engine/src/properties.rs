@@ -149,7 +149,6 @@ pub(crate) fn lower(program: &Program) -> Result<Lowered<'_>, Error> {
     let mut live = Live::default();
     let mut temporal_ext = temporal_ext::Properties::default();
     let mut probability = Vec::new();
-    let has_fairness = !program.model.fairness.is_empty();
     for property in properties {
         if let Temporal::Probability(op, f) = property.formula {
             probability.push((property.name.as_str(), op, f));
@@ -168,7 +167,7 @@ pub(crate) fn lower(program: &Program) -> Result<Lowered<'_>, Error> {
         let mut has_ext = false;
         for (binders, formula) in parts {
             if formula.contains_temporal_ext() {
-                temporal_ext.add_part(&mut lowered, property, &binders, formula, has_fairness)?;
+                temporal_ext.add_part(&mut lowered, property, &binders, formula)?;
                 has_ext = true;
                 continue;
             }
