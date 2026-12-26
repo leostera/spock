@@ -177,62 +177,86 @@ pub(crate) fn check_ltl(
     // type for every hidden assignment before pruning any automaton branch.
     let mut constants = HashMap::new();
     let hidden = view.prod.map_or(1, |dom| dom.len);
-    let states = match checks.domain {
+    let mut states = match checks.domain {
         Some(f) => live::domain(&mut ctx.env((ctx.words)(0)), f, args)?,
         None => Vec::new(),
     };
     // Keep the joint truth table even when State × hidden is larger
     // than the hidden domain limit. The entry budget below bounds the
     // actual allocation. A constancy check alone loses correlations.
+    const MAX_TABLE_ENTRIES: usize = 1 << 22;
+    let required_states = planner
+        .states
+        .iter()
+        .filter(|(p, _)| {
+            matches!(checks.atoms.get(&p.f), Some(AtomCheck::Independent | AtomCheck::Finite(_)))
+        })
+        .count();
+    // A probe may be the only reason to enumerate State. Preserve the
+    // hidden-only representation if expanding mandatory rows would overflow.
+    if !checks.required_domain
+        && (states.len() * hidden).saturating_mul(required_states) > MAX_TABLE_ENTRIES
+    {
+        states.clear();
+    }
     let width = states.len().max(1);
     let rows = hidden * width;
-    // A row is (hidden assignment, State). Bound the total number of
-    // predicate evaluations and table entries before allocating any tables.
-    // A missing finite State domain or a partial step has no pair table.
-    const MAX_TABLE_ENTRIES: usize = 1 << 22;
     let pairs = if states.is_empty() { 0 } else { rows.saturating_mul(rows) };
-    let tabulated = |predicates: &[(Pred, String)]| {
-        predicates.iter().filter(|(p, _)| checks.atoms.contains_key(&p.f)).count()
-    };
-    let state_entries = rows.saturating_mul(tabulated(&planner.states));
+    let state_entries = rows.saturating_mul(required_states);
     // Uniform steps have one value on every distinct pair, regardless of domain size.
     let dense_steps = planner
         .steps
         .iter()
         .filter(|(p, _)| matches!(checks.atoms.get(&p.f), Some(AtomCheck::Finite(_))))
         .count();
-    if state_entries.saturating_add(pairs.saturating_mul(dense_steps)) > MAX_TABLE_ENTRIES {
+    let required = state_entries.saturating_add(pairs.saturating_mul(dense_steps));
+    let Some(mut remaining) = MAX_TABLE_ENTRIES.checked_sub(required) else {
         return Err(Error::new(
             "guarantees continuation truth tables exceed the finite product limit",
         ));
-    }
+    };
+    // Reserve a whole probe, including the cost of a failed attempt. Never
+    // cache a speculative error or retain a partial table as evidence.
+    let mut reserve_probe = |entries: usize| {
+        if entries > remaining {
+            return false;
+        }
+        remaining -= entries;
+        true
+    };
     let mut tables = vec![None; planner.states.len()];
-    for (idx, (pred, _)) in planner.states.iter().enumerate() {
+    'state: for (idx, (pred, _)) in planner.states.iter().enumerate() {
         let Some(check) = checks.atoms.get(&pred.f) else { continue };
+        let probe = matches!(check, AtomCheck::Probe(_));
+        if probe && (states.is_empty() || !reserve_probe(rows)) {
+            continue;
+        }
         let mut args = pred.args.clone();
-        view.fill_pre(0, &mut args);
-        let val = ctx.eval_state_bool(pred.f, 0, &args)?;
         let mut table = Vec::with_capacity(rows);
         match check {
             AtomCheck::Independent => {
                 for x in 0..hidden {
                     view.fill_pre(x as u32, &mut args);
-                    let value = if x == 0 { val } else { ctx.eval_state_bool(pred.f, 0, &args)? };
+                    let value = ctx.eval_state_bool(pred.f, 0, &args)?;
                     table.extend(std::iter::repeat_n(value, width));
                 }
             }
-            AtomCheck::Finite(predicate) => {
+            AtomCheck::Finite(predicate) | AtomCheck::Probe(predicate) => {
                 args.insert(0, Word::FALSE);
                 for x in 0..hidden {
                     view.fill_pre(x as u32, &mut args[1..]);
                     for &state in &states {
                         args[0] = state;
-                        let value = ctx.eval_const_bool(*predicate, &args)?;
-                        table.push(value);
+                        match ctx.eval_const_bool(*predicate, &args) {
+                            Ok(value) => table.push(value),
+                            Err(_) if probe => continue 'state,
+                            Err(err) => return Err(err),
+                        }
                     }
                 }
             }
         }
+        let Some(&val) = table.first() else { continue };
         if table.iter().any(|&v| v != val) {
             tables[idx] = Some(table);
             continue;
@@ -240,15 +264,20 @@ pub(crate) fn check_ltl(
         constants.insert(Atom { step: false, pred: idx as u32 }, val);
     }
     let mut step_tables = vec![StepTable::Partial; planner.steps.len()];
-    for (idx, (pred, _)) in planner.steps.iter().enumerate() {
+    'step: for (idx, (pred, _)) in planner.steps.iter().enumerate() {
         let atom = Atom { step: true, pred: idx as u32 };
-        match checks.atoms.get(&pred.f) {
+        let check = checks.atoms.get(&pred.f);
+        let probe = matches!(check, Some(AtomCheck::Probe(_)));
+        if probe && !reserve_probe(pairs) {
+            continue;
+        }
+        match check {
             Some(AtomCheck::Independent) => {
                 let val = ctx.eval_step_bool(pred.f, 0, 0, &pred.args)?;
                 constants.insert(atom, val);
                 step_tables[idx] = StepTable::Uniform(val);
             }
-            Some(AtomCheck::Finite(predicate)) if pairs != 0 => {
+            Some(AtomCheck::Finite(predicate) | AtomCheck::Probe(predicate)) if pairs != 0 => {
                 let mut args = vec![Word::FALSE; 2];
                 args.extend_from_slice(&pred.args);
                 let mut values = vec![false; pairs];
@@ -270,7 +299,11 @@ pub(crate) fn check_ltl(
                                     continue;
                                 }
                                 args[1] = t;
-                                let value = ctx.eval_const_bool(*predicate, &args)?;
+                                let value = match ctx.eval_const_bool(*predicate, &args) {
+                                    Ok(value) => value,
+                                    Err(_) if probe => continue 'step,
+                                    Err(err) => return Err(err),
+                                };
                                 values[x * rows + y] = value;
                                 constant &= *first.get_or_insert(value) == value;
                             }

@@ -48,6 +48,8 @@ pub(crate) enum AtomCheck {
     Independent,
     /// Evaluate on the full state type (pairs of distinct states for step atoms).
     Finite(FnId),
+    /// Usable only if every evaluation on the finite domain succeeds.
+    Probe(FnId),
 }
 
 type Fields = std::collections::BTreeMap<Vec<u32>, (i128, i128)>;
@@ -56,6 +58,8 @@ type Fields = std::collections::BTreeMap<Vec<u32>, (i128, i128)>;
 pub(crate) struct AtomChecks {
     /// One canonical enumeration of State, shared by all atoms on both sides.
     pub domain: Option<FnId>,
+    /// A speculative atom alone must not force expansion of hidden-only tables.
+    pub required_domain: bool,
     pub atoms: HashMap<FnId, AtomCheck>,
     /// Total predicates that share a valuation within one label.
     pub(super) integer: HashMap<FnId, IntegerGuard>,
@@ -635,6 +639,46 @@ fn build_exists_state_fn(
     f
 }
 
+/// Restrict speculative evaluation to scalar expressions. A finite input
+/// domain does not bound the cost of recursion, actions or building collections.
+fn scalar_probe(program: &Program, root: FnId) -> bool {
+    let mut pending = vec![root];
+    let mut seen = HashSet::new();
+    while let Some(f) = pending.pop() {
+        if !seen.insert(f) {
+            continue;
+        }
+        let function = &program.fns[f.index()];
+        if function.recursive {
+            return false;
+        }
+        let mut scalar = true;
+        function.body.visit(&mut |e| match &e.kind {
+            ExprKind::Bool(_)
+            | ExprKind::Int(_)
+            | ExprKind::Atom(..)
+            | ExprKind::Const(_)
+            | ExprKind::Local(_)
+            | ExprKind::Field(..)
+            | ExprKind::Component(..)
+            | ExprKind::If { .. }
+            | ExprKind::Let { .. }
+            | ExprKind::Unary(..) => {}
+            ExprKind::Binary(..)
+                if matches!(
+                    program.ty(e.ty),
+                    Type::Bool | Type::Nat | Type::Int | Type::Range { .. }
+                ) => {}
+            ExprKind::Call(g, _) => pending.push(*g),
+            _ => scalar = false,
+        });
+        if !scalar {
+            return false;
+        }
+    }
+    true
+}
+
 /// Lower a plain LTL formula. Only `guarantees` needs unrestricted continuation checks.
 fn lower_ltl(
     program: &mut Program,
@@ -660,6 +704,7 @@ fn lower_ltl(
             if matches!(test, Some(IntegerComparison::Constant(_))) {
                 // Even an identically true step needs a distinct successor.
                 if finite && properties::level(&atom) == Level::Step {
+                    checks.required_domain = true;
                     checks.domain.get_or_insert_with(|| {
                         let ty = program.intern(Type::Def(program.state));
                         add_domain_fn(program, property, &Domain::Type(ty), fns)
@@ -688,13 +733,14 @@ fn lower_ltl(
                 }
                 _ => {}
             }
-            // Even a predicate independent of the visible state may
-            // be partial in a hidden value. Keep those predicates lazy.
-            if !total && Hoist::new(program).function_fails(f) {
+            // A syntactically partial predicate can be total on every typed
+            // input. Even hidden-only probes must cover all assignments.
+            let probe = !total && Hoist::new(program).function_fails(f);
+            if probe && (!finite || !scalar_probe(program, f)) {
                 continue;
             }
             let step = properties::level(&atom) == Level::Step;
-            if !step && !fn_reads_state(program, f) {
+            if !probe && !step && !fn_reads_state(program, f) {
                 checks.atoms.insert(f, AtomCheck::Independent);
                 continue;
             }
@@ -704,12 +750,13 @@ fn lower_ltl(
             // A constant step can still require a distinct endpoint. Even
             // then we need to know whether the alphabet is a singleton.
             if finite {
+                checks.required_domain |= !probe;
                 checks.domain.get_or_insert_with(|| {
                     let ty = program.intern(Type::Def(program.state));
                     add_domain_fn(program, property, &Domain::Type(ty), fns)
                 });
             }
-            if step {
+            if step && !probe {
                 // A hidden binder may change across an edge even on a visible stutter.
                 let mut visiting = HashSet::new();
                 if !(0..program.fns[f.index()].params)
@@ -727,7 +774,9 @@ fn lower_ltl(
                 FnId(u32::try_from(program.fns.len()).expect("fewer than 2^32 functions"));
             program.fns.push(program.fns[f.index()].clone());
             fns.push((predicate, 0, (if step { 2 } else { 1 }) + property.locals.len()));
-            checks.atoms.insert(f, AtomCheck::Finite(predicate));
+            let check =
+                if probe { AtomCheck::Probe(predicate) } else { AtomCheck::Finite(predicate) };
+            checks.atoms.insert(f, check);
         }
     }
     result

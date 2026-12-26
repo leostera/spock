@@ -2767,3 +2767,64 @@ fn guarantees_remainder_guards_respect_sign_and_partial_periods() {
         }
     }
 }
+
+#[test]
+fn guarantees_accepts_a_probe_only_after_every_finite_input_succeeds() {
+    let src = r#"
+        struct State { b: Bool }
+        impl State {
+            action init() -> State { Self { b: false } }
+            action stay(self) -> State { self }
+            action flip(self) -> State { Self { b: !self.b } }
+        }
+        fn env() -> Temporal { always(fn(s: State) { true }) }
+        fn reject() -> Temporal { always(fn(s: State) { false }) }
+        fn impossible() -> Temporal {
+            eventually(fn(s: State) { s.b && !s.b && 1 / 0 == 0 })
+        }
+        // Equal pairs use the signed stutter value, never the step body.
+        fn never_changes() -> Temporal {
+            eventually(fn(s: State, t: State) { s.b == t.b && 1 / 0 == 0 })
+        }
+        fn bad_state() -> Temporal { guarantees(env(), impossible()) }
+        fn bad_step() -> Temporal { guarantees(env(), never_changes()) }
+        fn empty_state() -> Temporal { guarantees(impossible(), reject()) }
+        fn empty_step() -> Temporal { guarantees(never_changes(), reject()) }
+        fn move_off_graph() -> Temporal {
+            guarantees(env(), eventually(fn(s: State, t: State) {
+                s.b != t.b || 1 / 0 == 0
+            }))
+        }
+        fn joint() -> Temporal {
+            guarantees(env(), always(fn(s: State) { !s.b }) &&
+                eventually(fn(s: State) { s.b || (s.b && 1 / 0 == 0) }))
+        }
+        fn demanded() -> Temporal {
+            guarantees(env(), always(fn(s: State, t: State) { s.b || 1 / 0 == 0 }) &&
+                eventually(fn(s: State) { true }))
+        }
+        model ok {
+            init = State::init; next = State::stay;
+            properties = [empty_state, empty_step, move_off_graph];
+        }
+        model bad1 { ..ok; properties = [bad_state]; }
+        model bad2 { ..ok; properties = [bad_step]; }
+        model bad3 { ..ok; properties = [joint]; }
+        model error { ..ok; next = State::flip; properties = [demanded]; }
+    "#;
+    assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
+    for model in ["bad1", "bad2", "bad3"] {
+        assert!(
+            matches!(
+                run_both_backends(src, model).outcome,
+                Outcome::TemporalViolated { ending: Ending::Prefix, ref trace, .. } if trace.len() == 1
+            ),
+            "{model}"
+        );
+    }
+    // An unsuccessful probe must not mask an error on the observed edge.
+    assert!(matches!(
+        run_both_backends(src, "error").outcome,
+        Outcome::Error { ref message, .. } if message.contains("division by zero")
+    ));
+}
