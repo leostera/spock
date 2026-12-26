@@ -2628,3 +2628,56 @@ fn guarantees_keeps_joint_truth_tables_for_large_hidden_products() {
         assert_eq!(run_both_backends(src, model).outcome, Outcome::Ok);
     }
 }
+#[test]
+fn integer_state_orders_share_bounds_and_exclusions() {
+    // "holes" requires x == y == 4. Alternating excluded values can force
+    // more than two rounds of propagation across two fields.
+    // "branch" must discard the x < y alternative of != and try x > y.
+    let src = r#"
+        struct State { x: Int, y: Int, z: Int }
+        impl State {
+            action init() -> State { Self { x: 0, y: 0, z: 0 } }
+            action next(self) -> State { self }
+        }
+        fn cycle() -> Temporal {
+            guarantees(fn(s: State) { true }, always(fn(s: State) { s.x <= s.y }) &&
+                always(fn(s: State) { s.y <= s.z }) && eventually(fn(s: State) { s.z < s.x }))
+        }
+        fn empty() -> Temporal {
+            guarantees(fn(s: State) { s.x <= s.y } && fn(s: State) { s.y <= s.z } &&
+                fn(s: State) { s.z < s.x }, fn(s: State) { false })
+        }
+        fn tied() -> Temporal {
+            guarantees(fn(s: State) { true }, always(fn(s: State) { s.x == s.y }) &&
+                eventually(fn(s: State) { s.x != s.y }))
+        }
+        fn holes() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State) {
+                s.x == s.y && s.x >= 0 && s.x <= 4 && s.x != 1 && s.x != 3 && s.y != 0 && s.y != 2
+            }))
+        }
+        fn exhausted() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State) {
+                s.x == s.y && s.x >= 0 && s.x <= 3 && s.x != 1 && s.x != 3 && s.y != 0 && s.y != 2
+            }))
+        }
+        fn branch() -> Temporal {
+            guarantees(fn(s: State) { true }, always(fn(s: State) { s.x >= s.y }) &&
+                eventually(fn(s: State) { s.x != s.y }))
+        }
+        model good { init=State::init; next=State::next; properties=[empty,holes,branch]; }
+        model strict { ..good; properties=[cycle]; }
+        model equal { ..good; properties=[tied]; }
+        model capped { ..good; properties=[exhausted]; }
+    "#;
+    assert_eq!(run_both_backends(src, "good").outcome, Outcome::Ok);
+    for model in ["strict", "equal", "capped"] {
+        assert!(
+            matches!(
+                run_both_backends(src, model).outcome,
+                Outcome::TemporalViolated { ending: Ending::Prefix, .. }
+            ),
+            "{model}"
+        );
+    }
+}

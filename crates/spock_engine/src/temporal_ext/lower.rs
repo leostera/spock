@@ -655,12 +655,13 @@ fn lower_ltl(
                 checks.atoms.insert(f, AtomCheck::Independent);
                 continue;
             }
+            let total = test.is_some();
             if let Some(IntegerComparison::Field(guard)) = test {
                 checks.integer.insert(f, guard);
             }
             // Even a predicate independent of the visible state may
             // be partial in a hidden value. Keep those predicates lazy.
-            if Hoist::new(program).function_fails(f) {
+            if !total && Hoist::new(program).function_fails(f) {
                 continue;
             }
             let step = properties::level(&atom) == Level::Step;

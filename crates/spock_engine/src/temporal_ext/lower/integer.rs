@@ -33,8 +33,14 @@ pub(in crate::temporal_ext) struct IntegerGuard {
 }
 
 impl IntegerGuard {
-    /// The lower bound followed by the interior cuts represents every
-    /// comparison profile. Booleans have domain 0..=1.
+    /// A relation can change truth within a literal interval. Callers
+    /// enumerating independent projection profiles must exclude these.
+    pub(in crate::temporal_ext) fn has_relations(&self) -> bool {
+        self.condition.has_relations()
+    }
+
+    /// For guards without relations the lower bound followed by the
+    /// interior cuts represents every profile. Booleans have domain 0..=1.
     pub(in crate::temporal_ext) fn axes(
         &self,
     ) -> impl Iterator<Item = (bool, &[u32], i128, i128, &[i128])> {
@@ -86,14 +92,40 @@ impl IntegerGuard {
 enum Condition {
     Constant(bool),
     Test { axis: usize, k: i128, orders: u64 },
+    Relation { left: usize, right: usize, orders: u64 },
     Not(Box<Self>),
     Junction { all: bool, parts: Vec<Self> },
 }
 
+fn matches_order(x: i128, y: i128, orders: u64) -> bool {
+    let order = if x < y {
+        LT
+    } else if x == y {
+        EQ
+    } else {
+        GT
+    };
+    orders & order != 0
+}
+
+fn signed_orders(orders: u64, sign: bool) -> u64 {
+    if sign { orders } else { !orders & (LT | EQ | GT) }
+}
+
 impl Condition {
+    fn has_relations(&self) -> bool {
+        match self {
+            Self::Constant(_) | Self::Test { .. } => false,
+            Self::Relation { .. } => true,
+            Self::Not(p) => p.has_relations(),
+            Self::Junction { parts, .. } => parts.iter().any(Self::has_relations),
+        }
+    }
+
     fn branches(&self, sign: bool) -> bool {
         match self {
             Self::Constant(_) | Self::Test { .. } => false,
+            Self::Relation { orders, .. } => signed_orders(*orders, sign) == (LT | GT),
             Self::Not(p) => p.branches(!sign),
             Self::Junction { all, parts } => *all != sign || parts.iter().any(|p| p.branches(sign)),
         }
@@ -105,16 +137,9 @@ impl Condition {
             Self::Not(p) => !p.holds(value),
             Self::Junction { all: true, parts } => parts.iter().all(|p| p.holds(value)),
             Self::Junction { all: false, parts } => parts.iter().any(|p| p.holds(value)),
-            Self::Test { axis, k, orders } => {
-                let v = value(*axis);
-                let order = if v < *k {
-                    LT
-                } else if v == *k {
-                    EQ
-                } else {
-                    GT
-                };
-                orders & order != 0
+            Self::Test { axis, k, orders } => matches_order(value(*axis), *k, *orders),
+            Self::Relation { left, right, orders } => {
+                matches_order(value(*left), value(*right), *orders)
             }
         }
     }
@@ -139,10 +164,13 @@ impl Condition {
                 code.push(Instruction::Test {
                     axis: axes[*axis],
                     k: *k,
-                    orders: if sign { *orders } else { !*orders },
+                    orders: signed_orders(*orders, sign),
                     next,
                 });
                 code.len() - 1
+            }
+            Self::Relation { left, right, orders } => {
+                emit_relation(code, axes[*left], axes[*right], signed_orders(*orders, sign), next)
             }
             Self::Junction { all, parts } if *all == sign => {
                 // These predicates are total. Apply deterministic restrictions
@@ -181,7 +209,46 @@ enum Instruction {
     Accept,
     Reject,
     Test { axis: usize, k: i128, orders: u64, next: usize },
+    Order { bound: Bound, next: usize },
     Either(usize, usize),
+}
+
+/// lower + (strict ? 1 : 0) <= upper
+#[derive(Clone, Copy)]
+struct Bound {
+    lower: usize,
+    upper: usize,
+    strict: bool,
+}
+
+fn emit_relation(
+    code: &mut Vec<Instruction>,
+    left: usize,
+    right: usize,
+    orders: u64,
+    next: usize,
+) -> usize {
+    let mut edge = |lower, upper, strict, next| {
+        code.push(Instruction::Order { bound: Bound { lower, upper, strict }, next });
+        code.len() - 1
+    };
+    match orders {
+        LT => edge(left, right, true, next),
+        GT => edge(right, left, true, next),
+        EQ => {
+            let back = edge(right, left, false, next);
+            edge(left, right, false, back)
+        }
+        x if x == (LT | EQ) => edge(left, right, false, next),
+        x if x == (GT | EQ) => edge(right, left, false, next),
+        x if x == (LT | GT) => {
+            let less = edge(left, right, true, next);
+            let greater = edge(right, left, true, next);
+            code.push(Instruction::Either(less, greater));
+            code.len() - 1
+        }
+        _ => unreachable!("signed field comparison"),
+    }
 }
 
 struct Domain {
@@ -216,17 +283,69 @@ impl Domain {
     }
 }
 
+/// Increase each field to the least value allowed by every predecessor.
+/// Each update is necessary in any solution. Without a skipped exclusion,
+/// N successive improving rounds imply a cycle containing a strict edge.
+/// A non-strict cycle can still advance across holes in the domains. Reset
+/// the round count at such a jump. Each hole is crossed at most once.
+fn consistent(domains: &[Domain], bounds: &[Bound]) -> bool {
+    if bounds.is_empty() {
+        return true;
+    }
+    let mut values: Vec<_> = domains.iter().map(|d| d.lo).collect();
+    let mut rounds = 0;
+    loop {
+        let mut changed = false;
+        let mut jumped = false;
+        for &Bound { lower, upper, strict } in bounds {
+            let Some(mut required) = values[lower].checked_add(i128::from(strict)) else {
+                return false;
+            };
+            if required <= values[upper] {
+                continue;
+            }
+            let domain = &domains[upper];
+            // Exclusions are i64 literals widened to i128 before arithmetic.
+            while domain.excluded.contains(&required) {
+                jumped = true;
+                required += 1;
+            }
+            if required > domain.hi {
+                return false;
+            }
+            values[upper] = required;
+            changed = true;
+        }
+        if !changed {
+            return true;
+        }
+        rounds = if jumped { 0 } else { rounds + 1 };
+        if rounds >= domains.len() {
+            return false;
+        }
+    }
+}
+
 /// Each branch stores only its continuation and the length of the undo
 /// trail. A single path and its choices take space linear in the syntax.
 fn solve(code: &[Instruction], mut pc: usize, domains: &mut [Domain]) -> bool {
     let mut choices = Vec::new();
     let mut trail = Vec::new();
+    let mut bounds = Vec::new();
     loop {
         match code[pc] {
-            Instruction::Accept => return true,
-            Instruction::Reject => {}
+            Instruction::Accept if consistent(domains, &bounds) => return true,
+            Instruction::Accept | Instruction::Reject => {}
+            Instruction::Order { bound, next } => {
+                bounds.push(bound);
+                pc = next;
+                continue;
+            }
+            // A strict cycle already rules out every continuation. Prune
+            // it before trying any unrelated disjunctions.
+            Instruction::Either(..) if !consistent(domains, &bounds) => {}
             Instruction::Either(first, second) => {
-                choices.push((second, trail.len()));
+                choices.push((second, trail.len(), bounds.len()));
                 pc = first;
                 continue;
             }
@@ -241,7 +360,8 @@ fn solve(code: &[Instruction], mut pc: usize, domains: &mut [Domain]) -> bool {
                 }
             }
         }
-        let Some((alternative, mark)) = choices.pop() else { return false };
+        let Some((alternative, mark, bound_count)) = choices.pop() else { return false };
+        bounds.truncate(bound_count);
         while trail.len() > mark {
             let (axis, lo, hi, excluded) = trail.pop().expect("trail after choice");
             let d = &mut domains[axis];
@@ -475,10 +595,29 @@ fn formula<'a, T: Boolean>(
     }
 }
 
-/// Analyze total projections and integer literals without enumerating State.
-pub(super) fn integer_comparison(program: &Program, atom: &Temporal) -> Option<IntegerComparison> {
+fn projection(mut e: &Expr, step: bool) -> Option<Projection> {
+    let mut path = Vec::new();
+    while let ExprKind::Field(base, i) | ExprKind::Component(base, i) = &e.kind {
+        path.push(*i);
+        e = base;
+    }
+    let post = match e.kind {
+        ExprKind::Local(LocalId(0)) => false,
+        ExprKind::Local(LocalId(1)) if step => true,
+        _ => return None,
+    };
+    if path.is_empty() {
+        return None;
+    }
+    path.reverse();
+    Some(Projection { post, path })
+}
+
+/// Truth mask for all comparisons of the same two paths, including
+/// comparisons that exchange the operands.
+fn pair_orders<'a>(program: &'a Program, atom: &Temporal) -> Option<(&'a Expr, &'a Expr, u64)> {
     let mut pair = None;
-    if let Some(accepted) = formula::<u64>(program, atom, &mut |leaf| {
+    let accepted = formula::<u64>(program, atom, &mut |leaf| {
         let Leaf::Comparison(op, x, y) = leaf else {
             return None;
         };
@@ -490,10 +629,23 @@ pub(super) fn integer_comparison(program: &Program, atom: &Temporal) -> Option<I
         } else {
             None
         }
-    }) {
-        let Some((x, y)) = pair else {
-            return Some(IntegerComparison::Constant(accepted != 0));
-        };
+    })?;
+    let (x, y) = pair?;
+    Some((x, y, accepted))
+}
+
+fn axis_id(program: &Program, axes: &mut Vec<Axis>, field: &Expr, step: bool) -> Option<usize> {
+    let (lo, hi) = bounds(program, field)?;
+    let projection = projection(field, step)?;
+    Some(axes.iter().position(|a| a.projection == projection).unwrap_or_else(|| {
+        axes.push(Axis { projection, lo, hi, cuts: Vec::new() });
+        axes.len() - 1
+    }))
+}
+
+/// Analyze total projections and integer literals without enumerating State.
+pub(super) fn integer_comparison(program: &Program, atom: &Temporal) -> Option<IntegerComparison> {
+    if let Some((x, y, accepted)) = pair_orders(program, atom) {
         let possible = orders(program, x, y).unwrap_or(LT | EQ | GT);
         let matching = accepted & possible;
         if matching == 0 || matching == possible {
@@ -530,33 +682,24 @@ pub(super) fn integer_comparison(program: &Program, atom: &Temporal) -> Option<I
                 (Some(k), None) => (y, k, compare(op, (GT, EQ, LT))?),
                 _ => {
                     let possible = orders(program, x, y)?;
-                    let matches = possible & compare(op, (LT, EQ, GT))?;
-                    return (matches == 0 || matches == possible)
-                        .then_some(Condition::Constant(matches != 0));
+                    let orders = compare(op, (LT, EQ, GT))?;
+                    let matching = possible & orders;
+                    if matching == 0 || matching == possible {
+                        return Some(Condition::Constant(matching != 0));
+                    }
+                    // Relating the current and next states would require
+                    // a joint edge partition, beyond the literal cuts.
+                    if step {
+                        return None;
+                    }
+                    let left = axis_id(program, &mut axes, x, false)?;
+                    let right = axis_id(program, &mut axes, y, false)?;
+                    return Some(Condition::Relation { left, right, orders });
                 }
             },
         };
-        let (lo, hi) = bounds(program, field)?;
-        let mut e = field;
-        let mut path = Vec::new();
-        while let ExprKind::Field(base, i) | ExprKind::Component(base, i) = &e.kind {
-            path.push(*i);
-            e = base;
-        }
-        let post = match e.kind {
-            ExprKind::Local(LocalId(0)) => false,
-            ExprKind::Local(LocalId(1)) if step => true,
-            _ => return None,
-        };
-        if path.is_empty() {
-            return None;
-        }
-        path.reverse();
-        let projection = Projection { post, path };
-        let axis = axes.iter().position(|a| a.projection == projection).unwrap_or_else(|| {
-            axes.push(Axis { projection, lo, hi, cuts: Vec::new() });
-            axes.len() - 1
-        });
+        let axis = axis_id(program, &mut axes, field, step)?;
+        let (lo, hi) = (axes[axis].lo, axes[axis].hi);
         // Emit only real changes in truth. Adjacent literals may share a cut.
         let cuts = &mut axes[axis].cuts;
         if (accepted & LT != 0) != (accepted & EQ != 0) && lo < k && k <= hi {
