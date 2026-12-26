@@ -344,7 +344,7 @@ impl<'p> Hoist<'p> {
     }
 
     /// Whether a call of `f` can be an error: a recursive function can run out of depth.
-    fn function_fails(&mut self, f: FnId) -> bool {
+    pub(crate) fn function_fails(&mut self, f: FnId) -> bool {
         if let Some(fails) = self.fails.get(&f) {
             return *fails;
         }

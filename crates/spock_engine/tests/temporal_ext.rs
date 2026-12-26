@@ -1337,3 +1337,35 @@ fn guarantees_rejects_impossible_eventuality_under_forall_var() {
         Outcome::TemporalViolated { ending: Ending::Prefix, ref trace, .. } if trace.len() == 1
     ));
 }
+
+#[test]
+fn guarantees_step_constants_respect_stuttering_and_both_endpoints() {
+    let src = r#"
+        struct State { b: Bool }
+        impl State {
+            action init() -> State { Self { b: false } }
+            action next(self) -> State { self }
+        }
+        fn env() -> Temporal { always(fn(s: State) { true }) }
+        fn impossible() -> Temporal {
+            guarantees(env(), eventually(fn(s: State, t: State) { false }))
+        }
+        fn possible() -> Temporal {
+            guarantees(env(), eventually(fn(s: State, t: State) { t.b }))
+        }
+        fn stuttering() -> Temporal {
+            guarantees(env(), always(fn(s: State, t: State) { false }) &&
+                              eventually(fn(s: State) { true }))
+        }
+        model bad { init = State::init; next = State::next; properties = [impossible]; }
+        model ok { ..bad; properties = [possible, stuttering]; }
+    "#;
+
+    // A continuation may leave the reachable graph. On the actual stuttering
+    // behavior an always-step is satisfied, unlike an eventually-step.
+    assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
+    assert!(matches!(
+        run_both_backends(src, "bad").outcome,
+        Outcome::TemporalViolated { ending: Ending::Prefix, ref trace, .. } if trace.len() == 1
+    ));
+}

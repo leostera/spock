@@ -542,7 +542,8 @@ fn build_exists_state_fn(
 }
 
 /// Lowers an ordinary LTL formula (without nested extended ops) into `properties::Formula`,
-/// recording for every state atom whether it reads `self: State`.
+/// recording whether each atom reads the visible state or (for step atoms)
+/// any other parameter that could change across an edge.
 fn lower_ltl(
     program: &mut Program,
     property: &Property,
@@ -573,9 +574,20 @@ fn lower_ltl_rec(
         program.fns[f.index()].params += property.locals.len() as u32;
         fns.push((f, states as usize, property.locals.len()));
         atoms.push((formula.clone(), f));
-        if !step {
-            state_reads.insert(f, fn_reads_state(program, f));
-        }
+        // For steps, require independence of both endpoints and all captures.
+        // A hidden binder may change across an edge even on a visible stutter.
+        let reads = if step {
+            // A stutter can skip a partial predicate entirely.
+            if crate::hoist::Hoist::new(program).function_fails(f) {
+                return Formula::Atom { f, step };
+            }
+            let mut visiting = HashSet::new();
+            (0..program.fns[f.index()].params)
+                .any(|i| fn_reads_param(program, f, LocalId(i), &mut visiting))
+        } else {
+            fn_reads_state(program, f)
+        };
+        state_reads.insert(f, reads);
         return Formula::Atom { f, step };
     }
     let mut go = |p: &Temporal| lower_ltl_rec(program, property, p, fns, atoms, state_reads);

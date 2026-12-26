@@ -7,7 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use spock_ir::FnId;
 
 use crate::{
-    live::{self, Automaton, Literal, Ltl, Planner, Pred, STUTTER},
+    live::{self, Atom, Automaton, Literal, Ltl, Planner, Pred, STUTTER},
     properties::Formula,
     rt::Error,
     word::Word,
@@ -158,7 +158,7 @@ pub(crate) fn check_ltl(
     // A predicate that ignores the visible state may still read a hidden binder.
     // Fold it only if every hidden assignment agrees: an eventuality with an
     // impossible predicate has no live prefix, even inside `forall_var`.
-    let mut const_state_vals: HashMap<u32, bool> = HashMap::new();
+    let mut constants = HashMap::new();
     'pred: for (idx, (pred, _)) in planner.states.iter().enumerate() {
         if state_reads.get(&pred.f) != Some(&false) {
             continue;
@@ -174,10 +174,16 @@ pub(crate) fn check_ltl(
                 }
             }
         }
-        const_state_vals.insert(idx as u32, val);
+        constants.insert(Atom { step: false, pred: idx as u32 }, val);
     }
-    let ltl_f = fold_const_atoms(&ltl_f, &const_state_vals);
-    let ltl_g = fold_const_atoms(&ltl_g, &const_state_vals);
+    for (idx, (pred, _)) in planner.steps.iter().enumerate() {
+        if state_reads.get(&pred.f) == Some(&false) {
+            let val = ctx.eval_step_bool(pred.f, 0, 0, &pred.args)?;
+            constants.insert(Atom { step: true, pred: idx as u32 }, val);
+        }
+    }
+    let ltl_f = fold_const_atoms(&ltl_f, &constants);
+    let ltl_g = fold_const_atoms(&ltl_g, &constants);
 
     let aut_f = Automaton::new(&ltl_f);
     let aut_g = Automaton::new(&ltl_g);
@@ -249,17 +255,19 @@ pub(crate) fn check_ltl(
     Ok(None)
 }
 
-fn fold_const_atoms(ltl: &Ltl, consts: &HashMap<u32, bool>) -> Ltl {
+fn fold_const_atoms(ltl: &Ltl, consts: &HashMap<Atom, bool>) -> Ltl {
     match ltl {
         Ltl::True | Ltl::False => ltl.clone(),
-        Ltl::Lit { atom, positive, .. } if !atom.step => {
-            if let Some(&val) = consts.get(&atom.pred) {
-                if val == *positive { Ltl::True } else { Ltl::False }
-            } else {
-                ltl.clone()
+        Ltl::Lit { atom, positive, stutter } => {
+            let Some(&val) = consts.get(atom) else { return ltl.clone() };
+            let holds = val == *positive;
+            // A step literal has a separate, already signed value on stutters.
+            // Only fold when that agrees with its value on every ordinary edge.
+            if stutter.is_some_and(|s| s != holds) {
+                return ltl.clone();
             }
+            if holds { Ltl::True } else { Ltl::False }
         }
-        Ltl::Lit { .. } => ltl.clone(),
         Ltl::And(ps) => {
             let mut out = Vec::new();
             for p in ps {
