@@ -496,6 +496,58 @@ fn bounds(program: &Program, e: &Expr) -> Option<(i128, i128)> {
         }
         _ => e.ty,
     };
+    scalar_bounds(program, ty)
+}
+
+/// Scalar paths also certify that the observed State has one slot per
+/// top-level field. In particular no flattened maps are admitted here.
+pub(super) fn fields(program: &Program) -> Option<super::Fields> {
+    fn collect(
+        program: &Program,
+        ty: spock_ir::Ty,
+        path: &mut Vec<u32>,
+        active: &mut std::collections::HashSet<spock_ir::Ty>,
+        out: &mut super::Fields,
+    ) -> Option<()> {
+        if let Some(range) = scalar_bounds(program, ty) {
+            out.insert(path.clone(), range);
+            return Some(());
+        }
+        if !active.insert(ty) {
+            return None;
+        }
+        let mut visit = |i, t| {
+            path.push(i as u32);
+            collect(program, t, path, active, out)?;
+            path.pop();
+            Some(())
+        };
+        match program.ty(ty) {
+            Type::Def(id) => {
+                let TypeDefKind::Struct(fields) = &program.def(*id).kind else { return None };
+                for (i, f) in fields.iter().enumerate() {
+                    visit(i, f.ty)?;
+                }
+            }
+            Type::Tuple(items) => {
+                for (i, &t) in items.iter().enumerate() {
+                    visit(i, t)?;
+                }
+            }
+            _ => return None,
+        }
+        active.remove(&ty);
+        Some(())
+    }
+    let mut out = super::Fields::new();
+    let TypeDefKind::Struct(fields) = &program.def(program.state).kind else { return None };
+    for (i, f) in fields.iter().enumerate() {
+        collect(program, f.ty, &mut vec![i as u32], &mut Default::default(), &mut out)?;
+    }
+    Some(out)
+}
+
+fn scalar_bounds(program: &Program, ty: spock_ir::Ty) -> Option<(i128, i128)> {
     match program.ty(ty) {
         Type::Bool => Some((0, 1)),
         Type::Nat => Some((0, i128::MAX)),
@@ -632,6 +684,22 @@ fn pair_orders<'a>(program: &'a Program, atom: &Temporal) -> Option<(&'a Expr, &
     })?;
     let (x, y) = pair?;
     Some((x, y, accepted))
+}
+
+/// Relate only the same scalar field before and after an edge.
+/// A directional order would need more than two representatives.
+pub(super) fn step_equality(program: &Program, atom: &Temporal) -> Option<(Vec<u32>, bool)> {
+    if properties::level_opt(atom) != Some(Level::Step) {
+        return None;
+    }
+    let (x, y, accepted) = pair_orders(program, atom)?;
+    bounds(program, x)?;
+    bounds(program, y)?;
+    let a = projection(x, true)?;
+    let b = projection(y, true)?;
+    let changed = accepted & (LT | GT);
+    (a.post != b.post && a.path == b.path && (changed == 0 || changed == (LT | GT)))
+        .then_some((a.path, accepted & EQ != 0))
 }
 
 fn axis_id(program: &Program, axes: &mut Vec<Axis>, field: &Expr, step: bool) -> Option<usize> {

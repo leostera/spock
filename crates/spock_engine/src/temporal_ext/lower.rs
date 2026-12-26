@@ -50,13 +50,18 @@ pub(crate) enum AtomCheck {
     Finite(FnId),
 }
 
+type Fields = std::collections::BTreeMap<Vec<u32>, (i128, i128)>;
+
 #[derive(Debug, Default)]
 pub(crate) struct AtomChecks {
     /// One canonical enumeration of State, shared by all atoms on both sides.
     pub domain: Option<FnId>,
     pub atoms: HashMap<FnId, AtomCheck>,
-    /// Total one-field predicates that share a valuation within one label.
+    /// Total predicates that share a valuation within one label.
     pub(super) integer: HashMap<FnId, IntegerGuard>,
+    pub(super) steps: HashMap<FnId, IntegerGuard>,
+    pub(super) equality: HashMap<FnId, (Vec<u32>, bool)>,
+    pub(super) fields: Option<Fields>,
 }
 
 /// Body of a `forall_var` quantifier (evaluated on the `S x T` product graph).
@@ -640,6 +645,12 @@ fn lower_ltl(
     let result = lower_ltl_rec(program, property, formula, fns, &mut atoms);
     if let Some(checks) = checks {
         let finite = is_small_finite_state(program);
+        if !finite
+            && checks.fields.is_none()
+            && atoms.iter().any(|(atom, _)| properties::level(atom) == Level::Step)
+        {
+            checks.fields = integer::fields(program);
+        }
         for (atom, f) in atoms {
             // The comparison proof requires total operands, including checked negative
             // literals. Hoist treats all unary negations as potentially partial.
@@ -656,8 +667,20 @@ fn lower_ltl(
                 continue;
             }
             let total = test.is_some();
-            if let Some(IntegerComparison::Field(guard)) = test {
-                checks.integer.insert(f, guard);
+            match test {
+                Some(IntegerComparison::Field(guard)) => {
+                    checks.integer.insert(f, guard);
+                }
+                Some(IntegerComparison::Step(guard)) => {
+                    checks.steps.insert(f, guard);
+                }
+                None if !finite => {
+                    if let Some(eq) = integer::step_equality(program, &atom) {
+                        checks.equality.insert(f, eq);
+                        continue;
+                    }
+                }
+                _ => {}
             }
             // Even a predicate independent of the visible state may
             // be partial in a hidden value. Keep those predicates lazy.

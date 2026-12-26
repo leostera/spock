@@ -2681,3 +2681,47 @@ fn integer_state_orders_share_bounds_and_exclusions() {
         );
     }
 }
+
+#[test]
+fn guarantees_unbounded_steps_preserve_changes_and_shared_endpoints() {
+    let src = r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action next(self) -> State { self }
+        }
+        fn one_way() -> Temporal {
+            always(fn(s: State, t: State) { s.x == 0 && t.x == 1 }) &&
+                always(eventually(fn(s: State, t: State) { s.x == 0 && t.x == 1 }))
+        }
+        fn empty() -> Temporal { guarantees(one_way(), fn(s: State) { false }) }
+        fn impossible() -> Temporal { guarantees(fn(s: State) { true }, one_way()) }
+        fn same() -> Temporal { guarantees(fn(s: State) { true },
+            eventually(fn(s: State, t: State) { s.x == t.x })) }
+        fn fixed() -> Temporal { guarantees(fn(s: State) { true },
+            always(fn(s: State) { s.x == 0 }) && eventually(fn(s: State, t: State) { true })) }
+        fn possible() -> Temporal { guarantees(fn(s: State) { true },
+            always(fn(s: State) { s.x >= 0 }) &&
+                always(eventually(fn(s: State, t: State) { s.x != t.x }))) }
+        model good { init = State::init; next = State::next; properties = [empty,possible]; }
+        model bad { ..good; properties = [impossible]; }
+        model equal { ..good; properties = [same]; }
+        model zero { ..good; properties = [fixed]; }
+    "#;
+    let spare = src.replace("x: Int", "x: Int, spare: Bool").replace("x: 0", "x: 0, spare: false");
+    for spec in [src, spare.as_str()] {
+        assert_eq!(run_both_backends(spec, "good").outcome, Outcome::Ok);
+        assert!(matches!(
+            run_both_backends(spec, "bad").outcome,
+            Outcome::TemporalViolated { ending: Ending::Prefix, .. }
+        ));
+    }
+    for model in ["equal", "zero"] {
+        assert!(matches!(
+            run_both_backends(src, model).outcome,
+            Outcome::TemporalViolated { ending: Ending::Prefix, .. }
+        ));
+        // Keeping x fixed can still be a genuine step if spare changes.
+        assert_eq!(run_both_backends(&spare, model).outcome, Outcome::Ok);
+    }
+}

@@ -1,6 +1,8 @@
 //! Phase 1 (1-bit `env_ok` monitor) and Phase 2 (general LTL safety-closure powerset DFA)
 //! checkers for `Temporal::Guarantees(F, G)` (Abadi–Lamport `-+->`, RFD0027).
 
+mod classes;
+
 use std::collections::{HashMap, VecDeque};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -293,8 +295,9 @@ pub(crate) fn check_ltl(
     let integer: Vec<_> = planner.states.iter().map(|(p, _)| checks.integer.get(&p.f)).collect();
     prune_infeasible_labels(&mut aut_f, &tables, &integer);
     prune_infeasible_labels(&mut aut_g, &tables, &integer);
-    let live_f = continuations(&mut aut_f, &states, &tables, &step_tables, view, ctx)?;
-    let live_g = continuations(&mut aut_g, &states, &tables, &step_tables, view, ctx)?;
+    let classifier = Classifier { checks, planner: &planner, tables: &tables, steps: &step_tables };
+    let live_f = classifier.continuations(&mut aut_f, &states, view, ctx)?;
+    let live_g = classifier.continuations(&mut aut_g, &states, view, ctx)?;
 
     // Check `PrefExt F σ 0`: if `A_F` has no live initial state, `F` is unsatisfiable and
     // `F -+-> G` holds vacuously.
@@ -401,84 +404,127 @@ enum StepTable {
     Dense(Vec<bool>),
 }
 
-fn continuations(
-    aut: &mut Automaton,
-    states: &[Word],
-    state_tables: &[Option<Vec<bool>>],
-    step_tables: &[StepTable],
-    view: &StateView<'_>,
-    ctx: &EvalCtx<'_, '_, '_>,
-) -> Result<Continuations, Error> {
-    let hidden = view.prod.map_or(1, |dom| dom.len);
-    let width = states.len() * hidden;
-    let step = |l: &Literal| &step_tables[l.atom.pred as usize];
-    // Partial atoms must remain lazy, even on hidden-only transitions.
-    if width == 0
-        || !aut.labels.iter().flatten().any(|l| l.atom.step)
-        || aut.labels.iter().flatten().any(|l| {
-            if l.atom.step {
-                matches!(step(l), StepTable::Partial)
-            } else {
-                state_tables[l.atom.pred as usize].is_none()
-            }
-        })
-    {
-        return Ok(Continuations::Control(automata::live_states(aut)));
-    }
+struct Classifier<'a> {
+    checks: &'a AtomChecks,
+    planner: &'a Planner,
+    tables: &'a [Option<Vec<bool>>],
+    steps: &'a [StepTable],
+}
 
-    // Without state tests or pair-dependent steps every valuation has the
-    // same choices: stay, or move if the alphabet has at least two elements.
-    // All literals in a label must agree on that one choice. The successor
-    // can make its own choice from any endpoint, so control alone is exact.
-    if aut.labels.iter().flatten().all(|l| l.atom.step && matches!(step(l), StepTable::Uniform(_)))
-    {
-        for (label, next) in aut.labels.iter().zip(&mut aut.next) {
-            let stay = label.iter().all(|l| l.stutter.expect("signed step stutter"));
-            let change = width > 1
-                && label
-                    .iter()
-                    .all(|l| matches!(step(l), StepTable::Uniform(v) if *v == l.positive));
-            if !stay && !change {
-                next.clear();
-            }
+impl Classifier<'_> {
+    fn continuations(
+        &self,
+        aut: &mut Automaton,
+        states: &[Word],
+        view: &StateView<'_>,
+        ctx: &EvalCtx<'_, '_, '_>,
+    ) -> Result<Continuations, Error> {
+        let state_tables = self.tables;
+        let step_tables = self.steps;
+        if states.is_empty()
+            && aut.labels.iter().flatten().any(|l| l.atom.step)
+            && let Some(result) = self.partition(aut, view, ctx)?
+        {
+            return Ok(result);
         }
-        return Ok(Continuations::Control(automata::live_states(aut)));
-    }
+        let hidden = view.prod.map_or(1, |dom| dom.len);
+        let width = states.len() * hidden;
+        let step = |l: &Literal| &step_tables[l.atom.pred as usize];
+        // Partial atoms must remain lazy, even on hidden-only transitions.
+        if width == 0
+            || !aut.labels.iter().flatten().any(|l| l.atom.step)
+            || aut.labels.iter().flatten().any(|l| {
+                if l.atom.step {
+                    matches!(step(l), StepTable::Partial)
+                } else {
+                    state_tables[l.atom.pred as usize].is_none()
+                }
+            })
+        {
+            return Ok(Continuations::Control(automata::live_states(aut)));
+        }
 
+        // Without state tests or pair-dependent steps every valuation has the
+        // same choices: stay, or move if the alphabet has at least two elements.
+        // All literals in a label must agree on that one choice. The successor
+        // can make its own choice from any endpoint, so control alone is exact.
+        if aut
+            .labels
+            .iter()
+            .flatten()
+            .all(|l| l.atom.step && matches!(step(l), StepTable::Uniform(_)))
+        {
+            for (label, next) in aut.labels.iter().zip(&mut aut.next) {
+                let stay = label.iter().all(|l| l.stutter.expect("signed step stutter"));
+                let change = width > 1
+                    && label
+                        .iter()
+                        .all(|l| matches!(step(l), StepTable::Uniform(v) if *v == l.positive));
+                if !stay && !change {
+                    next.clear();
+                }
+            }
+            return Ok(Continuations::Control(automata::live_states(aut)));
+        }
+
+        check_size(aut, width)?;
+        // Every enumerable State is a tuple of ordinary field slots. The finite
+        // domain excludes maps, the only fields that can span multiple slots.
+        let index: FxHashMap<_, _> =
+            states.iter().enumerate().map(|(i, &word)| (ctx.store.words(word), i)).collect();
+        // The observed graph uses visible_id * hidden + assignment. Tables
+        // instead enumerate every State within an assignment, including values
+        // absent from the observed graph.
+        let rows = (0..view.states())
+            .map(|u| {
+                let visible = view.visible_state(u as u32);
+                let i = index.get((ctx.words)(visible)).copied().ok_or_else(|| {
+                    Error::new("reachable State is missing from the continuation domain")
+                })?;
+                Ok::<_, Error>((u % hidden) * states.len() + i)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(product(
+            aut,
+            width,
+            rows,
+            |i, x| state_tables[i].as_ref().expect("complete truth tables")[x],
+            |i, x, y| match &step_tables[i] {
+                StepTable::Uniform(v) => *v,
+                StepTable::Dense(table) => table[x * width + y],
+                StepTable::Partial => unreachable!("complete truth tables"),
+            },
+        ))
+    }
+}
+
+fn check_size(aut: &Automaton, width: usize) -> Result<(), Error> {
     // Bound the dense product before allocating adjacency or traversing pairs.
     const MAX_EDGES: usize = 1 << 22;
     let nodes = aut.labels.len().saturating_mul(width);
-    let edges = aut.next.iter().map(Vec::len).sum::<usize>().saturating_mul(width * width);
+    let edges =
+        aut.next.iter().map(Vec::len).sum::<usize>().saturating_mul(width.saturating_mul(width));
     if nodes > super::DEFAULT_PRODUCT_LIMIT as usize || edges > MAX_EDGES {
         return Err(Error::new("guarantees continuation graph exceeds the finite product limit"));
     }
 
-    // Every enumerable State is a tuple of ordinary field slots. The finite
-    // domain excludes maps, the only fields that can span multiple slots.
-    let index: FxHashMap<_, _> =
-        states.iter().enumerate().map(|(i, &word)| (ctx.store.words(word), i)).collect();
-    // The observed graph uses visible_id * hidden + assignment. Tables
-    // instead enumerate every State within an assignment, including values
-    // absent from the observed graph.
-    let rows = (0..view.states())
-        .map(|u| {
-            let visible = view.visible_state(u as u32);
-            let i = index.get((ctx.words)(visible)).copied().ok_or_else(|| {
-                Error::new("reachable State is missing from the continuation domain")
-            })?;
-            Ok::<_, Error>((u % hidden) * states.len() + i)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    Ok(())
+}
 
+fn product(
+    aut: &Automaton,
+    width: usize,
+    rows: Vec<usize>,
+    state: impl Fn(usize, usize) -> bool,
+    step: impl Fn(usize, usize, usize) -> bool,
+) -> Continuations {
+    let nodes = aut.labels.len() * width;
     let mut valid = vec![false; nodes];
     for (q, label) in aut.labels.iter().enumerate() {
         for x in 0..width {
-            valid[q * width + x] = label.iter().all(|l| {
-                l.atom.step
-                    || state_tables[l.atom.pred as usize].as_ref().expect("complete truth tables")
-                        [x]
-                        == l.positive
-            });
+            valid[q * width + x] =
+                label.iter().all(|l| l.atom.step || state(l.atom.pred as usize, x) == l.positive);
         }
     }
     let mut next = vec![Vec::new(); nodes];
@@ -497,11 +543,7 @@ fn continuations(
                     if x == y {
                         l.stutter.expect("signed step stutter")
                     } else {
-                        match step(l) {
-                            StepTable::Uniform(v) => *v == l.positive,
-                            StepTable::Dense(table) => table[x * width + y] == l.positive,
-                            StepTable::Partial => unreachable!("complete truth tables"),
-                        }
+                        step(l.atom.pred as usize, x, y) == l.positive
                     }
                 });
                 if allowed {
@@ -516,7 +558,7 @@ fn continuations(
         }
     }
     let live = automata::live_product_states(&next, &aut.accepting, width);
-    Ok(Continuations::Concrete { live, width, rows })
+    Continuations::Concrete { live, width, rows }
 }
 
 /// Each label is a conjunction at one instant. All its state literals must
