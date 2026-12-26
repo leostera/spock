@@ -2073,16 +2073,21 @@ impl Progress {
         machines: &mut Machines<'m>,
         limit: usize,
     ) -> Result<Vec<ClassifiedStep>, Outcome> {
-        let frontier: Vec<Vec<Word>> = if self.states.is_empty() {
-            model.initial_slots(machines, limit.min(64))?
+        // The output limit bounds inputs, not the states needed to classify one.
+        // Look one state past the frontier cap before claiming universal enablement.
+        const CAP: usize = 64;
+        let (frontier, complete_frontier) = if self.states.is_empty() {
+            let mut initial = model.initial_slots(machines, CAP + 1)?;
+            let complete = initial.len() <= CAP;
+            initial.truncate(CAP);
+            (initial, complete)
         } else {
-            self.states.iter().take(64).map(|&id| self.nodes.slots(id).to_vec()).collect()
+            let states = self.states.iter().take(CAP).map(|&id| self.nodes.slots(id).to_vec());
+            (states.collect(), self.states.len() <= CAP)
         };
         if frontier.is_empty() {
             return Ok(Vec::new());
         }
-        // Only treat an input as `All` when we inspected the entire frontier (not truncated).
-        let complete_frontier = self.states.len() <= 64;
         let frontier_len = frontier.len();
         type InputKey = (u32, Vec<Word>);
         type FirstStep = (u32, Vec<Word>, Vec<Word>);

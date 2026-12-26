@@ -2130,3 +2130,37 @@ model window {
         assert!(unreach.witnesses.is_empty());
     }
 }
+
+#[test]
+fn classifying_before_the_first_event_needs_the_whole_initial_frontier() {
+    use spock_engine::trace::Enablement;
+    let source = r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State {
+                let x = one_of(0..2);
+                State { x }
+            }
+            action tick(self) -> State {
+                require self.x == 0;
+                State { x: 1 }
+            }
+        }
+        model m { init = State::init; next = State::tick; }
+    "#;
+    for (n, guard, expected) in [
+        (2, "self.x == 0", Enablement::Some),
+        (2, "true", Enablement::All),
+        (64, "true", Enablement::All),
+        (65, "self.x < 64", Enablement::Some),
+    ] {
+        let src = source.replace("0..2", &format!("0..{n}")).replace("self.x == 0", guard);
+        let program = load(&src, "m");
+        let mut session = Session::open(&program, &Options::default()).unwrap();
+        for limit in [1, 128] {
+            let steps = session.enabled_steps_classified(limit).unwrap();
+            assert_eq!(steps.len(), 1);
+            assert_eq!(steps[0].enablement, expected, "{n} states, {guard}, limit {limit}");
+        }
+    }
+}
