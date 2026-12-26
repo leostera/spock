@@ -1242,7 +1242,7 @@ fn run_drive_mode(
                 return make_err(spec_str, test, "error", err, Some(seed), seeds_run, started);
             }
         };
-        if let Some(err_msg) = init_resp.get("error").and_then(Value::as_str) {
+        if let Some(err_msg) = driver_error(&init_resp) {
             driver.quit();
             return make_err(
                 spec_str,
@@ -1364,12 +1364,26 @@ fn run_drive_mode(
                             );
                         }
                     };
-                    let outcome = step_outcome(&probe_resp);
-                    if outcome == "unsupported" {
+                    let outcome = match step_outcome(&probe_resp, probe_action) {
+                        Ok(outcome) => outcome,
+                        Err(err) => {
+                            driver.quit();
+                            return make_err(
+                                spec_str,
+                                test,
+                                "error",
+                                err,
+                                Some(seed),
+                                seeds_run,
+                                started,
+                            );
+                        }
+                    };
+                    if outcome == StepOutcome::Unsupported {
                         unsupported.insert(probe_key.clone());
                         continue;
                     }
-                    if outcome == "refused" || probe_resp.get("error").is_some() {
+                    if outcome == StepOutcome::Refused {
                         // Refusal accepted: if driver returned state, verify refusal changed
                         // nothing and retain the observation to constrain future steps.
                         if let Some(st) = probe_resp.get("state") {
@@ -1536,12 +1550,18 @@ fn run_drive_mode(
                     return make_err(spec_str, test, "error", err, Some(seed), seeds_run, started);
                 }
             };
-            let outcome = step_outcome(&driver_resp);
-            if outcome == "unsupported" {
+            let outcome = match step_outcome(&driver_resp, &chosen.action_name) {
+                Ok(outcome) => outcome,
+                Err(err) => {
+                    driver.quit();
+                    return make_err(spec_str, test, "error", err, Some(seed), seeds_run, started);
+                }
+            };
+            if outcome == StepOutcome::Unsupported {
                 unsupported.insert((chosen.action_name.clone(), step_args_key()));
                 continue;
             }
-            if outcome == "refused" {
+            if outcome == StepOutcome::Refused {
                 if !session.has_hidden() && chosen.enablement == Enablement::All {
                     let prefix_ndjson = ndjson_lines.join("\n");
                     if let Ok(trace) = spock_types::trace(program, "<prefix>", &prefix_ndjson)
@@ -1622,18 +1642,6 @@ fn run_drive_mode(
                     }
                 }
                 continue;
-            }
-            if let Some(err_msg) = driver_resp.get("error").and_then(Value::as_str) {
-                driver.quit();
-                return make_err(
-                    spec_str,
-                    test,
-                    "error",
-                    format!("driver step error on `{}`: {err_msg}", chosen.action_name),
-                    Some(seed),
-                    seeds_run,
-                    started,
-                );
             }
             cur_state_hash = state_json_hash(&driver_resp);
 
@@ -1903,8 +1911,39 @@ fn format_replay(
     parts.join(" ")
 }
 
-fn step_outcome(resp: &Value) -> &str {
-    resp.get("outcome").and_then(Value::as_str).unwrap_or("took")
+fn driver_error(resp: &Value) -> Option<&str> {
+    match resp.get("error")? {
+        Value::String(message) => Some(message),
+        _ if resp.get("state").is_some() => Some("expected a string for `error`"),
+        _ => None, // A bare state may have a non-string field called error.
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum StepOutcome {
+    Took,
+    Refused,
+    Unsupported,
+}
+
+fn step_outcome(resp: &Value, action: &str) -> Result<StepOutcome, String> {
+    if let Some(err) = driver_error(resp) {
+        return Err(format!("driver step error on `{action}`: {err}"));
+    }
+    // Only interpret response metadata strictly on the wrapped form. A bare
+    // state object can have model fields named "outcome" or "saw".
+    let wrapped = resp.get("state").is_some();
+    if wrapped && resp.get("saw").is_some_and(|saw| !saw.is_array()) {
+        return Err(format!("driver step `{action}`: expected an array for `saw`"));
+    }
+    match resp.get("outcome") {
+        None => Ok(StepOutcome::Took),
+        Some(v) if v == "took" => Ok(StepOutcome::Took),
+        Some(v) if v == "refused" => Ok(StepOutcome::Refused),
+        Some(v) if v == "unsupported" => Ok(StepOutcome::Unsupported),
+        Some(v) if wrapped => Err(format!("driver step `{action}`: invalid `outcome` {v}")),
+        Some(_) => Ok(StepOutcome::Took),
+    }
 }
 
 fn state_json_hash(resp: &Value) -> u64 {
@@ -2017,7 +2056,7 @@ fn replay_driven(
             driver.exchange(&reset_msg).ok()?
         }
     };
-    if init_resp.get("error").is_some() {
+    if driver_error(&init_resp).is_some() {
         return None;
     }
     let mut lines = vec![build_drive_event(program, None, None, &init_resp)];
@@ -2046,7 +2085,7 @@ fn replay_driven(
         // Only taken actions belong to a replay candidate. A refusal or
         // unsupported input can include the unchanged state, which would look
         // like a divergent transition if attached to the requested action.
-        if resp.get("error").is_some() || step_outcome(&resp) != "took" {
+        if step_outcome(&resp, &step.action).ok()? != StepOutcome::Took {
             return None;
         }
         let line = build_drive_event(program, Some(&step.action), Some(&step.args), &resp);

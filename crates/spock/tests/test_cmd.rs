@@ -639,6 +639,18 @@ test malformed {{
     assert_eq!(reports[0]["failed_seed"], 0);
     assert!(reports[0]["detail"].as_str().unwrap().contains("available"), "{}", run.stdout);
 
+    // An unexpected driver error is not evidence that a disabled input was refused.
+    let failed = driver.replace(
+        r#"{"outcome":"took","state":{"available":"broken","reserved":0}}"#,
+        r#"{"error":"database connection failed"}"#,
+    );
+    fs::write(dir.path().join("driver.py"), failed).unwrap();
+    let run = run_spock(dir.path(), &["test", "probe.spock", "--seed", "0", "--json"]);
+    let reports: Vec<Value> = serde_json::from_str(&run.stdout).expect("probe JSON");
+    assert_ne!(run.code, 0);
+    assert_eq!(reports[0]["actual"], "error", "{}", run.stdout);
+    assert!(reports[0]["detail"].as_str().unwrap().contains("database connection failed"));
+
     // Refusing release but silently taking reserve is still a mutation, even
     // though the result is a perfectly legal successor of the current state.
     for (available, reserved, expected) in [(3, 1, "diverges"), (4, 0, "ok")] {
@@ -652,6 +664,49 @@ test malformed {{
         assert_eq!(run.code == 0, expected == "ok", "{}", run.stdout);
         assert_eq!(reports[0]["actual"], expected, "{}", run.stdout);
         assert_eq!(reports[0]["actions_covered"], 0, "{}", run.stdout);
+    }
+}
+
+#[test]
+fn malformed_step_metadata_cannot_pass_with_a_valid_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = format!(
+        r#"{LEDGER_BASE}
+test malformed {{
+    model = ledger;
+    mode = drive;
+    runtime = python;
+    entry = "driver.py";
+    steps = 1;
+    coverage = partial;
+}}
+"#
+    );
+    fs::write(dir.path().join("steps.spock"), spec).unwrap();
+    for (metadata, key) in [
+        (r#""outcome":"failed""#, "outcome"),
+        (r#""outcome":false"#, "outcome"),
+        (r#""error":false"#, "error"),
+        (r#""saw":{"available":9000}"#, "saw"),
+    ] {
+        let driver = r#"
+import json, sys
+for line in sys.stdin:
+    op = json.loads(line)["op"]
+    if op == "quit":
+        break
+    if op == "reset":
+        print('{"state":{"available":4,"reserved":0}}', flush=True)
+    else:
+        print('{METADATA,"state":{"available":3,"reserved":1}}', flush=True)
+"#
+        .replace("METADATA", metadata);
+        fs::write(dir.path().join("driver.py"), driver).unwrap();
+        let run = run_spock(dir.path(), &["test", "steps.spock", "--seed", "0", "--json"]);
+        let reports: Vec<Value> = serde_json::from_str(&run.stdout).expect("drive JSON");
+        assert_ne!(run.code, 0);
+        assert_eq!(reports[0]["actual"], "error", "{}", run.stdout);
+        assert!(reports[0]["detail"].as_str().unwrap().contains(key), "{}", run.stdout);
     }
 }
 
