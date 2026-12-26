@@ -1217,3 +1217,54 @@ fn exists_var_set_literal_and_empty_domain_and_fair_refines_refusal() {
         );
     }
 }
+
+#[test]
+fn bounded_temporal_failures_need_fair_continuations() {
+    let src = r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action parked() -> State { Self { x: 1 } }
+            action next(self) -> State { Self { x: 1 } }
+            action ack(self) -> State { require self.x == 1; Self { x: 2 } }
+        }
+        fn contract() -> Temporal {
+            guarantees(fn(s: State) { true }, always(fn(s: State) { s.x != 1 }))
+        }
+        fn hide() -> Temporal {
+            exists_var h: Bool { always(fn(s: State) { s.x != 1 && (h || !h) }) }
+        }
+        fn universal() -> Temporal {
+            forall_var h: Bool { always(fn(s: State) { s.x != 1 || h }) }
+        }
+        model fair {
+            init = State::init; next = State::next;
+            fairness = [weakly_fair(State::ack)];
+            properties = [contract];
+        }
+        model root { ..fair; init = State::parked; }
+        model hidden { ..fair; properties = [hide]; }
+        model all_hidden { ..fair; properties = [universal]; }
+        model unrestricted { ..fair; fairness = []; }
+    "#;
+    for solver in solvers() {
+        for (model, expected_depth) in [("fair", 1), ("root", 0), ("hidden", 1), ("all_hidden", 1)]
+        {
+            let p = load_model(src, Some(model), false);
+            let report = check_symbolic(&p, &sym_opts(solver, 2));
+            assert!(
+                matches!(&report.outcome,
+                    SymbolicOutcome::Unknown { depth, reason } if *depth == expected_depth && reason.contains("fair continuation")
+                ),
+                "{solver:?} {model} {report:?}"
+            );
+        }
+        let p = load_model(src, Some("unrestricted"), false);
+        assert!(matches!(
+            check_symbolic(&p, &sym_opts(solver, 2)).outcome,
+            SymbolicOutcome::PropertyViolated { .. }
+        ));
+        let p = load_model(src, Some("fair"), false);
+        assert_eq!(check_symbolic(&p, &sym_opts(solver, 0)).outcome, SymbolicOutcome::Ok);
+    }
+}

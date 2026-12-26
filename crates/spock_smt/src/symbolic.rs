@@ -61,7 +61,7 @@ pub enum SymbolicOutcome {
     InvariantViolated { name: String, trace: Vec<DecodedState> },
     /// An initial property or step property is violated at `trace.last()`.
     PropertyViolated { name: String, trace: Vec<DecodedState> },
-    /// Solver returned `unknown` or timed out at step `depth`.
+    /// The search was inconclusive, including a prefix without a certified fair suffix.
     Unknown { depth: usize, reason: String },
     /// Encoding, evaluation, or solver error.
     Error {
@@ -80,6 +80,28 @@ pub struct SymbolicReport {
     pub elapsed: Duration,
     pub outcome: SymbolicOutcome,
     pub smt: Option<String>,
+}
+
+/// The bounded monitor checks every legal prefix. A negative result for
+/// an extended temporal property additionally requires a fair continuation.
+/// A finite prefix alone proves neither that such a suffix exists nor that
+/// none exists. Leave ordinary safety diagnostics and successful checks alone.
+fn temporal_prefix_outcome(
+    program: &Program,
+    depth: usize,
+    outcome: SymbolicOutcome,
+) -> SymbolicOutcome {
+    if !program.model.fairness.is_empty()
+        && let SymbolicOutcome::PropertyViolated { name, .. } = &outcome
+    {
+        return SymbolicOutcome::Unknown {
+            depth,
+            reason: format!(
+                "property {name} failed on a prefix at depth {depth}, but bounded checking cannot establish a fair continuation. Use explicit model checking to confirm the violation."
+            ),
+        };
+    }
+    outcome
 }
 
 /// Runs bounded symbolic model checking on `program` up to `options.depth` steps.
@@ -364,7 +386,9 @@ fn check_symbolic_here(program: &Program, options: &SymbolicOptions) -> Symbolic
         options.depth,
     ) {
         Ok(None) => {}
-        Ok(Some(outcome)) => return finish(0, outcome, &session),
+        Ok(Some(outcome)) => {
+            return finish(0, temporal_prefix_outcome(program, 0, outcome), &session);
+        }
         Err(message) => {
             return finish(
                 0,
@@ -566,7 +590,9 @@ fn check_symbolic_here(program: &Program, options: &SymbolicOptions) -> Symbolic
             &temporal_ext,
         ) {
             Ok(None) => {}
-            Ok(Some(outcome)) => return finish(d, outcome, &session),
+            Ok(Some(outcome)) => {
+                return finish(d, temporal_prefix_outcome(program, d, outcome), &session);
+            }
             Err(message) => {
                 return finish(
                     d - 1,
