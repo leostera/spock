@@ -5,19 +5,39 @@
 use std::collections::VecDeque;
 
 use rustc_hash::FxHashMap;
+use spock_ir::LocalId;
 
 use crate::{
     live::{self, Automaton, Literal, Planner, Pred, STUTTER},
-    properties::Formula,
     rt::Error,
     word::Word,
 };
 
 use super::{
-    BeliefSet, DomainProduct, EvalCtx, ExtEnding, ExtFailure, MAX_BELIEF_DOMAIN, SafetySpecFns,
-    StateView, TemporalBinder,
+    BeliefSet, DomainProduct, EvalCtx, ExtEnding, ExtFailure, MAX_BELIEF_DOMAIN, StateView,
+    TemporalBinder,
     automata::{self, FairSystem, Nba},
+    lower::{ExistsLtl, ExistsSafety},
 };
+
+impl DomainProduct {
+    /// Project the mixed-radix tuple before comparing an atom's endpoints.
+    /// The enclosing state (including any outer forall_var) is already equal.
+    fn same_in_scope(&self, mut x: usize, mut y: usize, scope: &[LocalId]) -> bool {
+        if x == y || scope.len() == self.binders.len() {
+            return x == y;
+        }
+        for (pre, _, elems) in self.binders.iter().rev() {
+            let n = elems.len();
+            if scope.contains(pre) && x % n != y % n {
+                return false;
+            }
+            x /= n;
+            y /= n;
+        }
+        true
+    }
+}
 
 /// Phase 1: exact belief-set tracking for safety `exists_var x: T { Init && always(Inv) && always(Step) }`.
 ///
@@ -29,7 +49,7 @@ use super::{
 pub(crate) fn check_safety(
     view: &StateView<'_>,
     binders: &[TemporalBinder],
-    spec: &SafetySpecFns,
+    spec: &ExistsSafety,
     args: &mut [Word],
     ctx: &mut EvalCtx<'_, '_, '_>,
 ) -> Result<Option<ExtFailure>, Error> {
@@ -120,13 +140,13 @@ pub(crate) fn check_safety(
 struct SafetyCache<'a> {
     k: usize,
     dom: &'a DomainProduct,
-    spec: &'a SafetySpecFns,
+    spec: &'a ExistsSafety,
     state_ok: Vec<Option<BeliefSet>>,
     hidden_adj: FxHashMap<(u32, usize), BeliefSet>,
 }
 
 impl<'a> SafetyCache<'a> {
-    fn new(n: usize, k: usize, dom: &'a DomainProduct, spec: &'a SafetySpecFns) -> Self {
+    fn new(n: usize, k: usize, dom: &'a DomainProduct, spec: &'a ExistsSafety) -> Self {
         Self { k, dom, spec, state_ok: vec![None; n], hidden_adj: FxHashMap::default() }
     }
 
@@ -141,14 +161,14 @@ impl<'a> SafetyCache<'a> {
             return Ok(cached.clone());
         }
         let mut set = BeliefSet::empty(self.k);
-        if self.spec.inv.is_none() {
+        if self.spec.state.inv.is_none() {
             for x in 0..self.k {
                 set.insert(x);
             }
         } else {
             for x in 0..self.k {
                 self.dom.write_pre(x, args);
-                if ctx.eval_spec_inv(view, self.spec, u, args)? {
+                if ctx.eval_spec_inv(view, &self.spec.state, u, args)? {
                     set.insert(x);
                 }
             }
@@ -165,7 +185,7 @@ impl<'a> SafetyCache<'a> {
         ctx: &mut EvalCtx<'_, '_, '_>,
     ) -> Result<BeliefSet, Error> {
         let ok = self.state_ok(u0, view, args, ctx)?;
-        let Some(init_fn) = self.spec.init else {
+        let Some(init_fn) = self.spec.state.init else {
             return Ok(ok);
         };
         let mut set = BeliefSet::empty(self.k);
@@ -188,16 +208,21 @@ impl<'a> SafetyCache<'a> {
         args: &mut [Word],
         ctx: &mut EvalCtx<'_, '_, '_>,
     ) -> Result<bool, Error> {
-        let Some(step_fn) = self.spec.step else {
-            return Ok(true);
-        };
         let (u, x) = from;
         let (v, x_next) = to;
         view.fill_pre(u, args);
         view.fill_post(v, args);
         self.dom.write_pre(x, args);
         self.dom.write_post(x_next, args);
-        ctx.eval_step_bool(step_fn, view.visible_state(u), view.visible_state(v), args)
+        for (f, scope) in &self.spec.steps {
+            if u == v && self.dom.same_in_scope(x, x_next, scope) {
+                continue;
+            }
+            if !ctx.eval_step_bool(*f, view.visible_state(u), view.visible_state(v), args)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn hidden_adj_of(
@@ -235,7 +260,7 @@ impl<'a> SafetyCache<'a> {
             return Ok(b);
         }
         let ok_u = self.state_ok(u, view, args, ctx)?;
-        if self.spec.step.is_none() {
+        if self.spec.steps.is_empty() {
             return Ok(ok_u);
         }
         let mut frontier = b.clone();
@@ -266,7 +291,7 @@ impl<'a> SafetyCache<'a> {
         ctx: &mut EvalCtx<'_, '_, '_>,
     ) -> Result<BeliefSet, Error> {
         let ok_v = self.state_ok(v, view, args, ctx)?;
-        if self.spec.step.is_none() {
+        if self.spec.steps.is_empty() {
             return Ok(ok_v);
         }
         let mut out = BeliefSet::empty(self.k);
@@ -308,7 +333,7 @@ pub(crate) fn check_ltl(
     view: &StateView<'_>,
     name: &str,
     binders: &[TemporalBinder],
-    body: &Formula,
+    body: &ExistsLtl,
     args: &mut Vec<Word>,
     ctx: &mut EvalCtx<'_, '_, '_>,
 ) -> Result<Option<ExtFailure>, Error> {
@@ -326,7 +351,7 @@ pub(crate) fn check_ltl(
     let ltl_body = {
         let any = (ctx.words)(0);
         let mut env = ctx.env(any);
-        live::negate(body, args, false, &mut env, &mut planner)?
+        live::negate(&body.formula, args, false, &mut env, &mut planner)?
     };
     let gba = Automaton::new(&ltl_body);
     let nba = Nba::from_gba(&gba);
@@ -347,7 +372,7 @@ pub(crate) fn check_ltl(
 
     let limit = ctx.product_limit();
     let is_nba_weak = nba.is_weak();
-    let mut proj = ProjAutomaton::new(view, &dom, &nba, &planner.states, &planner.steps, ctx);
+    let mut proj = ProjAutomaton::new(view, &dom, &nba, &planner.states, &planner.steps, body, ctx);
     let live = proj.prune_live_graph()?;
     if !live.any_initial_live {
         return check_any_fair_behavior(view, proj.ctx);
@@ -477,6 +502,7 @@ struct ProjAutomaton<'p, 'v, 'a, 'c, 's> {
     nba: &'p Nba,
     state_preds: &'p [(Pred, String)],
     step_preds: &'p [(Pred, String)],
+    step_scopes: Vec<Option<&'p [LocalId]>>,
     ctx: &'p mut EvalCtx<'a, 'c, 's>,
     k: usize,
     n: usize,
@@ -498,6 +524,7 @@ impl<'p, 'v, 'a, 'c, 's> ProjAutomaton<'p, 'v, 'a, 'c, 's> {
         nba: &'p Nba,
         state_preds: &'p [(Pred, String)],
         step_preds: &'p [(Pred, String)],
+        body: &'p ExistsLtl,
         ctx: &'p mut EvalCtx<'a, 'c, 's>,
     ) -> Self {
         let k = dom.len;
@@ -508,6 +535,10 @@ impl<'p, 'v, 'a, 'c, 's> ProjAutomaton<'p, 'v, 'a, 'c, 's> {
             nba,
             state_preds,
             step_preds,
+            step_scopes: step_preds
+                .iter()
+                .map(|(p, _)| body.scopes.get(&p.f).map(Vec::as_slice))
+                .collect(),
             ctx,
             k,
             n,
@@ -590,7 +621,11 @@ impl<'p, 'v, 'a, 'c, 's> ProjAutomaton<'p, 'v, 'a, 'c, 's> {
             if !l.atom.step {
                 continue;
             }
-            let holds = if full_stutter {
+            let stutter = full_stutter
+                || (same_u
+                    && self.step_scopes[l.atom.pred as usize]
+                        .is_some_and(|scope| self.dom.same_in_scope(x, x2, scope)));
+            let holds = if stutter {
                 l.stutter.expect("step literal under temporal operator")
             } else {
                 self.eval_step_pred(l.atom.pred, u, x, v, x2)? == l.positive

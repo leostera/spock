@@ -1951,3 +1951,65 @@ fn impossible_integer_projection_matters_on_both_sides_of_guarantees() {
         Outcome::TemporalViolated { ending: Ending::Prefix, .. }
     ));
 }
+
+#[test]
+fn existential_conjuncts_observe_their_own_stutter_tuples() {
+    let src = r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action next(self) -> State { self }
+        }
+        fn outer() -> Temporal {
+            exists_var h in 0..1 {
+                eventually(fn(s: State, t: State) { h == 0 })
+            }
+        }
+        fn nested() -> Temporal {
+            exists_var h in 0..1 {
+                eventually(fn(s: State, t: State) { h == 0 }) &&
+                exists_var y: Bool { always(fn(s: State) { y || !y }) }
+            }
+        }
+        fn dual() -> Temporal {
+            exists_var h in 0..1 {
+                always(fn(s: State, t: State) { h != 0 }) &&
+                exists_var y: Bool {
+                    eventually(fn(s: State, t: State) { after(y) != y })
+                }
+            }
+        }
+        model single { init = State::init; next = State::next; properties = [outer]; }
+        model paired { ..single; properties = [nested]; }
+        model negative { ..single; properties = [dual]; }
+    "#;
+    // Adding an irrelevant hidden Bool cannot make the outer eventual step real.
+    for model in ["single", "paired"] {
+        assert!(matches!(run_both_backends(src, model).outcome, Outcome::TemporalViolated { .. }));
+    }
+    // A required hidden-only move still stutters for the outer safety conjunct.
+    assert_eq!(run_both_backends(src, "negative").outcome, Outcome::Ok);
+}
+
+#[test]
+fn existential_safety_allows_inner_steps_before_visible_progress() {
+    let src = r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action next(self) -> State { Self { x: 1 } }
+        }
+        fn safety() -> Temporal {
+            exists_var h in 0..1 {
+                always(fn(s: State,t: State) { s.x != t.x }) &&
+                exists_var y: Bool {
+                    fn(s: State) { !y } &&
+                    always(fn(s: State,t: State) { s.x == t.x || y })
+                }
+            }
+        }
+        model safe { init = State::init; next = State::next; properties = [safety]; }
+    "#;
+    // Flip y while x and h stutter, then take the visible transition with y set.
+    assert_eq!(run_both_backends(src, "safe").outcome, Outcome::Ok);
+}

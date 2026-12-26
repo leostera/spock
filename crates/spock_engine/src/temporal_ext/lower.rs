@@ -60,8 +60,8 @@ pub(crate) enum ForallBody {
     Ltl(Formula),
     GuaranteesSafety { lhs: SafetySpecFns, rhs: SafetySpecFns },
     GuaranteesLtl { lhs: Formula, rhs: Formula, checks: AtomChecks },
-    ExistsVarSafety { binders: Vec<TemporalBinder>, spec: SafetySpecFns },
-    ExistsVarLtl { binders: Vec<TemporalBinder>, body: Formula },
+    ExistsVarSafety { binders: Vec<TemporalBinder>, spec: ExistsSafety },
+    ExistsVarLtl { binders: Vec<TemporalBinder>, body: ExistsLtl },
 }
 
 /// Lowered form of one extended temporal property part.
@@ -69,8 +69,8 @@ pub(crate) enum ForallBody {
 pub(crate) enum ExtKind {
     GuaranteesSafety { lhs: SafetySpecFns, rhs: SafetySpecFns },
     GuaranteesLtl { lhs: Formula, rhs: Formula, checks: AtomChecks },
-    ExistsVarSafety { binders: Vec<TemporalBinder>, spec: SafetySpecFns },
-    ExistsVarLtl { binders: Vec<TemporalBinder>, body: Formula },
+    ExistsVarSafety { binders: Vec<TemporalBinder>, spec: ExistsSafety },
+    ExistsVarLtl { binders: Vec<TemporalBinder>, body: ExistsLtl },
     ForallVar { binders: Vec<TemporalBinder>, body: Box<ForallBody> },
 }
 
@@ -175,27 +175,99 @@ fn normalize_ext(formula: &Temporal) -> Temporal {
     }
 }
 
-/// Peels nested `ExistsVar` binders (including prenexing `ExistsVar` across `And`, which is
-/// exact because `Program::validate` forbids binder shadowing and temporal formulas are
-/// stuttering-invariant).
-fn peel_exists_vars(
-    formula: &Temporal,
-    out_binders: &mut Vec<(LocalId, LocalId, Domain)>,
-) -> Temporal {
+/// Moving hidden variables out of a conjunction must not change what counts
+/// as a stutter in the other conjuncts. Each step observes its original tuple
+/// of in-scope variables, even when the predicate never reads those variables.
+#[derive(Debug)]
+pub(crate) struct ExistsSafety {
+    pub state: SafetySpecFns,
+    pub steps: Vec<(FnId, Vec<LocalId>)>,
+}
+
+#[derive(Debug)]
+pub(crate) struct ExistsLtl {
+    pub formula: Formula,
+    pub scopes: HashMap<FnId, Vec<LocalId>>,
+}
+
+enum ExistsBody {
+    Safety(ExistsSafety),
+    Ltl(ExistsLtl),
+}
+
+/// Keep ordinary conjunctions together for short-circuiting and atom reuse.
+fn peel_exists_vars<'a>(
+    formula: &'a Temporal,
+    binders: &mut Vec<(LocalId, LocalId, Domain)>,
+    active: &mut Vec<LocalId>,
+    parts: &mut Vec<(&'a Temporal, Vec<LocalId>)>,
+) {
     match formula {
         Temporal::ExistsVar { pre, post, domain, body } => {
-            out_binders.push((*pre, *post, domain.clone()));
-            peel_exists_vars(body, out_binders)
+            binders.push((*pre, *post, domain.clone()));
+            active.push(*pre);
+            peel_exists_vars(body, binders, active, parts);
+            active.pop();
         }
-        Temporal::And(ps) => {
-            let mut stripped = Vec::with_capacity(ps.len());
+        Temporal::And(ps) if formula.contains_temporal_ext() => {
             for p in ps {
-                stripped.push(peel_exists_vars(p, out_binders));
+                peel_exists_vars(p, binders, active, parts);
             }
-            Temporal::And(stripped)
         }
-        _ => formula.clone(),
+        _ => parts.push((formula, active.clone())),
     }
+}
+
+fn lower_exists(
+    program: &mut Program,
+    property: &Property,
+    formula: &Temporal,
+    fns: &mut Vec<(FnId, usize, usize)>,
+) -> Result<(Vec<TemporalBinder>, ExistsBody), Error> {
+    let mut raw_binders = Vec::new();
+    let mut parts = Vec::new();
+    peel_exists_vars(formula, &mut raw_binders, &mut Vec::new(), &mut parts);
+    if parts.iter().any(|(p, _)| p.contains_temporal_ext()) {
+        return Err(Error::new(format!(
+            "property {}: nesting `guarantees` or `forall_var` inside `exists_var` is not supported",
+            property.name
+        )).at(property.span));
+    }
+    let binders = compile_temporal_binders(program, property, &raw_binders, fns);
+    let safety = parts.iter().map(|(p, _)| decompose_safety(p)).collect::<Option<Vec<_>>>();
+    let body = if let Some(specs) = safety {
+        let mut state = RawSafetySpec::default();
+        let mut steps = Vec::new();
+        for (spec, (_, scope)) in specs.into_iter().zip(parts) {
+            state.inits.extend(spec.inits);
+            state.invs.extend(spec.invs);
+            if let Some(f) = compile_conj(program, property, &spec.steps, 2, fns) {
+                steps.push((f, scope));
+            }
+        }
+        let state = compile_safety_spec(program, property, &state, false, fns);
+        ExistsBody::Safety(ExistsSafety { state, steps })
+    } else {
+        let mut scopes = HashMap::new();
+        let mut formulas = Vec::with_capacity(parts.len());
+        for (p, scope) in parts {
+            // Reuse atom IDs only within a scope. The very same predicate can
+            // have different stutter semantics in a sibling conjunct.
+            let start = fns.len();
+            formulas.push(lower_ltl(program, property, p, fns, None));
+            if scope.len() != binders.len() {
+                for &(f, states, _) in &fns[start..] {
+                    if states == 2 {
+                        scopes.insert(f, scope.clone());
+                    }
+                }
+            }
+        }
+        let formula =
+            if formulas.len() == 1 { formulas.pop().unwrap() } else { Formula::And(formulas) };
+        ExistsBody::Ltl(ExistsLtl { formula, scopes })
+    };
+    Ok((binders, body))
 }
 
 /// Peels nested `ForallVar` binders.
@@ -241,24 +313,11 @@ fn lower_ext_kind(
             }
         }
         Temporal::ExistsVar { .. } => {
-            let mut raw_binders = Vec::new();
-            let inner = peel_exists_vars(formula, &mut raw_binders);
-            let inner = normalize_ext(&inner);
-            if inner.contains_temporal_ext() {
-                return Err(Error::new(format!(
-                    "property {}: nesting `guarantees` or `forall_var` inside `exists_var` is not supported",
-                    property.name
-                ))
-                .at(property.span));
-            }
-            let binders = compile_temporal_binders(program, property, &raw_binders, fns);
-            if let Some(spec) = decompose_safety(&inner) {
-                let spec_fns = compile_safety_spec(program, property, &spec, false, fns);
-                Ok(ExtKind::ExistsVarSafety { binders, spec: spec_fns })
-            } else {
-                let body = lower_ltl(program, property, &inner, fns, None);
-                Ok(ExtKind::ExistsVarLtl { binders, body })
-            }
+            let (binders, body) = lower_exists(program, property, formula, fns)?;
+            Ok(match body {
+                ExistsBody::Safety(spec) => ExtKind::ExistsVarSafety { binders, spec },
+                ExistsBody::Ltl(body) => ExtKind::ExistsVarLtl { binders, body },
+            })
         }
         Temporal::ForallVar { .. } => {
             let mut raw_binders = Vec::new();
@@ -309,24 +368,11 @@ fn lower_forall_body(
             }
         }
         Temporal::ExistsVar { .. } => {
-            let mut raw_binders = Vec::new();
-            let inner = peel_exists_vars(formula, &mut raw_binders);
-            let inner = normalize_ext(&inner);
-            if inner.contains_temporal_ext() {
-                return Err(Error::new(format!(
-                    "property {}: unsupported nested extended temporal operator inside `exists_var`",
-                    property.name
-                ))
-                .at(property.span));
-            }
-            let binders = compile_temporal_binders(program, property, &raw_binders, fns);
-            if let Some(spec) = decompose_safety(&inner) {
-                let spec_fns = compile_safety_spec(program, property, &spec, false, fns);
-                Ok(ForallBody::ExistsVarSafety { binders, spec: spec_fns })
-            } else {
-                let body = lower_ltl(program, property, &inner, fns, None);
-                Ok(ForallBody::ExistsVarLtl { binders, body })
-            }
+            let (binders, body) = lower_exists(program, property, formula, fns)?;
+            Ok(match body {
+                ExistsBody::Safety(spec) => ForallBody::ExistsVarSafety { binders, spec },
+                ExistsBody::Ltl(body) => ForallBody::ExistsVarLtl { binders, body },
+            })
         }
         _ if formula.contains_temporal_ext() => Err(Error::new(format!(
             "property {}: unsupported nested extended temporal operator inside `forall_var`",
@@ -371,6 +417,7 @@ fn add_domain_fn(
 }
 
 /// Decomposed AST parts of a canonical safety spec `Init && always(Inv) && always(Step)`.
+#[derive(Default)]
 struct RawSafetySpec {
     inits: Vec<Temporal>,
     invs: Vec<Temporal>,
@@ -378,7 +425,7 @@ struct RawSafetySpec {
 }
 
 fn decompose_safety(formula: &Temporal) -> Option<RawSafetySpec> {
-    let mut spec = RawSafetySpec { inits: Vec::new(), invs: Vec::new(), steps: Vec::new() };
+    let mut spec = RawSafetySpec::default();
     collect_safety(formula, &mut Vec::new(), &mut spec)?;
     Some(spec)
 }
@@ -452,6 +499,23 @@ fn collect_always(
     }
 }
 
+fn compile_conj(
+    program: &mut Program,
+    property: &Property,
+    parts: &[Temporal],
+    states: u32,
+    fns: &mut Vec<(FnId, usize, usize)>,
+) -> Option<FnId> {
+    if parts.is_empty() {
+        return None;
+    }
+    let combined = if parts.len() == 1 { parts[0].clone() } else { Temporal::And(parts.to_vec()) };
+    let f = properties::function(program, property, &[], &combined, states);
+    program.fns[f.index()].params += property.locals.len() as u32;
+    fns.push((f, states as usize, property.locals.len()));
+    Some(f)
+}
+
 fn compile_safety_spec(
     program: &mut Program,
     property: &Property,
@@ -459,26 +523,9 @@ fn compile_safety_spec(
     build_sat_check: bool,
     fns: &mut Vec<(FnId, usize, usize)>,
 ) -> SafetySpecFns {
-    let locals_n = property.locals.len();
-    let compile_conj = |program: &mut Program,
-                        parts: &[Temporal],
-                        states: u32,
-                        fns: &mut Vec<(FnId, usize, usize)>|
-     -> Option<FnId> {
-        if parts.is_empty() {
-            return None;
-        }
-        let combined =
-            if parts.len() == 1 { parts[0].clone() } else { Temporal::And(parts.to_vec()) };
-        let f = properties::function(program, property, &[], &combined, states);
-        program.fns[f.index()].params += locals_n as u32;
-        fns.push((f, states as usize, locals_n));
-        Some(f)
-    };
-
-    let init = compile_conj(program, &raw.inits, 1, fns);
-    let inv = compile_conj(program, &raw.invs, 1, fns);
-    let step = compile_conj(program, &raw.steps, 2, fns);
+    let init = compile_conj(program, property, &raw.inits, 1, fns);
+    let inv = compile_conj(program, property, &raw.invs, 1, fns);
+    let step = compile_conj(program, property, &raw.steps, 2, fns);
 
     let init_reads_state = init.is_some_and(|f| fn_reads_state(program, f))
         || inv.is_some_and(|f| fn_reads_state(program, f));
