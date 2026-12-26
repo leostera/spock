@@ -22,7 +22,7 @@ impl Continuations {
             next: vec![vec![0]],
             accepting: vec![],
         };
-        let part = Part { name: "fair continuation".into(), automaton, fair };
+        let part = Part { owner: 0, name: "fair continuation".into(), automaton, fair };
         Self { predicates: planner.finish(vec![part]) }
     }
 

@@ -2031,19 +2031,18 @@ impl Search<'_, '_> {
         if ids.is_empty() {
             return (Outcome::Ok, Vec::new());
         }
+        let remaining = |checked: usize| -> Vec<String> {
+            live.properties[checked..]
+                .iter()
+                .map(|p| p.name.clone())
+                .chain(branch.formulas.iter().map(|(name, _)| (*name).to_owned()))
+                .chain(past.names.iter().cloned())
+                .chain(temporal_ext.names.iter().cloned())
+                .collect()
+        };
         let graph = match self.graph(&ids) {
             Ok(graph) => Arc::new(graph),
-            Err(err) => {
-                let unchecked = live
-                    .properties
-                    .iter()
-                    .map(|p| p.name.clone())
-                    .chain(branch.formulas.iter().map(|(name, _)| (*name).to_owned()))
-                    .chain(past.names.iter().cloned())
-                    .chain(temporal_ext.names.iter().cloned())
-                    .collect();
-                return (temporal_error(err), unchecked);
-            }
+            Err(err) => return (temporal_error(err), remaining(0)),
         };
         let initial: Vec<u32> = (0..self.frontiers[0].len() as u32).collect();
         if self.shared.compiled.code.wants_native
@@ -2061,19 +2060,18 @@ impl Search<'_, '_> {
                 && self.started.elapsed().as_millis() >= min_ms
                 && let Err(err) = self.shared.compiled.code.promote_native(self.shared.store)
             {
-                return (temporal_error(err), Vec::new());
+                return (temporal_error(err), remaining(0));
             }
         }
         if !live.properties.is_empty() {
-            let outcome = self.liveness(live, &ids, graph.clone(), &initial);
+            let (outcome, checked) = self.liveness(live, &ids, graph.clone(), &initial);
             if outcome != Outcome::Ok {
-                let unchecked = branch
-                    .formulas
-                    .iter()
-                    .map(|(name, _)| (*name).to_owned())
-                    .chain(past.names.iter().cloned())
-                    .chain(temporal_ext.names.iter().cloned())
-                    .collect();
+                let mut unchecked = remaining(checked);
+                // A failed conjunct decides the whole property, even when another
+                // conjunct was sent to the extension checker.
+                if let Outcome::TemporalViolated { name, .. } = &outcome {
+                    unchecked.retain(|other| other != name);
+                }
                 return (outcome, unchecked);
             }
         }
@@ -2268,40 +2266,41 @@ impl Search<'_, '_> {
     }
 
     /// Plans LTL here, has the workers evaluate its predicates, then searches the product.
+    /// Returns the number of LTL properties decided, including a violation.
     fn liveness(
         &mut self,
         live: &Live,
         ids: &Arc<[StateId]>,
         graph: Arc<live::Graph>,
         initial: &[u32],
-    ) -> Outcome {
+    ) -> (Outcome, usize) {
         let shared = self.shared;
         let plan = match self.temporal_plan(ids[0], |env| live::plan(live, env)) {
             Ok(plan) => plan,
-            Err(err) => return temporal_error(err),
+            Err(err) => return (temporal_error(err), 0),
         };
         let eval = Arc::new(live::Eval::new(&plan, graph));
         if let Some(err) =
             run_live(shared, self.crew.as_mut(), &eval, ids, live::Job::formulas(&plan))
         {
-            return temporal_error(err);
+            return (temporal_error(err), 0);
         }
         let values = eval.values();
         let mut found = None;
-        for k in 0..plan.parts() {
+        for (k, owner) in plan.part_owners().enumerate() {
             let part = live::PartSearch::new(&plan, k, &values, initial);
             if let Some(job) = part.fairness()
                 && let Some(err) = run_live(shared, self.crew.as_mut(), &eval, ids, job)
             {
-                return temporal_error(err);
+                return (temporal_error(err), owner);
             }
-            found = part.finish();
-            if found.is_some() {
+            if let Some(lasso) = part.finish() {
+                found = Some((lasso, owner + 1));
                 break;
             }
         }
-        let Some(lasso) = found else {
-            return Outcome::Ok;
+        let Some((lasso, checked)) = found else {
+            return (Outcome::Ok, live.properties.len());
         };
         let states: Vec<StateId> = lasso.states.iter().map(|n| ids[*n as usize]).collect();
         let mut trace = vec![self.values(states[0])];
@@ -2313,7 +2312,7 @@ impl Search<'_, '_> {
             to if to + 1 == states.len() => Ending::Stutters,
             to => Ending::Back { to, step: self.step_into(last, states[to]) },
         };
-        Outcome::TemporalViolated { name: lasso.name, trace, ending }
+        (Outcome::TemporalViolated { name: lasso.name, trace, ending }, checked)
     }
 
     fn past_safety(

@@ -258,6 +258,8 @@ pub(crate) struct Plan {
 
 /// A part of a property, as the automaton of the behaviors that violate it.
 struct Part {
+    /// Original index in Live::properties, before splitting conjunctions and quantifiers.
+    owner: usize,
     name: String,
     automaton: Automaton,
     /// Model fairness plus any fairness conjuncts extracted from the negated property.
@@ -343,7 +345,7 @@ pub(crate) fn plan(live: &Live, env: &mut Env) -> Result<Plan, Error> {
     let fair = model_fairness(&live.fairness, &mut planner, env)?;
     let mut parts = Vec::new();
     planner.formula = true;
-    for property in &live.properties {
+    for (owner, property) in live.properties.iter().enumerate() {
         planner.what = property.name.clone();
         let mut instances = Vec::new();
         let mut args = vec![Word::FALSE; property.locals];
@@ -357,7 +359,7 @@ pub(crate) fn plan(live: &Live, env: &mut Env) -> Result<Plan, Error> {
             let mut part_fair = fair.clone();
             part_fair.extend(extracted);
             let automaton = Automaton::new(&body);
-            parts.push(Part { name: property.name.clone(), automaton, fair: part_fair });
+            parts.push(Part { owner, name: property.name.clone(), automaton, fair: part_fair });
         }
     }
     Ok(planner.finish(parts))
@@ -1168,8 +1170,8 @@ impl<'v> PartSearch<'v> {
 }
 
 impl Plan {
-    pub fn parts(&self) -> usize {
-        self.parts.len()
+    pub fn part_owners(&self) -> impl Iterator<Item = usize> + '_ {
+        self.parts.iter().map(|part| part.owner)
     }
 }
 

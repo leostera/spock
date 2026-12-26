@@ -197,8 +197,42 @@ fn a_step_to_the_same_state_is_a_stutter() {
 }
 
 #[test]
+fn a_failed_quantified_property_leaves_only_later_properties_unchecked() {
+    let report = clock(
+        "properties = [State::sees_some, State::every_hour, State::ticks, State::two_then_one];",
+    );
+    assert!(
+        matches!(&report.outcome, Outcome::TemporalViolated { name, .. } if name == "State::every_hour")
+    );
+    assert_eq!(report.unchecked, ["State::ticks", "State::two_then_one"]);
+}
+
+#[test]
+fn a_failed_ltl_conjunct_decides_the_whole_mixed_property() {
+    let src = r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action next(self) -> State { self }
+        }
+        fn prior() -> Temporal { eventually(fn(s: State) { s.x == 0 }) }
+        fn mixed() -> Temporal {
+            eventually(fn(s: State) { s.x == 1 }) &&
+            guarantees(fn(s: State) { true }, always(fn(s: State) { s.x != 1 }))
+        }
+        fn later() -> Temporal { eventually(fn(s: State) { s.x == 2 }) }
+        model m { init = State::init; next = State::next; properties = [prior, mixed, later]; deadlock = false; }
+    "#;
+    let report = check_both(&load(src, "m"));
+    assert!(matches!(&report.outcome, Outcome::TemporalViolated { name, .. } if name == "mixed"));
+    assert_eq!(report.unchecked, ["later"]);
+}
+
+#[test]
 fn an_error_in_a_liveness_formula_is_the_report() {
-    let report = clock(&format!("{FAIR} properties = [State::divides];"));
+    let report = clock(&format!("{FAIR} properties = [State::ticks, State::divides];"));
+    // Predicates are evaluated in a single batch before searching the first product.
+    assert_eq!(report.unchecked, ["State::ticks", "State::divides"]);
     let Outcome::Error { message, .. } = &report.outcome else {
         panic!("not an error: {:?}", report.outcome);
     };
