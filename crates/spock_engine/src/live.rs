@@ -379,10 +379,6 @@ impl Planner {
             formula_steps: formula_steps.into_iter().collect(),
         }
     }
-
-    pub(crate) fn finish_preds(self) -> Plan {
-        self.finish(Vec::new())
-    }
 }
 
 /// A predicate-only plan for CTL and past safety. The workers use the same

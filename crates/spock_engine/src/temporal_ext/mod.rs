@@ -293,9 +293,17 @@ impl<'a> StateView<'a> {
 pub(crate) struct ModelFair<'a> {
     pub instances: &'a [FairInstance],
     pub values: Option<&'a Values<'a>>,
+    /// Visible states admitting fair continuations, for guarantees monitors only.
+    pub suffix: Option<&'a [bool]>,
 }
 
 impl ModelFair<'_> {
+    /// Model fairness constrains observed prefixes. The hypothetical extensions of
+    /// the two contract formulas still range over the full typed domain.
+    fn admits_suffix(&self, view: &StateView<'_>, u: u32) -> bool {
+        self.suffix.is_none_or(|mask| mask[view.visible_state(u) as usize])
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.instances.len()
     }

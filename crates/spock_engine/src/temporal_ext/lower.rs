@@ -98,6 +98,17 @@ impl Properties {
         self.items.is_empty()
     }
 
+    pub(crate) fn has_guarantees(&self) -> bool {
+        self.items.iter().any(|prop| match &prop.kind {
+            ExtKind::GuaranteesSafety { .. } | ExtKind::GuaranteesLtl { .. } => true,
+            ExtKind::ForallVar { body, .. } => matches!(
+                body.as_ref(),
+                ForallBody::GuaranteesSafety { .. } | ForallBody::GuaranteesLtl { .. }
+            ),
+            _ => false,
+        })
+    }
+
     pub(crate) fn add_part(
         &mut self,
         program: &mut Program,

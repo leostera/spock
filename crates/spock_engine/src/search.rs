@@ -2108,6 +2108,7 @@ impl Search<'_, '_> {
             return (Outcome::Ok, Vec::new());
         }
         let mut fair_instances = Vec::new();
+        let mut fair_suffix = None;
         let fair_eval = if !fairness.is_empty() {
             let mut planner = live::Planner::for_formula(String::new());
             match self
@@ -2116,16 +2117,20 @@ impl Search<'_, '_> {
                 Ok(instances) => fair_instances = instances,
                 Err(err) => return (temporal_error(err), ext.names.clone()),
             }
-            let fair_plan = planner.finish_preds();
-            let eval = Arc::new(live::Eval::new(&fair_plan, graph.clone()));
+            let plan = live::Continuations::from_instances(planner, fair_instances.clone());
+            let eval = Arc::new(live::Eval::new(&plan.predicates, graph.clone()));
             if let Some(err) = run_live(
                 self.shared,
                 self.crew.as_mut(),
                 &eval,
                 ids,
-                live::Job::formulas(&fair_plan),
+                live::Job::formulas(&plan.predicates),
             ) {
                 return (temporal_error(err), ext.names.clone());
+            }
+            if !fair_instances.is_empty() && ext.has_guarantees() {
+                let seeds = plan.evaluated_cycle_seeds(&eval.values(), initial);
+                fair_suffix = Some(branch::Check::new(&graph).fair_predecessors(&seeds));
             }
             Some(eval)
         } else {
@@ -2152,6 +2157,7 @@ impl Search<'_, '_> {
                 let fair = temporal_ext::ModelFair {
                     instances: &fair_instances,
                     values: fair_values.as_ref(),
+                    suffix: fair_suffix.as_deref(),
                 };
                 // SAFETY: `record == true` disables `StatePacker`; workers wait at the barrier.
                 let words = |n: u32| &as_words(unsafe { seen.get(ids[n as usize]) })[..vars];

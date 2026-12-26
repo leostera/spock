@@ -150,8 +150,12 @@ impl<'a> Check<'a> {
 
     /// Shift invariance: any valid finite prefix can precede a fair continuation.
     pub fn with_fair_cycles(mut self, seeds: &[bool]) -> Self {
-        self.fair_states = Some(self.ranks(seeds, false).into_iter().map(|r| r != NEVER).collect());
+        self.fair_states = Some(self.fair_predecessors(seeds));
         self
+    }
+
+    pub fn fair_predecessors(&self, seeds: &[bool]) -> Vec<bool> {
+        self.ranks(seeds, false).into_iter().map(|r| r != NEVER).collect()
     }
 
     fn reach_ranks(&self, mut target: Vec<bool>, op: &BranchOp) -> Vec<u32> {

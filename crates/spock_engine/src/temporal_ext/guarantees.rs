@@ -20,9 +20,9 @@ use super::{BeliefSet, EvalCtx, ExtEnding, ExtFailure, SafetySpecFns, StateView,
 /// Directly implements `safety_guarantees_iff_monitor` and `envOk_stutter_step` from
 /// `TypedTLA/TemporalOps.lean`:
 /// 1. Check `PrefExt E σ 0` (`∃ s, InitE(s)`). If false, `E -+-> M` holds vacuously.
-/// 2. Check `InitM(s0)` on every initial state `s0`.
+/// 2. Check `InitM(s0)` on every fair-extendible initial state `s0`.
 /// 3. BFS from `{ s0 ∈ initial | InitE(s0) }` maintaining `env_ok == true`: on every
-///    non-stuttering edge `u -> v`, require `StepM(u, v)` and advance `v` iff `StepE(u, v)`.
+///    fair-extendible non-stuttering edge `u -> v`, require `StepM(u, v)` and advance `v` iff `StepE(u, v)`.
 pub(crate) fn check_safety(
     view: &StateView<'_>,
     lhs: &SafetySpecFns,
@@ -34,8 +34,11 @@ pub(crate) fn check_safety(
         return Ok(None);
     }
 
-    // Depth 0: since `PrefExt E σ 0` holds, every initial state must satisfy `InitM && InvM`.
+    // Depth 0: since `PrefExt E σ 0` holds, every fair-extendible initial state must satisfy `InitM && InvM`.
     for &u0 in view.initial {
+        if !ctx.fair.admits_suffix(view, u0) {
+            continue;
+        }
         if !ctx.eval_spec_init(view, rhs, u0, args)? {
             return Ok(Some(ExtFailure {
                 states: vec![view.visible_state(u0)],
@@ -52,6 +55,9 @@ pub(crate) fn check_safety(
     let mut queue = VecDeque::new();
 
     for &u0 in view.initial {
+        if !ctx.fair.admits_suffix(view, u0) {
+            continue;
+        }
         if !visited[u0 as usize] && ctx.eval_spec_init(view, lhs, u0, args)? {
             visited[u0 as usize] = true;
             queue.push_back(u0);
@@ -60,6 +66,9 @@ pub(crate) fn check_safety(
 
     while let Some(u) = queue.pop_front() {
         for &v in view.graph.successors(u) {
+            if !ctx.fair.admits_suffix(view, v) {
+                continue;
+            }
             // `u` was reached with `env_ok == true`, so `M` must hold on non-stuttering `u -> v`.
             if !ctx.eval_spec_step(view, rhs, u, v, args)? {
                 let path = reconstruct_prefix(u, v, &parent, view);
@@ -295,13 +304,16 @@ pub(crate) fn check_ltl(
     let q_f = aut_f.labels.len();
     let q_g = aut_g.labels.len();
 
-    // Depth 0: every initial state must have a nonempty live subset in `A_G`.
+    // Depth 0: every fair-extendible initial state must have a nonempty live subset in `A_G`.
     let limit = ctx.product_limit();
     let mut seen: FxHashSet<(u32, BeliefSet, BeliefSet)> = FxHashSet::default();
     let mut parents: Vec<(u32, Option<usize>)> = Vec::new();
     let mut queue: VecDeque<(usize, u32, BeliefSet, BeliefSet)> = VecDeque::new();
 
     for &u0 in view.initial {
+        if !ctx.fair.admits_suffix(view, u0) {
+            continue;
+        }
         let sg0 = init_subset(&aut_g, &live_g, q_g, u0, view, &mut cache, ctx)?;
         if sg0.is_empty() {
             return Ok(Some(ExtFailure {
@@ -322,6 +334,9 @@ pub(crate) fn check_ltl(
 
     while let Some((p_idx, u, sf, sg)) = queue.pop_front() {
         for (v, e) in view.graph.steps(u) {
+            if !ctx.fair.admits_suffix(view, v) {
+                continue;
+            }
             let sg_next =
                 advance_subset(&aut_g, &live_g, q_g, &sg, u, v, e, view, &mut cache, ctx)?;
             if sg_next.is_empty() {

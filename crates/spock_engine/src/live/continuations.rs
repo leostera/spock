@@ -15,7 +15,7 @@ impl Continuations {
         Ok(Self::from_instances(planner, fair))
     }
 
-    fn from_instances(planner: Planner, fair: Vec<FairInstance>) -> Self {
+    pub(crate) fn from_instances(planner: Planner, fair: Vec<FairInstance>) -> Self {
         let automaton = Automaton {
             initial: vec![0],
             labels: vec![vec![]],
@@ -34,16 +34,26 @@ impl Continuations {
         initial: &[u32],
         evaluate: impl FnOnce(Job) -> Result<(), Error>,
     ) -> Result<Vec<bool>, Error> {
-        let mut search = PartSearch::new(&self.predicates, 0, values, initial);
+        let search = PartSearch::new(&self.predicates, 0, values, initial);
         if let Some(job) = search.fairness() {
             evaluate(job)?;
         }
-        let mut seeds = vec![false; values.graph.states()];
+        Ok(Self::mark_seeds(search, values.graph.states()))
+    }
+
+    /// Extended temporal properties already evaluated the predicates on the whole graph.
+    pub fn evaluated_cycle_seeds(&self, values: &Values, initial: &[u32]) -> Vec<bool> {
+        let search = PartSearch::new(&self.predicates, 0, values, initial);
+        Self::mark_seeds(search, values.graph.states())
+    }
+
+    fn mark_seeds(mut search: PartSearch<'_>, states: usize) -> Vec<bool> {
+        let mut seeds = vec![false; states];
         for component in std::mem::take(&mut search.candidates) {
             if let Some(cycle) = search.product.fair_component(component) {
                 seeds[search.product.state(cycle.component[0]) as usize] = true;
             }
         }
-        Ok(seeds)
+        seeds
     }
 }

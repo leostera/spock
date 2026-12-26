@@ -1306,6 +1306,66 @@ fn forall_var_safety_checks_every_hidden_value_at_later_visible_states() {
 }
 
 #[test]
+fn guarantees_observes_only_prefixes_with_a_fair_continuation() {
+    let src = r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action bad_init() -> State { Self { x: 1 } }
+            action move(self, dest: Int) -> State { Self { x: dest } }
+            action next(self) -> State {
+                if self.x == 0 { any { self.move(1), self.move(2) } } else { self }
+            }
+            // At 1, Next can never take ack. At 0 a fair continuation exists via 2.
+            action ack(self) -> State { require self.x != 2; self.move(2) }
+        }
+
+        fn safety() -> Temporal {
+            guarantees(fn(s: State) { true }, always(fn(s: State) { s.x != 1 }))
+        }
+        fn ltl() -> Temporal {
+            guarantees(fn(s: State) { true },
+                always(fn(s: State) { s.x != 1 }) && eventually(fn(s: State) { true }))
+        }
+        fn hidden() -> Temporal {
+            forall_var h: Bool {
+                guarantees(fn(s: State) { true }, always(fn(s: State) { h || s.x != 1 }))
+            }
+        }
+        fn fair_bad() -> Temporal {
+            guarantees(fn(s: State) { true }, always(fn(s: State) { s.x != 2 }))
+        }
+        fn fair_bad_ltl() -> Temporal {
+            guarantees(fn(s: State) { true },
+                always(fn(s: State) { s.x != 2 }) && eventually(fn(s: State) { true }))
+        }
+        model fair {
+            init = State::init;
+            next = State::next;
+            fairness = [weakly_fair(State::ack)];
+            properties = [safety, ltl];
+        }
+        model no_suffix { ..fair; init = State::bad_init; }
+        model fair_hidden { ..fair; properties = [hidden]; }
+        model unrestricted { ..fair; fairness = []; }
+        model m_bad { ..fair; properties = [fair_bad]; }
+        model m_bad_ltl { ..fair; properties = [fair_bad_ltl]; }
+    "#;
+
+    for model in ["fair", "no_suffix", "fair_hidden"] {
+        let report = run_both_backends(src, model);
+        assert_eq!(report.outcome, Outcome::Ok);
+        assert!(report.unchecked.is_empty());
+    }
+    for model in ["unrestricted", "m_bad", "m_bad_ltl"] {
+        assert!(matches!(
+            run_both_backends(src, model).outcome,
+            Outcome::TemporalViolated { ending: Ending::Prefix, ref trace, .. } if trace.len() == 2
+        ));
+    }
+}
+
+#[test]
 fn guarantees_rejects_impossible_eventuality_under_forall_var() {
     let src = r#"
         struct State { b: Bool }
