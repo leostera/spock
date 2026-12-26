@@ -210,11 +210,32 @@ pub(crate) fn check_ltl(
         }
         constants.insert(Atom { step: false, pred: idx as u32 }, val);
     }
-    for (idx, (pred, _)) in planner.steps.iter().enumerate() {
-        if matches!(checks.atoms.get(&pred.f), Some(AtomCheck::Independent)) {
-            let val = ctx.eval_step_bool(pred.f, 0, 0, &pred.args)?;
-            constants.insert(Atom { step: true, pred: idx as u32 }, val);
-        }
+    'step: for (idx, (pred, _)) in planner.steps.iter().enumerate() {
+        let val = match checks.atoms.get(&pred.f) {
+            Some(AtomCheck::Independent) => ctx.eval_step_bool(pred.f, 0, 0, &pred.args)?,
+            // On a product edge the hidden assignment can change independently.
+            // Only enumerate ordinary edges when State is the full alphabet.
+            Some(AtomCheck::Finite(predicate)) if view.prod.is_none() && states.len() > 1 => {
+                let mut args = vec![states[0], states[1]];
+                args.extend_from_slice(&pred.args);
+                let first = ctx.eval_const_bool(*predicate, &args)?;
+                for &pre in &states {
+                    args[0] = pre;
+                    for &post in &states {
+                        if pre == post {
+                            continue; // Stutter truth is supplied by the temporal operator.
+                        }
+                        args[1] = post;
+                        if ctx.eval_const_bool(*predicate, &args)? != first {
+                            continue 'step;
+                        }
+                    }
+                }
+                first
+            }
+            _ => continue,
+        };
+        constants.insert(Atom { step: true, pred: idx as u32 }, val);
     }
     let ltl_f = fold_const_atoms(&ltl_f, &constants);
     let ltl_g = fold_const_atoms(&ltl_g, &constants);

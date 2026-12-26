@@ -42,7 +42,7 @@ pub(crate) struct SafetySpecFns {
 #[derive(Debug)]
 pub(crate) enum AtomCheck {
     Independent,
-    /// Evaluate the atom on every value of the full state type.
+    /// Evaluate on the full state type (pairs of distinct states for step atoms).
     Finite(FnId),
 }
 
@@ -584,20 +584,22 @@ fn lower_ltl(
                     .any(|i| fn_reads_param(program, f, LocalId(i), &mut visiting))
                 {
                     checks.atoms.insert(f, AtomCheck::Independent);
+                    continue;
                 }
-            } else {
-                checks.domain.get_or_insert_with(|| {
-                    let ty = program.intern(Type::Def(program.state));
-                    add_domain_fn(program, property, &Domain::Type(ty), fns)
-                });
-                // Compile the same body with its first argument passed as a
-                // regular State value instead of reading the graph's current state.
-                let predicate =
-                    FnId(u32::try_from(program.fns.len()).expect("fewer than 2^32 functions"));
-                program.fns.push(program.fns[f.index()].clone());
-                fns.push((predicate, 0, 1 + property.locals.len()));
-                checks.atoms.insert(f, AtomCheck::Finite(predicate));
+                if !finite {
+                    continue;
+                }
             }
+            checks.domain.get_or_insert_with(|| {
+                let ty = program.intern(Type::Def(program.state));
+                add_domain_fn(program, property, &Domain::Type(ty), fns)
+            });
+            // Pass the actual state argument(s) instead of reading graph nodes.
+            let predicate =
+                FnId(u32::try_from(program.fns.len()).expect("fewer than 2^32 functions"));
+            program.fns.push(program.fns[f.index()].clone());
+            fns.push((predicate, 0, (if step { 2 } else { 1 }) + property.locals.len()));
+            checks.atoms.insert(f, AtomCheck::Finite(predicate));
         }
     }
     result

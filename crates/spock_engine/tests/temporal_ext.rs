@@ -1350,6 +1350,12 @@ fn guarantees_step_constants_respect_stuttering_and_both_endpoints() {
         fn impossible() -> Temporal {
             guarantees(env(), eventually(fn(s: State, t: State) { false }))
         }
+        fn only_stutters() -> Temporal {
+            guarantees(env(), eventually(fn(s: State, t: State) { s.b == t.b }))
+        }
+        fn vacuous() -> Temporal {
+            guarantees(eventually(fn(s: State, t: State) { s.b == t.b }), always(fn(s: State) { false }))
+        }
         fn possible() -> Temporal {
             guarantees(env(), eventually(fn(s: State, t: State) { t.b }))
         }
@@ -1358,12 +1364,17 @@ fn guarantees_step_constants_respect_stuttering_and_both_endpoints() {
                               eventually(fn(s: State) { true }))
         }
         model bad { init = State::init; next = State::next; properties = [impossible]; }
-        model ok { ..bad; properties = [possible, stuttering]; }
+        model equal { ..bad; properties = [only_stutters]; }
+        model ok { ..bad; properties = [possible, stuttering, vacuous]; }
     "#;
 
     // A continuation may leave the reachable graph. On the actual stuttering
     // behavior an always-step is satisfied, unlike an eventually-step.
     assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
+    assert!(matches!(
+        run_both_backends(src, "equal").outcome,
+        Outcome::TemporalViolated { ending: Ending::Prefix, ref trace, .. } if trace.len() == 1
+    ));
     assert!(matches!(
         run_both_backends(src, "bad").outcome,
         Outcome::TemporalViolated { ending: Ending::Prefix, ref trace, .. } if trace.len() == 1
