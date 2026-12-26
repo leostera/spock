@@ -2725,3 +2725,45 @@ fn guarantees_unbounded_steps_preserve_changes_and_shared_endpoints() {
         assert_eq!(run_both_backends(&spare, model).outcome, Outcome::Ok);
     }
 }
+#[test]
+fn guarantees_remainder_guards_respect_sign_and_partial_periods() {
+    // The reachable values are multiples of each divisor. A continuation
+    // can still choose any typed state. The signed remainders of a and b
+    // are {-1,0,-4} and {4,0,1}, respectively.
+    let src = r#"
+        struct State { x: Int, n: Nat, a: -6..=-4, b: 4..=6 }
+        impl State {
+            action init() -> State { Self { x: 0, n: 0, a: -5, b: 5 } }
+            action next(self) -> State { self }
+        }
+        fn yes() -> Temporal { fn(s: State) { true } }
+        fn no() -> Temporal { fn(s: State) { false } }
+        fn invalid() -> Temporal { guarantees(yes(), eventually(fn(s: State) { s.x % 2 == 3 })) }
+        fn empty() -> Temporal { guarantees(always(fn(s: State) { s.x % 2 == 3 }), no()) }
+        fn vacuous() -> Temporal { guarantees(eventually(fn(s: State) { s.x % 2 == 3 }), no()) }
+        fn odd() -> Temporal { guarantees(yes(), eventually(fn(s: State) { s.x % 2 == 1 })) }
+        fn negative() -> Temporal { guarantees(yes(), eventually(fn(s: State) { -1 == s.x % 2 })) }
+        fn nonnegative() -> Temporal { guarantees(yes(), eventually(fn(s: State) { 0 > s.n % 2 })) }
+        fn present() -> Temporal { guarantees(yes(), eventually(fn(s: State) { !(-4 != s.a % 5) })) }
+        fn absent() -> Temporal { guarantees(yes(), eventually(fn(s: State) { s.a % 5 == -2 })) }
+        fn wrapped() -> Temporal { guarantees(yes(), eventually(fn(s: State) { s.b % 5 == 2 })) }
+        model good { init=State::init; next=State::next; properties=[empty,vacuous,odd,negative,present]; }
+        model bad { ..good; properties=[invalid]; }
+        model nat { ..good; properties=[nonnegative]; }
+        model left { ..good; properties=[absent]; }
+        model right { ..good; properties=[wrapped]; }
+    "#;
+    let finite = src.replace("x: Int, n: Nat", "x: -2..=2, n: 0..=2");
+    for spec in [src, finite.as_str()] {
+        assert_eq!(run_both_backends(spec, "good").outcome, Outcome::Ok);
+        for model in ["bad", "nat", "left", "right"] {
+            assert!(
+                matches!(
+                    run_both_backends(spec, model).outcome,
+                    Outcome::TemporalViolated { ending: Ending::Prefix, .. }
+                ),
+                "{model}"
+            );
+        }
+    }
+}

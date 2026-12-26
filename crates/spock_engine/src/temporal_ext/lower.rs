@@ -62,6 +62,8 @@ pub(crate) struct AtomChecks {
     pub(super) steps: HashMap<FnId, IntegerGuard>,
     pub(super) equality: HashMap<FnId, (Vec<u32>, bool)>,
     pub(super) fields: Option<Fields>,
+    /// Both signs have witnesses in isolation. No independence from other guards.
+    pub(super) remainder: HashSet<FnId>,
 }
 
 /// Body of a `forall_var` quantifier (evaluated on the `S x T` product graph).
@@ -666,7 +668,11 @@ fn lower_ltl(
                 checks.atoms.insert(f, AtomCheck::Independent);
                 continue;
             }
-            let total = test.is_some();
+            let remainder = test.is_none() && integer::variable_remainder(program, &atom);
+            if remainder {
+                checks.remainder.insert(f);
+            }
+            let total = test.is_some() || remainder;
             match test {
                 Some(IntegerComparison::Field(guard)) => {
                     checks.integer.insert(f, guard);
@@ -900,6 +906,7 @@ fn initial_satisfiability(program: &Program, raw: &RawSafetySpec) -> Option<bool
             Some(IntegerComparison::Constant(false)) => return Some(false),
             Some(IntegerComparison::Constant(true)) => {}
             Some(IntegerComparison::Field(guard)) => guards.push(guard),
+            _ if flat.len() == 1 && integer::variable_remainder(program, p) => {}
             _ => {
                 if let Temporal::Not(inner) = p
                     && flat.iter().any(|q| *q == inner.as_ref())

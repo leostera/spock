@@ -711,8 +711,77 @@ fn axis_id(program: &Program, axes: &mut Vec<Axis>, field: &Expr, step: bool) ->
     }))
 }
 
+/// On each side of zero, truncating remainder advances by one before
+/// wrapping. A short interval crosses at most one wrap. A full period
+/// attains every signed residue on its side, regardless of its size.
+fn remainder_orders(lo: i128, hi: i128, divisor: i128, k: i128) -> u64 {
+    let interval = |a, b| possible_orders(a, b, k, k);
+    let half = |a: i128, b: i128, first, last| {
+        if b - a >= divisor - 1 {
+            return interval(first, last);
+        }
+        let (x, y) = (a % divisor, b % divisor);
+        if x <= y { interval(x, y) } else { interval(first, y) | interval(x, last) }
+    };
+    let mut orders = 0;
+    if lo < 0 {
+        // End at -1 so the width fits even when lo is i128::MIN.
+        orders |= half(lo, hi.min(-1), 1 - divisor, 0);
+    }
+    if hi >= 0 {
+        orders |= half(lo.max(0), hi, 0, divisor - 1);
+    }
+    orders
+}
+
+/// Admit a single total state comparison of a field remainder and a
+/// literal. A positive divisor rules out both division by zero and the
+/// signed overflow case MIN % -1.
+fn remainder_comparison(program: &Program, atom: &Temporal) -> Option<(u64, u64)> {
+    if properties::level_opt(atom) != Some(Level::State) {
+        return None;
+    }
+    let mut possible = None;
+    let accepted = formula::<u64>(program, atom, &mut |leaf| {
+        let Leaf::Comparison(op, x, y) = leaf else { return None };
+        if possible.is_some() {
+            return None;
+        }
+        let (field, d, k, mask) = match (&x.kind, &y.kind) {
+            (ExprKind::Binary(BinOp::Rem, field, d), _) => (field, d, y, (LT, EQ, GT)),
+            (_, ExprKind::Binary(BinOp::Rem, field, d)) => (field, d, x, (GT, EQ, LT)),
+            _ => return None,
+        };
+        projection(field, false)?;
+        let divisor = literal(program, d)?;
+        if divisor <= 0 {
+            return None;
+        }
+        let (lo, hi) = bounds(program, field)?;
+        possible = Some(remainder_orders(lo, hi, divisor, literal(program, k)?));
+        compare(op, mask)
+    })?;
+    Some((possible?, accepted))
+}
+
+/// Both polarities have witnesses. This only certifies an isolated
+/// atom; a second guard can constrain the very same dividend.
+pub(super) fn variable_remainder(program: &Program, atom: &Temporal) -> bool {
+    remainder_comparison(program, atom)
+        .is_some_and(|(possible, accepted)| possible & accepted != 0 && possible & !accepted != 0)
+}
+
 /// Analyze total projections and integer literals without enumerating State.
 pub(super) fn integer_comparison(program: &Program, atom: &Temporal) -> Option<IntegerComparison> {
+    projection_comparison(program, atom).or_else(|| {
+        let (possible, accepted) = remainder_comparison(program, atom)?;
+        let matching = possible & accepted;
+        (matching == 0 || matching == possible)
+            .then_some(IntegerComparison::Constant(matching != 0))
+    })
+}
+
+fn projection_comparison(program: &Program, atom: &Temporal) -> Option<IntegerComparison> {
     if let Some((x, y, accepted)) = pair_orders(program, atom) {
         let possible = orders(program, x, y).unwrap_or(LT | EQ | GT);
         let matching = accepted & possible;
