@@ -561,8 +561,8 @@ impl Marks {
     }
 }
 
-/// Runs Tarjan SCC + Emerson–Lei fairness search on `sys`, returning the shortest visible-state
-/// lasso `(states, back_to)` of an accepting fair cycle, if one exists.
+/// Return a lasso with a shortest product prefix to an accepting fair SCC.
+/// Project out hidden moves when reporting its visible states.
 pub(crate) fn find_fair_lasso<S: FairSystem>(
     sys: &mut S,
 ) -> Result<Option<(Vec<u32>, usize)>, Error> {
@@ -574,18 +574,13 @@ pub(crate) fn find_fair_lasso<S: FairSystem>(
     let mut candidates: Vec<Vec<u32>> = Vec::new();
     for &root in &roots {
         if marks.get(root).is_none() {
-            tarjan_on_fly(sys, root, None, &mut marks, &mut |sys, scc| {
-                if scc_accepting(sys, &scc) {
-                    candidates.push(scc);
-                }
-                Ok(false)
-            })?;
+            tarjan_on_fly(sys, root, None, &mut marks, &mut candidates)?;
         }
     }
     let mut fair_sccs: Vec<Vec<u32>> = Vec::new();
-    for scc in candidates {
-        if let Some(fair_scc) = fair_component(sys, scc)? {
-            fair_sccs.push(fair_scc);
+    while let Some(scc) = candidates.pop() {
+        if fair_component(sys, &scc, &mut candidates)? {
+            fair_sccs.push(scc);
         }
     }
     if fair_sccs.is_empty() {
@@ -601,7 +596,7 @@ pub(crate) fn find_fair_lasso<S: FairSystem>(
     let prefix_to_nearest = bfs_path(sys, &roots, |n| owner.contains_key(&n));
     let target_k = owner[prefix_to_nearest.last().expect("reachable")];
     let component = &fair_sccs[target_k];
-    Ok(Some(extract_lasso(sys, &roots, component)))
+    Ok(Some(extract_lasso(sys, &prefix_to_nearest, component)))
 }
 
 fn scc_accepting<S: FairSystem>(sys: &S, component: &[u32]) -> bool {
@@ -615,15 +610,15 @@ fn scc_accepting<S: FairSystem>(sys: &S, component: &[u32]) -> bool {
     (0..sys.num_accepting_sets()).all(|set| component.iter().any(|&n| sys.is_accepting(set, n)))
 }
 
-type SccVisitor<'a, S> = &'a mut dyn FnMut(&mut S, Vec<u32>) -> Result<bool, Error>;
-
+/// Push every cyclic SCC that meets the Büchi obligations. This test must
+/// be repeated after strong fairness splits a component.
 fn tarjan_on_fly<S: FairSystem>(
     sys: &mut S,
     root: u32,
     within: Option<&[u32]>,
     marks: &mut Marks,
-    emit: SccVisitor<'_, S>,
-) -> Result<bool, Error> {
+    candidates: &mut Vec<Vec<u32>>,
+) -> Result<(), Error> {
     let inside = |m: u32| within.is_none_or(|w| w.binary_search(&m).is_ok());
     let mut stack: Vec<u32> = Vec::new();
     let mut calls: Vec<(u32, usize)> = Vec::new();
@@ -667,67 +662,53 @@ fn tarjan_on_fly<S: FairSystem>(
                     }
                 }
                 component.sort_unstable();
-                if emit(sys, component)? {
-                    return Ok(true);
+                if scc_accepting(sys, &component) {
+                    candidates.push(component);
                 }
             }
         }
     }
-    Ok(false)
+    Ok(())
 }
 
+/// A strong fairness violation may leave several accepting SCCs. Keep
+/// every one for the prefix search since Tarjan order is unrelated to distance.
 fn fair_component<S: FairSystem>(
     sys: &mut S,
-    component: Vec<u32>,
-) -> Result<Option<Vec<u32>>, Error> {
-    if !scc_accepting(sys, &component) {
-        return Ok(None);
-    }
-    let mut steps: Vec<(u32, u32, u32)> = Vec::new();
-    for &n in &component {
-        for &(m, e) in sys.successors(n) {
-            if component.binary_search(&m).is_ok() {
-                steps.push((n, m, e));
-            }
-        }
-    }
-    if steps.is_empty() {
-        return Ok(None);
-    }
+    component: &[u32],
+    candidates: &mut Vec<Vec<u32>>,
+) -> Result<bool, Error> {
     for f in 0..sys.num_fair() {
-        let taken = steps.iter().any(|&(n, _, e)| sys.fair_taken(f, n, e));
-        if taken {
+        let strong = sys.fair_is_strong(f);
+        let needs_step = if strong {
+            component.iter().any(|&n| sys.fair_enabled(f, n))
+        } else {
+            component.iter().all(|&n| sys.fair_enabled(f, n))
+        };
+        if !needs_step {
             continue;
         }
-        let any_enabled = component.iter().any(|&n| sys.fair_enabled(f, n));
-        if !any_enabled {
+        // Stop at the first witness without copying all internal edges.
+        if component.iter().any(|&n| {
+            sys.successors(n)
+                .iter()
+                .any(|&(m, e)| sys.fair_taken(f, n, e) && component.binary_search(&m).is_ok())
+        }) {
             continue;
         }
-        if !sys.fair_is_strong(f) {
-            // Weak fairness: needs at least one disabled state in the SCC.
-            if component.iter().any(|&n| !sys.fair_enabled(f, n)) {
-                continue;
-            }
-            return Ok(None);
-        }
-        // Strong fairness (Emerson–Lei): remove all enabled states and recurse on inner SCCs.
-        let rest: Vec<u32> =
-            component.iter().copied().filter(|&n| !sys.fair_enabled(f, n)).collect();
-        let mut marks = Marks::sparse();
-        let mut found = None;
-        for &root in &rest {
-            if marks.get(root).is_none()
-                && tarjan_on_fly(sys, root, Some(&rest), &mut marks, &mut |sys, inner| {
-                    found = fair_component(sys, inner)?;
-                    Ok(found.is_some())
-                })?
-            {
-                break;
+        if strong {
+            let rest: Vec<u32> =
+                component.iter().copied().filter(|&n| !sys.fair_enabled(f, n)).collect();
+            let mut marks = Marks::sparse();
+            for &root in &rest {
+                if marks.get(root).is_none() {
+                    tarjan_on_fly(sys, root, Some(&rest), &mut marks, candidates)?;
+                }
             }
         }
-        return Ok(found);
+        return Ok(false);
     }
-    Ok(Some(component))
+    Ok(true)
 }
 
 fn bfs_path<S: FairSystem>(sys: &S, roots: &[u32], goal: impl Fn(u32) -> bool) -> Vec<u32> {
@@ -799,8 +780,7 @@ fn walk_to_edge<S: FairSystem>(
     unreachable!("target edge exists in fair SCC")
 }
 
-fn extract_lasso<S: FairSystem>(sys: &S, roots: &[u32], component: &[u32]) -> (Vec<u32>, usize) {
-    let prefix = bfs_path(sys, roots, |n| component.binary_search(&n).is_ok());
+fn extract_lasso<S: FairSystem>(sys: &S, prefix: &[u32], component: &[u32]) -> (Vec<u32>, usize) {
     let entry = *prefix.last().expect("entry");
     let mut cycle_nodes = vec![entry];
     let mut cycle_edges: Vec<(u32, u32, u32)> = Vec::new();
@@ -869,7 +849,7 @@ fn extract_lasso<S: FairSystem>(sys: &S, roots: &[u32], component: &[u32]) -> (V
     }
 
     let mut states: Vec<u32> = Vec::new();
-    for &n in &prefix {
+    for &n in prefix {
         let s = sys.visible_state(n);
         if states.last() != Some(&s) {
             states.push(s);

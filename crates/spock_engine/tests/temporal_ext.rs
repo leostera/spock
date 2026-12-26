@@ -1071,6 +1071,41 @@ fn exists_var_liveness_multi_recurrence_counter_degen_phase2() {
 // ============================================================================================
 
 #[test]
+fn quantified_strong_fairness_keeps_the_nearest_accepting_subcomponent() {
+    // Removing states where ack is enabled leaves two fair singleton SCCs.
+    // DFS reaches 4 first, but the shortest fair prefix leads to 5.
+    let src = r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action goto(self, x: Int) -> State { Self { x: x } }
+            action next(self) -> State {
+                if self.x == 0 { any { self.goto(1), self.goto(2) } }
+                else if self.x == 1 { self.goto(3) }
+                else if self.x == 3 { self.goto(4) }
+                else if self.x == 2 { self.goto(5) }
+                else { self.goto(0) }
+            }
+            action ack(self) -> State { require self.x < 4; self.goto(99) }
+            fn progress() -> Temporal { forall_var h in 0..1 { eventually(fn(s: State) { s.x == 99 && h == 0 }) } }
+        }
+        model m {
+            init = State::init;
+            next = State::next;
+            fairness = [strongly_fair(State::ack)];
+            properties = [State::progress];
+        }
+    "#;
+    let report = run_both_backends(src, "m");
+    let Outcome::TemporalViolated { trace, ending, .. } = report.outcome else {
+        panic!("expected a lasso");
+    };
+    assert_eq!(trace.len(), 3);
+    assert_eq!(ending.back_to(trace.len()), Some(2));
+    assert_eq!(trace[2].fields, vec![spock_engine::Value::Int(5)]);
+}
+
+#[test]
 fn forall_var_safety_pass_fail_and_adversarial_stutter() {
     let src = r#"
         struct State { x: Int }
