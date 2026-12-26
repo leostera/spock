@@ -155,17 +155,26 @@ pub(crate) fn check_ltl(
         (f, g)
     };
 
-    // Constant-fold state predicates that ignore `self: State` (e.g. `|s| false`) when not
-    // inside `forall_var`, so `guarantees(|s| false, G)` and `guarantees(F, eventually(|s| false))`
-    // produce exact empty/full prefix automata.
+    // A predicate that ignores the visible state may still read a hidden binder.
+    // Fold it only if every hidden assignment agrees: an eventuality with an
+    // impossible predicate has no live prefix, even inside `forall_var`.
     let mut const_state_vals: HashMap<u32, bool> = HashMap::new();
-    if view.prod.is_none() {
-        for (idx, (pred, _)) in planner.states.iter().enumerate() {
-            if state_reads.get(&pred.f) == Some(&false) {
-                let val = ctx.eval_state_bool(pred.f, 0, &pred.args)?;
-                const_state_vals.insert(idx as u32, val);
+    'pred: for (idx, (pred, _)) in planner.states.iter().enumerate() {
+        if state_reads.get(&pred.f) != Some(&false) {
+            continue;
+        }
+        let mut args = pred.args.clone();
+        view.fill_pre(0, &mut args);
+        let val = ctx.eval_state_bool(pred.f, 0, &args)?;
+        if let Some(dom) = view.prod {
+            for x in 1..dom.len {
+                dom.write_pre(x, &mut args);
+                if ctx.eval_state_bool(pred.f, 0, &args)? != val {
+                    continue 'pred;
+                }
             }
         }
+        const_state_vals.insert(idx as u32, val);
     }
     let ltl_f = fold_const_atoms(&ltl_f, &const_state_vals);
     let ltl_g = fold_const_atoms(&ltl_g, &const_state_vals);

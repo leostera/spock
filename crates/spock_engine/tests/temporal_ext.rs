@@ -1279,3 +1279,36 @@ fn forall_var_nested_and_de_morgan_duality() {
         other => panic!("expected TemporalViolated, got {other:?}"),
     }
 }
+
+#[test]
+fn guarantees_rejects_impossible_eventuality_under_forall_var() {
+    let src = r#"
+        struct State { b: Bool }
+        impl State {
+            action init() -> State { Self { b: false } }
+            action next(self) -> State { self }
+        }
+
+        fn impossible() -> Temporal {
+            forall_var h: Bool {
+                guarantees(always(fn(s: State) { true }), eventually(fn(s: State) { h && !h }))
+            }
+        }
+
+        fn possible() -> Temporal {
+            forall_var h: Bool {
+                guarantees(always(fn(s: State) { true }), eventually(fn(s: State) { h }))
+            }
+        }
+
+        model bad { init = State::init; next = State::next; properties = [impossible]; }
+        model ok { ..bad; properties = [possible]; }
+    "#;
+
+    // The hidden value can change in the future, but it cannot be both true and false.
+    assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
+    assert!(matches!(
+        run_both_backends(src, "bad").outcome,
+        Outcome::TemporalViolated { ending: Ending::Prefix, ref trace, .. } if trace.len() == 1
+    ));
+}
