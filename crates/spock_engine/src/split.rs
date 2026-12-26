@@ -48,7 +48,7 @@ pub(crate) struct Splitter<'a> {
     /// The unit running, and the states it found so far.
     running: Option<(u64, u64)>,
     /// Each unit this worker ran, with the states it found.
-    pub units: Vec<(u64, u64)>,
+    units: Vec<(u64, u64)>,
 }
 
 impl<'a> Splitter<'a> {
@@ -154,6 +154,15 @@ impl<'a> Splitter<'a> {
     fn finish(&mut self) {
         let (unit, found) = self.running.take().expect("a unit running");
         self.units.push((unit, found));
+    }
+
+    /// A budget stop can end the walk at Emit, before Unsplit finishes its unit.
+    /// Include its emissions so the coordinator sees the state that exceeded the cap.
+    pub fn into_units(mut self) -> Vec<(u64, u64)> {
+        if let Some(unit) = self.running {
+            self.units.push(unit);
+        }
+        self.units
     }
 
     /// Where a run that failed stopped: in the unit running, before the state it would have

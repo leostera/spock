@@ -93,3 +93,41 @@ fn states_emitted_outside_any_choice_are_found_once_each() {
     // 1, 2, 1 again, then 3: three distinct states, four generated.
     assert_eq!((report.distinct, report.generated), (3, 4));
 }
+
+#[test]
+fn an_interrupted_initial_choice_exhausts_the_generated_state_budget() {
+    let source = "struct State { x: Int }
+        impl State {
+            action init() -> State {
+                let x = one_of(0..10);
+                State { x }
+            }
+            action next(self) -> State { require false; self }
+            fn small(self) -> Bool { self.x < 9 }
+        }
+        model m {
+            init = State::init;
+            next = State::next;
+            invariants = [State::small];
+            deadlock = false;
+        }";
+    let program = load(source, "m");
+    for backend in [spock_engine::Backend::Vm, spock_engine::Backend::MachineCode] {
+        for workers in [1, 4] {
+            let mut options = spock_engine::Options { workers, ..spock_engine::Options::exact() };
+            let full = spock_engine::check_on(&program, &options, backend);
+            assert!(matches!(full.outcome, Outcome::InvariantViolated { .. }));
+            options.max_generated = Some(2);
+            let report = spock_engine::check_on(&program, &options, backend);
+            assert!(
+                matches!(&report.outcome, Outcome::Error { message, .. } if message.contains("generated states")),
+                "{report:?}"
+            );
+            assert_eq!(report.distinct, report.generated);
+            assert!(report.generated > 2);
+            if workers == 1 {
+                assert_eq!(report.generated, 3);
+            }
+        }
+    }
+}

@@ -2932,7 +2932,7 @@ fn find_initial<'c, 's>(
         found.event = Some((pos, Problem::Error(err)));
         cut.fetch_min(pos >> 32, Ordering::Relaxed);
     }
-    found.units = split.units;
+    found.units = split.into_units();
 }
 
 #[allow(clippy::too_many_arguments)]
