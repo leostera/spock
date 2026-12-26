@@ -2730,7 +2730,7 @@ fn integer_state_orders_share_bounds_and_exclusions() {
 }
 
 #[test]
-fn guarantees_unbounded_steps_preserve_changes_and_shared_endpoints() {
+fn guarantees_integer_steps_preserve_changes_and_shared_endpoints() {
     let src = r#"
         struct State { x: Int }
         impl State {
@@ -2919,4 +2919,51 @@ fn guarantees_requires_evidence_for_both_prefix_verdicts() {
     }
     assert!(matches!(run_both_backends(src, "fail").outcome,
         Outcome::TemporalViolated { ending: Ending::Prefix, ref trace, .. } if trace.len() == 2));
+}
+
+#[test]
+fn guarantees_cannot_extend_a_prefix_beyond_checked_integer_limits() {
+    let src = r#"
+        struct State { x: Int, n: Nat }
+        impl State {
+            action init() -> State { Self { x: 0, n: 0 } }
+            action next(self) -> State { self }
+        }
+        fn env() -> Temporal { always(fn(s: State) { true }) }
+        fn overflow() -> Temporal {
+            guarantees(env(), eventually(fn(s: State) { s.x > 9223372036854775807 }))
+        }
+        fn underflow() -> Temporal {
+            guarantees(env(), eventually(fn(s: State) { s.x < -9223372036854775808 }))
+        }
+        fn empty_env() -> Temporal {
+            guarantees(fn(s: State) { s.n > 9223372036854775807 }, fn(s: State) { false })
+        }
+        fn beyond() -> Temporal {
+            guarantees(env(), eventually(fn(s: State, t: State) { t.x > 9223372036854775807 }))
+        }
+        fn endpoints() -> Temporal {
+            guarantees(env(), eventually(fn(s: State) {
+                s.x < -9223372036854775807 && s.n > 9223372036854775806
+            }))
+        }
+        fn ordered() -> Temporal {
+            guarantees(env(), eventually(fn(s: State) { s.x >= 9223372036854775807 && s.n > s.x }))
+        }
+        model ok { init=State::init; next=State::next; properties=[empty_env,endpoints]; }
+        model above { ..ok; properties=[overflow]; }
+        model below { ..ok; properties=[underflow]; }
+        model edge { ..ok; properties=[beyond]; }
+        model order { ..ok; properties=[ordered]; }
+    "#;
+    assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
+    for model in ["above", "below", "edge", "order"] {
+        assert!(
+            matches!(
+                run_both_backends(src, model).outcome,
+                Outcome::TemporalViolated { ending: Ending::Prefix, .. }
+            ),
+            "{model}"
+        );
+    }
 }

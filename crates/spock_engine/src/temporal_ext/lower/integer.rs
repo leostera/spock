@@ -550,8 +550,10 @@ pub(super) fn fields(program: &Program) -> Option<super::Fields> {
 fn scalar_bounds(program: &Program, ty: spock_ir::Ty) -> Option<(i128, i128)> {
     match program.ty(ty) {
         Type::Bool => Some((0, 1)),
-        Type::Nat => Some((0, i128::MAX)),
-        Type::Int => Some((i128::MIN, i128::MAX)),
+        // Explicit State values use checked i64 integers (RFD0001). The
+        // wider solver arithmetic leaves room for strict cuts at both ends.
+        Type::Nat => Some((0, i128::from(i64::MAX))),
+        Type::Int => Some((i128::from(i64::MIN), i128::from(i64::MAX))),
         Type::Range { lo, hi } => {
             let lo = i128::from(range_bound(program, *lo)?);
             let hi = i128::from(range_bound(program, *hi)?);
@@ -725,7 +727,6 @@ fn remainder_orders(lo: i128, hi: i128, divisor: i128, k: i128) -> u64 {
     };
     let mut orders = 0;
     if lo < 0 {
-        // End at -1 so the width fits even when lo is i128::MIN.
         orders |= half(lo, hi.min(-1), 1 - divisor, 0);
     }
     if hi >= 0 {
