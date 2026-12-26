@@ -194,8 +194,16 @@ fn check_ltl(
     let aut = Automaton::new(&ltl_body);
     let limit = ctx.product_limit();
 
+    // Counterexample search is existential. Without step predicates,
+    // any hidden tuple satisfying the next whole label can follow this
+    // one, even on a visible stutter. Model fairness observes only visible
+    // states. Keep the full product if a hidden step can be observed.
+    let block =
+        if planner.steps.is_empty() && extracted_fair.is_empty() { view.width() } else { 1 };
     let mut sys = ForallLtlSys {
         view,
+        block,
+        projected: FxHashMap::default(),
         aut: &aut,
         state_preds: &planner.states,
         step_preds: &planner.steps,
@@ -224,6 +232,10 @@ struct ForallLtlSys<'p, 'v, 'a, 'c, 's> {
     extracted_fair: &'p [FairInstance],
     ctx: &'p mut EvalCtx<'a, 'c, 's>,
     limit: u64,
+    /// A block's first product ID represents all its hidden assignments.
+    block: usize,
+    /// Matching target nodes by (block, predecessor control). None means roots.
+    projected: FxHashMap<(u32, Option<u32>), Vec<u32>>,
     state_cache: FxHashMap<(u32, u32), bool>,
     step_cache: FxHashMap<(u32, u32, u32), bool>,
     nodes: Vec<(u32, u32)>,
@@ -293,6 +305,34 @@ impl ForallLtlSys<'_, '_, '_, '_, '_> {
         Ok(true)
     }
 
+    /// Preserve tuple-major discovery order and evaluate every candidate
+    /// even after a witness, so a later partial predicate still reports errors.
+    fn projected_targets(&mut self, first: u32, from: Option<u32>) -> Result<&[u32], Error> {
+        let key = (first, from);
+        if !self.projected.contains_key(&key) {
+            let controls = match from {
+                Some(q) => &self.aut.next[q as usize],
+                None => &self.aut.initial,
+            };
+            let mut emitted = vec![false; controls.len()];
+            let mut targets = Vec::new();
+            for x in 0..self.block as u32 {
+                for (index, &q) in controls.iter().enumerate() {
+                    if self.state_lits_hold(&self.aut.labels[q as usize], first + x)?
+                        && !emitted[index]
+                    {
+                        targets.push(self.intern(first, q)?);
+                        emitted[index] = true;
+                    }
+                }
+                // Only this tuple's predicates are shared between labels.
+                self.state_cache.clear();
+            }
+            self.projected.insert(key, targets);
+        }
+        Ok(&self.projected[&key])
+    }
+
     fn intern(&mut self, u: u32, q: u32) -> Result<u32, Error> {
         if let Some(&id) = self.node_of.get(&(u, q)) {
             return Ok(id);
@@ -316,7 +356,11 @@ impl ForallLtlSys<'_, '_, '_, '_, '_> {
 impl FairSystem for ForallLtlSys<'_, '_, '_, '_, '_> {
     fn roots(&mut self) -> Result<Vec<u32>, Error> {
         let mut roots = Vec::new();
-        for &u0 in self.view.initial {
+        for &u0 in self.view.initial.iter().step_by(self.block) {
+            if self.block > 1 {
+                roots.extend_from_slice(self.projected_targets(u0, None)?);
+                continue;
+            }
             for &q0 in &self.aut.initial {
                 if self.state_lits_hold(&self.aut.labels[q0 as usize], u0)? {
                     roots.push(self.intern(u0, q0)?);
@@ -338,9 +382,13 @@ impl FairSystem for ForallLtlSys<'_, '_, '_, '_, '_> {
                 self.ext_enabled[node as usize] = en;
             }
 
-            let steps = self.view.steps(u);
+            let steps = self.view.steps(u).step_by(self.block);
             let mut edges = Vec::new();
             for (v, e) in steps {
+                if self.block > 1 {
+                    edges.extend(self.projected_targets(v, Some(q))?.iter().map(|&m| (m, e)));
+                    continue;
+                }
                 if !self.step_lits_hold(&self.aut.labels[q as usize], u, v, e)? {
                     continue;
                 }

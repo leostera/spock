@@ -1228,6 +1228,68 @@ fn forall_var_safety_pass_fail_and_adversarial_stutter() {
 }
 
 #[test]
+fn forall_var_projects_whole_labels_with_independent_hidden_letters() {
+    let src = r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action idle(self) -> State { self }
+            action advance(self) -> State { Self { x: 1 } }
+        }
+        fn shared() -> Temporal {
+            forall_var h: Bool {
+                eventually(fn(s: State) { h }) || eventually(fn(s: State) { !h })
+            }
+        }
+        fn changing() -> Temporal {
+            forall_var h: Bool {
+                eventually(always(fn(s: State) { h })) || eventually(always(fn(s: State) { !h }))
+            }
+        }
+        fn coupled() -> Temporal {
+            forall_var h: Bool {
+                always(fn(s: State,t: State) { h == after(h) }) ==>
+                (eventually(always(fn(s: State) { h })) || eventually(always(fn(s: State) { !h })))
+            }
+        }
+        fn guarded() -> Temporal {
+            forall_var h in 0..2 { eventually(fn(s: State) { 1 / (1-h) == 0 }) }
+        }
+        fn delayed() -> Temporal {
+            forall_var h in 0..8 { eventually(fn(s: State) { s.x == 1 && h < 8 }) }
+        }
+        fn last() -> Temporal {
+            forall_var h in 0..8 { eventually(fn(s: State) { s.x == 1 && h < 7 }) }
+        }
+        model stable { init = State::init; next = State::idle; properties = [shared, coupled]; }
+        model flips { ..stable; properties = [changing]; }
+        model partial { ..stable; properties = [guarded]; }
+        model fair { ..stable; next = State::advance; fairness = [weakly_fair(State::advance)]; properties = [delayed]; }
+        model permitted { ..fair; fairness = []; }
+        model violated { ..fair; properties = [last]; }
+    "#;
+    // The two literals must share a witness. A step predicate may also
+    // couple consecutive values, in which case projection is unsound.
+    for model in ["stable", "fair"] {
+        assert_eq!(run_both_backends(src, model).outcome, Outcome::Ok);
+    }
+    // Alternating h refutes eventual stability on a constant visible
+    // behavior. Model fairness, however, cannot be taken by changing h.
+    for (model, len) in [("flips", 1), ("permitted", 1), ("violated", 2)] {
+        let r = run_both_backends(src, model);
+        assert!(
+            matches!(r.outcome, Outcome::TemporalViolated { ref trace, ref ending, .. }
+            if trace.len() == len && ending.back_to(len) == Some(len - 1)),
+            "{model}: {:?}",
+            r.outcome
+        );
+    }
+    // h = 0 witnesses the negated label, but h = 1 is undefined.
+    assert!(matches!(run_both_backends(src, "partial").outcome,
+        Outcome::Error { ref message, .. } if message.contains("division by zero")));
+}
+
+#[test]
 fn forall_var_liveness_pass_and_fail_with_model_fairness() {
     let src = r#"
         struct State { x: Int }
