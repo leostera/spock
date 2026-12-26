@@ -209,7 +209,7 @@ pub fn spawn_watchdog(
 #[cfg(target_os = "macos")]
 mod platform {
     use super::Snapshot;
-    use std::ffi::c_void;
+    use std::{ffi::c_void, sync::OnceLock};
 
     const HOST_VM_INFO64: i32 = 4;
     const HOST_VM_INFO64_COUNT: u32 = 104;
@@ -235,7 +235,12 @@ mod platform {
         fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut c_void) -> i32;
     }
 
-    pub fn snapshot() -> Option<Snapshot> {
+    // The RAM and page sizes are fixed for this host. Retry on a failed probe.
+    fn sizes(host: u32) -> Option<(u64, usize)> {
+        static SIZES: OnceLock<(u64, usize)> = OnceLock::new();
+        if let Some(&sizes) = SIZES.get() {
+            return Some(sizes);
+        }
         let mut total_bytes: u64 = 0;
         let mut len = std::mem::size_of::<u64>();
         let rc = unsafe {
@@ -251,11 +256,19 @@ mod platform {
             return None;
         }
 
-        let host = unsafe { mach_host_self() };
         let mut page_size: usize = 0;
         if unsafe { host_page_size(host, &mut page_size) } != 0 || page_size == 0 {
             return None;
         }
+        Some(*SIZES.get_or_init(|| (total_bytes, page_size)))
+    }
+
+    pub fn snapshot() -> Option<Snapshot> {
+        // Each mach_host_self call acquires a send right. Keep one for the process
+        // instead of leaking one per sample, even when workers sample concurrently.
+        static HOST: OnceLock<u32> = OnceLock::new();
+        let host = *HOST.get_or_init(|| unsafe { mach_host_self() });
+        let (total_bytes, page_size) = sizes(host)?;
         let mut vm = [0u32; HOST_VM_INFO64_COUNT as usize];
         let mut count = HOST_VM_INFO64_COUNT;
         if unsafe { host_statistics64(host, HOST_VM_INFO64, vm.as_mut_ptr(), &mut count) } != 0 {
