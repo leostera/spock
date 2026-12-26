@@ -2186,3 +2186,33 @@ fn classifying_before_the_first_event_needs_the_whole_initial_frontier() {
         }
     }
 }
+
+#[test]
+fn duplicate_transitions_count_once_per_state_and_preserve_input_order() {
+    use spock_engine::trace::Enablement;
+    let program = load(
+        r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { let x = one_of(0..2); Self { x } }
+            action first(self) -> State {
+                require self.x == 0;
+                let x = one_of(2..4);
+                Self { x }
+            }
+            action second(self) -> State { self }
+            action next(self) -> State { any { self.first(), self.second() } }
+        }
+        model m { init = State::init; next = State::next; }
+    "#,
+        "m",
+    );
+    let mut session = Session::open(&program, &Options::default()).unwrap();
+    let steps = session.enabled_steps_classified(2).unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].action_name, "State::first");
+    assert_eq!(steps[0].enablement, Enablement::Some);
+    assert_eq!(steps[0].next_state.fields, [spock_engine::Value::Int(2)]);
+    assert_eq!(steps[1].action_name, "State::second");
+    assert_eq!(steps[1].enablement, Enablement::All);
+}

@@ -2089,7 +2089,7 @@ impl Progress {
     ) -> Result<Vec<ClassifiedStep>, Outcome> {
         // The output limit bounds inputs, not the states needed to classify one.
         // Look one state past the frontier cap before claiming universal enablement.
-        const CAP: usize = 64;
+        const CAP: usize = u64::BITS as usize;
         let (frontier, complete_frontier) = if self.states.is_empty() {
             let mut initial = model.initial_slots(machines, CAP + 1)?;
             let complete = initial.len() <= CAP;
@@ -2103,50 +2103,44 @@ impl Progress {
             return Ok(Vec::new());
         }
         let frontier_len = frontier.len();
-        type InputKey = (u32, Vec<Word>);
-        type FirstStep = (u32, Vec<Word>, Vec<Word>);
-        let mut per_input_states: FxHashMap<InputKey, usize> = FxHashMap::default();
-        let mut first_step: FxHashMap<InputKey, FirstStep> = FxHashMap::default();
-        let mut order: Vec<InputKey> = Vec::new();
-
-        for cur in &frontier {
-            let succs = model.next_succs(machines, cur, limit.max(64), false)?;
-            let mut seen_in_cur: FxHashSet<(u32, Vec<Word>)> = FxHashSet::default();
-            for s in succs {
-                let key = (s.action, s.args.clone());
-                if seen_in_cur.insert(key.clone()) {
-                    *per_input_states.entry(key.clone()).or_insert(0) += 1;
-                    if !first_step.contains_key(&key) {
-                        first_step.insert(key.clone(), (s.site, s.slots, cur.clone()));
-                        order.push(key);
+        // Each bit records a frontier state enabling this input. A nondeterministic
+        // action may emit the same input several times from a single state.
+        let mut inputs: FxHashMap<(u32, Vec<Word>), (usize, u64)> = FxHashMap::default();
+        let mut out = Vec::new();
+        for (index, cur) in frontier.iter().enumerate() {
+            let bit = 1u64 << index;
+            for s in model.next_succs(machines, cur, limit.max(CAP), false)? {
+                use std::collections::hash_map::Entry;
+                match inputs.entry((s.action, s.args)) {
+                    Entry::Occupied(mut entry) => entry.get_mut().1 |= bit,
+                    Entry::Vacant(entry) if out.len() < limit => {
+                        let next_state =
+                            model.decode_state(&s.slots, Some((s.site, &entry.key().1, cur)));
+                        let action_name = model
+                            .program
+                            .actions
+                            .get(s.action as usize)
+                            .map(|a| a.name.clone())
+                            .unwrap_or_else(|| format!("action_{}", s.action));
+                        entry.insert((out.len(), bit));
+                        out.push(ClassifiedStep {
+                            action: ActionId(s.action),
+                            action_name,
+                            args: next_state.args.clone(),
+                            next_state,
+                            enablement: Enablement::Some,
+                        });
                     }
+                    Entry::Vacant(_) => {}
                 }
             }
         }
-
-        let mut out = Vec::with_capacity(order.len().min(limit));
-        for key in order.into_iter().take(limit) {
-            let count = per_input_states.get(&key).copied().unwrap_or(0);
-            let enablement = if complete_frontier && count == frontier_len {
-                Enablement::All
-            } else {
-                Enablement::Some
-            };
-            let (site, next_slots, from_cur) = first_step.remove(&key).expect("step");
-            let next_state = model.decode_state(&next_slots, Some((site, &key.1, &from_cur)));
-            let action_name = model
-                .program
-                .actions
-                .get(key.0 as usize)
-                .map(|a| a.name.clone())
-                .unwrap_or_else(|| format!("action_{}", key.0));
-            out.push(ClassifiedStep {
-                action: ActionId(key.0),
-                action_name,
-                args: next_state.args.clone(),
-                next_state,
-                enablement,
-            });
+        if complete_frontier {
+            for (index, states) in inputs.into_values() {
+                if states.count_ones() as usize == frontier_len {
+                    out[index].enablement = Enablement::All;
+                }
+            }
         }
         Ok(out)
     }
