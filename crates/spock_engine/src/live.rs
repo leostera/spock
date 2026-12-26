@@ -138,11 +138,6 @@ impl Graph {
         Graph { start, succ }
     }
 
-    /// The target state of edge `e`.
-    pub fn succ_at(&self, e: u32) -> u32 {
-        self.succ[e as usize]
-    }
-
     /// The steps of `s`, as indices of `succ`.
     pub(crate) fn edges(&self, s: u32) -> Range<usize> {
         self.start[s as usize] as usize..self.start[s as usize + 1] as usize

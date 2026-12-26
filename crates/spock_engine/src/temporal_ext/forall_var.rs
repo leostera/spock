@@ -49,7 +49,7 @@ pub(crate) fn check(
     let n_prod = n_vis
         .checked_mul(k)
         .ok_or_else(|| Error::new("`forall_var` product graph size overflowed"))?;
-    let limit = ctx.product_limit();
+    let limit = ctx.product_limit().min(u64::from(u32::MAX));
     if n_prod as u64 > limit {
         return Err(Error::new(format!(
             "`forall_var` product graph has {n_prod} states, exceeding limit of {limit}"
@@ -60,31 +60,12 @@ pub(crate) fn check(
         return check_safety(base_graph, base_initial, &dom, spec, args, ctx);
     }
 
-    // Build exact `S x T` product graph (including hidden changes during visible stutters).
-    let mut prod_steps = Vec::new();
-    for s in 0..n_vis as u32 {
-        let s_base = s * k as u32;
-        let vis_succs = base_graph.successors(s);
-        for x in 0..k as u32 {
-            let u = s_base + x;
-            // Visible stutter with hidden variable change `(s, x) -> (s, x')`.
-            for x2 in 0..k as u32 {
-                if x2 != x {
-                    prod_steps.push((u, s_base + x2));
-                }
-            }
-            // Visible step `(s, x) -> (t, x')` for every `x' ∈ T`.
-            for &t in vis_succs {
-                let t_base = t * k as u32;
-                for x2 in 0..k as u32 {
-                    prod_steps.push((u, t_base + x2));
-                }
-            }
-        }
-    }
-    let g_prod = Graph::new(n_prod, &prod_steps);
-
-    let mut prod_initial = Vec::with_capacity(base_initial.len() * k);
+    // Only the roots are materialized. StateView streams successors lazily.
+    let initial_count = base_initial
+        .len()
+        .checked_mul(k)
+        .ok_or_else(|| Error::new("`forall_var` initial state count overflowed"))?;
+    let mut prod_initial = Vec::with_capacity(initial_count);
     for &s0 in base_initial {
         let base = s0 * k as u32;
         for x in 0..k as u32 {
@@ -92,7 +73,7 @@ pub(crate) fn check(
         }
     }
 
-    let view = StateView { graph: &g_prod, initial: &prod_initial, base_graph, prod: Some(&dom) };
+    let view = StateView { initial: &prod_initial, base_graph, prod: Some(&dom) };
 
     match body {
         ForallBody::Safety(_) => unreachable!("safety uses the implicit product"),
@@ -251,7 +232,7 @@ struct ForallLtlSys<'p, 'v, 'a, 'c, 's> {
     expanded: Vec<bool>,
     /// Pre-evaluated `extracted_fair` enabled bits per expanded product node.
     ext_enabled: Vec<Vec<bool>>,
-    /// Pre-evaluated `extracted_fair` taken bits per non-stutter `(node, prod_edge)`.
+    /// Pre-evaluated `extracted_fair` taken bits per non-stutter `(node, destination)`.
     ext_taken: FxHashMap<(u32, u32), Vec<bool>>,
 }
 
@@ -357,7 +338,7 @@ impl FairSystem for ForallLtlSys<'_, '_, '_, '_, '_> {
                 self.ext_enabled[node as usize] = en;
             }
 
-            let steps: Vec<(u32, u32)> = self.view.graph.steps(u).collect();
+            let steps = self.view.steps(u);
             let mut edges = Vec::new();
             for (v, e) in steps {
                 if !self.step_lits_hold(&self.aut.labels[q as usize], u, v, e)? {
@@ -423,7 +404,7 @@ impl FairSystem for ForallLtlSys<'_, '_, '_, '_, '_> {
         let m = self.ctx.fair.len();
         if idx < m {
             let u = self.nodes[from as usize].0;
-            let v = if edge_tag == STUTTER { u } else { self.view.graph.succ_at(edge_tag) };
+            let v = if edge_tag == STUTTER { u } else { edge_tag };
             let vis_s = self.view.visible_state(u);
             let vis_t = self.view.visible_state(v);
             self.ctx.fair.taken(idx, self.view.base_graph, vis_s, vis_t)

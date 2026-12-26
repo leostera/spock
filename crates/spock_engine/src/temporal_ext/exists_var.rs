@@ -51,7 +51,7 @@ pub(crate) fn check_safety(
         return Ok(None);
     }
 
-    let n = view.graph.states();
+    let n = view.states();
     let limit = ctx.product_limit();
     let mut cache = SafetyCache::new(n, k, &dom, spec);
 
@@ -87,7 +87,7 @@ pub(crate) fn check_safety(
     // BFS over `(u, B)`: by `beliefStep_stutter_idempotent`, once `B` is closed under
     // `StutterReach` at `u`, visible stutters `u -> u` leave `B` unchanged (no stutter edges needed).
     while let Some((p_idx, u, b)) = queue.pop_front() {
-        for &v in view.graph.successors(u) {
+        for v in view.successors(u) {
             if !ctx.fair.admits_suffix(view, v) {
                 continue;
             }
@@ -403,7 +403,7 @@ fn check_any_fair_behavior(
             if !self.expanded[n as usize] {
                 let u = self.nodes[n as usize];
                 let mut edges = Vec::new();
-                for (v, _) in self.view.graph.steps(u) {
+                for (v, _) in self.view.steps(u) {
                     let m = self.intern(v);
                     edges.push((m, v));
                 }
@@ -757,7 +757,7 @@ impl<'p, 'v, 'a, 'c, 's> ProjAutomaton<'p, 'v, 'a, 'c, 's> {
     /// live product graph is weak (exact for Miyano–Hayashi).
     fn prune_live_graph(&mut self) -> Result<LiveAnalysis, Error> {
         const MAX_LIVE_PRODUCT: usize = 250_000;
-        let model_states = self.view.graph.states();
+        let model_states = self.view.states();
         if model_states.checked_mul(self.n).is_none_or(|sz| sz > MAX_LIVE_PRODUCT) {
             return Ok(LiveAnalysis { any_initial_live: true, is_weak_live: false });
         }
@@ -790,7 +790,7 @@ impl<'p, 'v, 'a, 'c, 's> ProjAutomaton<'p, 'v, 'a, 'c, 's> {
         while let Some(vid) = queue.pop_front() {
             let (u, p_u16) = nodes[vid as usize];
             let p = p_u16 as usize;
-            let steps: Vec<(u32, u32)> = self.view.graph.steps(u).collect();
+            let steps = self.view.steps(u);
             let mut out = Vec::new();
             let mut out_acc = Vec::new();
             for (v, e) in steps {
@@ -932,8 +932,8 @@ impl<'p, 'v, 'a, 'c, 's> ProjAutomaton<'p, 'v, 'a, 'c, 's> {
         let mut exceeded = false;
         while let Some(id) = queue.pop_front() {
             let (u, s_set) = nodes[id as usize].clone();
-            let steps: Vec<(u32, u32)> = self.view.graph.steps(u).collect();
-            let mut succs = Vec::with_capacity(steps.len());
+            let steps = self.view.steps(u);
+            let mut succs = Vec::with_capacity(self.view.step_count(u));
             for (v, e) in steps {
                 let same_u = e == STUTTER;
                 let mut s_next = BeliefSet::empty(self.n);
@@ -1063,8 +1063,8 @@ impl FairSystem for MiyanoHayashiSys<'_, '_, '_, '_, '_> {
         if !self.expanded[node as usize] {
             let (u, s_set, o_set) = self.nodes[node as usize].clone();
             let n = self.proj.n;
-            let steps: Vec<(u32, u32)> = self.proj.view.graph.steps(u).collect();
-            let mut edges = Vec::with_capacity(steps.len());
+            let steps = self.proj.view.steps(u);
+            let mut edges = Vec::with_capacity(self.proj.view.step_count(u));
             for (v, e) in steps {
                 let same_u = e == STUTTER;
                 let mut s_next = BeliefSet::empty(n);
@@ -1206,7 +1206,7 @@ impl FairSystem for RankComplementSys<'_, '_, '_, '_, '_> {
         if !self.expanded[node as usize] {
             let cur = self.nodes[node as usize].clone();
             let n = self.proj.n;
-            let steps: Vec<(u32, u32)> = self.proj.view.graph.steps(cur.u).collect();
+            let steps = self.proj.view.steps(cur.u);
             let mut edges = Vec::new();
 
             for (v, e) in steps {

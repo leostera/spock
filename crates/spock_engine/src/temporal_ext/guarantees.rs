@@ -49,7 +49,7 @@ pub(crate) fn check_safety(
 
     // BFS over states reachable with `env_ok == true` (once `env_ok` becomes false, it stays
     // false forever and can never trigger a violation of `MonitorHolds`).
-    let n = view.graph.states();
+    let n = view.states();
     let mut visited = vec![false; n];
     let mut parent = vec![u32::MAX; n];
     let mut queue = VecDeque::new();
@@ -65,7 +65,7 @@ pub(crate) fn check_safety(
     }
 
     while let Some(u) = queue.pop_front() {
-        for &v in view.graph.successors(u) {
+        for v in view.successors(u) {
             if !ctx.fair.admits_suffix(view, v) {
                 continue;
             }
@@ -99,7 +99,7 @@ fn env_init_satisfiable(
         return Ok(true);
     }
     // Witness on any reachable state immediately proves satisfiability.
-    for u in 0..view.graph.states() as u32 {
+    for u in 0..view.states() as u32 {
         if ctx.eval_spec_init(view, lhs, u, args)? {
             return Ok(true);
         }
@@ -333,7 +333,7 @@ pub(crate) fn check_ltl(
     }
 
     while let Some((p_idx, u, sf, sg)) = queue.pop_front() {
-        for (v, e) in view.graph.steps(u) {
+        for (v, e) in view.steps(u) {
             if !ctx.fair.admits_suffix(view, v) {
                 continue;
             }
@@ -429,7 +429,7 @@ fn continuations(
     // The observed graph uses visible_id * hidden + assignment. Tables
     // instead enumerate every State within an assignment, including values
     // absent from the observed graph.
-    let rows = (0..view.graph.states())
+    let rows = (0..view.states())
         .map(|u| {
             let visible = view.visible_state(u as u32);
             let i = index.get((ctx.words)(visible)).copied().ok_or_else(|| {

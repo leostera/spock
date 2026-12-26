@@ -254,8 +254,8 @@ impl DomainProduct {
 
 /// View over either the concrete reachable `Graph` (`prod == None`) or a `forall_var` product
 /// graph `S x T` (`prod == Some(dom)`).
+#[derive(Clone, Copy)]
 pub(crate) struct StateView<'a> {
-    pub graph: &'a Graph,
     pub initial: &'a [u32],
     pub base_graph: &'a Graph,
     pub prod: Option<&'a DomainProduct>,
@@ -263,7 +263,38 @@ pub(crate) struct StateView<'a> {
 
 impl<'a> StateView<'a> {
     pub(crate) fn concrete(graph: &'a Graph, initial: &'a [u32]) -> Self {
-        Self { graph, initial, base_graph: graph, prod: None }
+        Self { initial, base_graph: graph, prod: None }
+    }
+
+    fn width(&self) -> usize {
+        self.prod.map_or(1, |dom| dom.len)
+    }
+
+    fn states(&self) -> usize {
+        // forall_var::check bounds this product before constructing the view.
+        self.base_graph.states() * self.width()
+    }
+
+    fn step_count(&self, u: u32) -> usize {
+        (1 + self.base_graph.successors(self.visible_state(u)).len()) * self.width()
+    }
+
+    /// The base graph includes the visible stutter in sorted order. Expand
+    /// each visible destination into its contiguous block of hidden values.
+    /// Only the unchanged pair fully stutters. Other steps use their target
+    /// as a tag, unique per source even when the edge count exceeds u32.
+    fn steps(self, u: u32) -> impl Iterator<Item = (u32, u32)> + 'a {
+        let width = self.width() as u32;
+        self.base_graph.steps(self.visible_state(u)).flat_map(move |(t, _)| {
+            (0..width).map(move |y| {
+                let v = t * width + y;
+                (v, if v == u { live::STUTTER } else { v })
+            })
+        })
+    }
+
+    fn successors(self, u: u32) -> impl Iterator<Item = u32> + 'a {
+        self.steps(u).filter_map(move |(v, _)| (u != v).then_some(v))
     }
 
     #[inline]
@@ -496,4 +527,30 @@ pub(crate) fn check_property(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn implicit_product_enumerates_sorted_visible_and_hidden_steps() {
+        let base_graph = Graph::new(3, &[(1, 2), (1, 0), (1, 1), (1, 2)]);
+        let dom = DomainProduct { binders: vec![], len: 3 };
+        let view = StateView { initial: &[3, 4, 5], base_graph: &base_graph, prod: Some(&dom) };
+        assert_eq!(view.states(), 9);
+        for u in 0..9 {
+            let expected = match u / 3 {
+                0 => 0..3,
+                1 => 0..9,
+                _ => 6..9,
+            };
+            assert_eq!(view.step_count(u), expected.len());
+            assert!(
+                view.steps(u)
+                    .eq(expected.clone().map(|v| { (v, if u == v { live::STUTTER } else { v }) }))
+            );
+            assert!(view.successors(u).eq(expected.filter(|&v| v != u)));
+        }
+    }
 }
