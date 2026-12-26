@@ -50,9 +50,9 @@ def gen(seed):
         elif c < 0.5:
             fair.append(f"strongly_fair(State::b{i})")
         elif c < 0.6:
-            fair.append(f"all p in 0..2 {{ weakly_fair(|s: State| s.a{i}(p)) }}")
+            fair.append(f"all p in 0..2 {{ weakly_fair(fn(s: State) {{ s.a{i}(p) }}) }}")
         elif c < 0.7:
-            fair.append(f"all p in 0..2 {{ strongly_fair(|s: State| s.a{i}(p)) }}")
+            fair.append(f"all p in 0..2 {{ strongly_fair(fn(s: State) {{ s.a{i}(p) }}) }}")
     if r.random() < 0.3:
         fair.append("weakly_fair(State::next)")
     kind = r.choice(["leads", "ev", "aev", "eva"])
@@ -63,7 +63,7 @@ def gen(seed):
     elif kind == "ev":
         forms = ["eventually(State::pb)", "!always(!State::pb)", "eventually(State::pb && State::pb)"]
     elif kind == "aev":
-        forms = ["always(eventually(State::pb))", "!eventually(always(!State::pb))", "leads_to(|s: State| true, State::pb) && always(eventually(State::pb))"]
+        forms = ["always(eventually(State::pb))", "!eventually(always(!State::pb))", "leads_to(fn(s: State) { true }, State::pb) && always(eventually(State::pb))"]
     else:
         forms = ["eventually(always(State::pb))", "!always(eventually(!State::pb))"]
     for j, f in enumerate(forms):
@@ -124,6 +124,8 @@ def main(lo, hi, baseline):
         else:
             os.remove(path)
     print("tally", json.dumps(tally), flush=True)
+    if tally["finds"] or tally["timeouts"]:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
