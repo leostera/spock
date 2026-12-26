@@ -692,7 +692,7 @@ pub fn symbolic_report_assessed(
         outcome,
         depth_checked: report.depth_checked,
         seconds: report.elapsed.as_secs_f64(),
-        unchecked: crate::smt_unchecked(program),
+        unchecked: crate::symbolic_unchecked(program, report),
         trace,
         assessment,
     })
@@ -904,7 +904,7 @@ pub fn prove_report_assessed(
         failed: report.failed,
         unknown: report.unknown,
         seconds: report.elapsed.as_secs_f64(),
-        unchecked: crate::smt_unchecked(program),
+        unchecked: crate::prove_unchecked(program, report),
         failures,
         unknowns,
         assessment,

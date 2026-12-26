@@ -34,25 +34,73 @@ fn failure_headline(f: &Failure) -> String {
     f.label.clone()
 }
 
-/// Properties and checks of `program` that `spock prove` and `spock check --symbolic` do not
-/// check (deadlock freedom and any temporal property not fully covered by SMT safety extraction).
+/// Top-level extended operators are either encoded in full or rejected
+/// by the encoder. Unlike ordinary temporal parts they are never silently
+/// skipped. Only credit them when a result confirms the corresponding mode.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Extensions {
+    Unconfirmed,
+    Proof,
+    Symbolic,
+}
+
+/// Conservative shared coverage before either SMT engine has run.
 pub fn smt_unchecked(program: &Program) -> Vec<String> {
+    unchecked(program, Extensions::Unconfirmed, None)
+}
+
+/// Whether an abstract model can request a proof. The encoder still
+/// checks every extended body and rejects unsupported shapes.
+pub fn temporal_proof_candidate(t: &Temporal) -> bool {
+    temporal_is_smt_safety(t, Extensions::Proof)
+}
+
+pub fn prove_unchecked(program: &Program, report: &ProveReport) -> Vec<String> {
+    let decided = match &report.outcome {
+        ProveOutcome::Proved => report.obligations > 0,
+        ProveOutcome::Failed { failures } => {
+            report.unknown == 0 && failures.iter().any(|f| f.kind != ObligationKind::Vacuity)
+        }
+        _ => false,
+    };
+    if decided { unchecked(program, Extensions::Proof, None) } else { smt_unchecked(program) }
+}
+
+pub fn symbolic_unchecked(program: &Program, report: &SymbolicReport) -> Vec<String> {
+    match &report.outcome {
+        SymbolicOutcome::Ok => unchecked(program, Extensions::Symbolic, None),
+        SymbolicOutcome::PropertyViolated { name, .. } => {
+            // The first failure may precede other monitors at this depth.
+            // A counterexample settles its own property, even if it is split.
+            unchecked(program, Extensions::Unconfirmed, Some(name))
+        }
+        _ => smt_unchecked(program),
+    }
+}
+
+fn unchecked(program: &Program, extensions: Extensions, violated: Option<&str>) -> Vec<String> {
     let mut out = Vec::new();
     if program.model.deadlock {
         out.push("deadlock".to_owned());
     }
     for prop in &program.model.properties {
-        if !temporal_is_smt_safety(&prop.formula) {
+        if Some(prop.name.as_str()) != violated
+            && !temporal_is_smt_safety(&prop.formula, extensions)
+        {
             out.push(prop.name.clone());
         }
     }
     out
 }
 
-fn temporal_is_smt_safety(t: &Temporal) -> bool {
+fn temporal_is_smt_safety(t: &Temporal, extensions: Extensions) -> bool {
     match t {
-        Temporal::And(xs) => xs.iter().all(temporal_is_smt_safety),
-        Temporal::All(_, _, inner) => temporal_is_smt_safety(inner),
+        Temporal::And(xs) => xs.iter().all(|x| temporal_is_smt_safety(x, extensions)),
+        Temporal::All(_, _, inner) => temporal_is_smt_safety(inner, extensions),
+        Temporal::Guarantees(..) | Temporal::ForallVar { .. } => {
+            extensions != Extensions::Unconfirmed
+        }
+        Temporal::ExistsVar { .. } => extensions == Extensions::Symbolic,
         Temporal::State(_, _) => true,
         Temporal::Always(inner) => {
             matches!(inner.as_ref(), Temporal::State(_, _) | Temporal::Step(_, _))
@@ -158,7 +206,7 @@ pub fn prove_with_triage(
         }
     }
     let elapsed = show::seconds(report.elapsed);
-    let unchecked = smt_unchecked(program);
+    let unchecked = prove_unchecked(program, report);
     match &report.outcome {
         ProveOutcome::Proved if report.obligations == 0 && !unchecked.is_empty() => {
             let _ = writeln!(out, "{model}: nothing to prove (0 obligations in {elapsed})");
@@ -256,7 +304,7 @@ pub fn symbolic(sources: &Sources, report: &SymbolicReport) -> String {
     } else {
         let _ = writeln!(out, "{model}: symbolic, depth {} in {elapsed}", report.depth_checked);
     }
-    let unchecked = smt_unchecked(program);
+    let unchecked = symbolic_unchecked(program, report);
     if !unchecked.is_empty() && !matches!(report.outcome, SymbolicOutcome::Error { .. }) {
         let _ = writeln!(
             out,

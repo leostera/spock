@@ -194,8 +194,7 @@ pub(crate) fn has_proof_obligations(program: &Program) -> bool {
     if !m.invariants.is_empty() || !m.inductive.is_empty() || !m.step_properties.is_empty() {
         return true;
     }
-    let unchecked = spock_report::smt_unchecked(program);
-    m.properties.iter().any(|p| !unchecked.contains(&p.name))
+    m.properties.iter().any(|p| spock_report::temporal_proof_candidate(&p.formula))
 }
 
 fn describe_unchecked(actual: String, unchecked: &[String]) -> String {

@@ -15,7 +15,10 @@ use spock_engine::{Ending, Outcome, Report};
 use spock_ir::Program;
 use spock_syntax::{Diagnostic, Span};
 
-pub use smt::{prove, prove_with_triage, smt_unchecked, symbolic};
+pub use smt::{
+    prove, prove_unchecked, prove_with_triage, smt_unchecked, symbolic, symbolic_unchecked,
+    temporal_proof_candidate,
+};
 pub use spock_syntax::{Disk, Files};
 pub use trace::{TraceFile, trace};
 

@@ -369,7 +369,7 @@ fn symbolic(loaded: Loaded, settings: &SymbolicSettings) -> CaseRun {
         dump_smt: settings.dump_smt,
     };
     let report = spock_smt::check_symbolic(&loaded.program, &options);
-    let unchecked = spock_report::smt_unchecked(&loaded.program);
+    let unchecked = spock_report::symbolic_unchecked(&loaded.program, &report);
     let Loaded { program, expect } = loaded;
     let answer = Answer::Symbolic { report, unchecked };
     CaseRun {
@@ -397,7 +397,7 @@ fn prove(
     let progress = |event| context.observer.prove_event(context.index, context.case, event);
     let report = spock_smt::prove_with_progress(&loaded.program, &options, &progress);
     let triage = triage(&loaded.program, &report, settings, context);
-    let unchecked = spock_report::smt_unchecked(&loaded.program);
+    let unchecked = spock_report::prove_unchecked(&loaded.program, &report);
     let Loaded { program, expect } = loaded;
     let answer =
         Answer::Proved { report, triage, unchecked, checked_vacuity: settings.check_vacuity };
