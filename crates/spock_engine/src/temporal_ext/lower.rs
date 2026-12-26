@@ -638,6 +638,13 @@ fn lower_ltl(
             // The comparison proof requires total operands, including checked negative
             // literals. Hoist treats all unary negations as potentially partial.
             if constant_comparison(program, &atom).is_some() {
+                // Even an identically true step needs a distinct successor.
+                if finite && matches!(atom, Temporal::Step(..)) {
+                    checks.domain.get_or_insert_with(|| {
+                        let ty = program.intern(Type::Def(program.state));
+                        add_domain_fn(program, property, &Domain::Type(ty), fns)
+                    });
+                }
                 checks.atoms.insert(f, AtomCheck::Independent);
                 continue;
             }
@@ -856,7 +863,8 @@ fn constant_comparison(program: &Program, atom: &Temporal) -> Option<bool> {
         match (&x.kind, &y.kind) {
             (ExprKind::Int(a), ExprKind::Int(b)) => a == b,
             (ExprKind::Local(a), ExprKind::Local(b)) => a == b,
-            (ExprKind::Field(a, i), ExprKind::Field(b, j)) => i == j && same_path(a, b),
+            (ExprKind::Field(a, i), ExprKind::Field(b, j))
+            | (ExprKind::Component(a, i), ExprKind::Component(b, j)) => i == j && same_path(a, b),
             _ => false,
         }
     }
@@ -872,11 +880,63 @@ fn constant_comparison(program: &Program, atom: &Temporal) -> Option<bool> {
         }
     }
 
+    // Reading a range widens it to Int. Recover its actual bounds from the
+    // declaration, including fields of nested structures and tuple components.
+    fn bounds(program: &Program, e: &Expr) -> Option<(i128, i128)> {
+        if let Some(k) = literal(e) {
+            return Some((k, k));
+        }
+        if !same_path(e, e) {
+            return None;
+        }
+        let ty = match &e.kind {
+            ExprKind::Field(base, i) => {
+                let Type::Def(id) = program.ty(base.ty) else { return None };
+                let TypeDefKind::Struct(fields) = &program.def(*id).kind else { return None };
+                fields.get(*i as usize)?.ty
+            }
+            ExprKind::Component(base, i) => {
+                let Type::Tuple(items) = program.ty(base.ty) else { return None };
+                *items.get(*i as usize)?
+            }
+            _ => e.ty,
+        };
+        match program.ty(ty) {
+            Type::Nat => Some((0, i128::MAX)),
+            Type::Int => Some((i128::MIN, i128::MAX)),
+            Type::Range { lo, hi } => {
+                let lo = i128::from(range_bound(program, *lo)?);
+                let hi = i128::from(range_bound(program, *hi)?);
+                (lo <= hi).then_some((lo, hi))
+            }
+            _ => None,
+        }
+    }
+
+    fn orders(program: &Program, x: &Expr, y: &Expr) -> Option<u64> {
+        if same_path(x, y) {
+            return Some(EQ);
+        }
+        let (a, b) = bounds(program, x)?;
+        let (c, d) = bounds(program, y)?;
+        let mut possible = 0;
+        if a < d {
+            possible |= LT;
+        }
+        if a <= d && c <= b {
+            possible |= EQ;
+        }
+        if b > c {
+            possible |= GT;
+        }
+        Some(possible)
+    }
+
     // Each bit represents one possible ordering or one interval of integers.
     fn mask<'a>(
         program: &Program,
         e: &'a Expr,
-        compare: &mut impl FnMut(&'a Expr, &'a Expr) -> Option<(u64, u64, u64)>,
+        compare: &mut impl FnMut(BinOp, &'a Expr, &'a Expr) -> Option<u64>,
     ) -> Option<u64> {
         if let ExprKind::Unary(spock_ir::UnOp::Not, sub) = &e.kind {
             return Some(!mask(program, sub, compare)?);
@@ -887,10 +947,13 @@ fn constant_comparison(program: &Program, atom: &Temporal) -> Option<bool> {
             BinOp::Or => return Some(mask(program, x, compare)? | mask(program, y, compare)?),
             _ => {}
         }
-        if !matches!(program.ty(x.ty), Type::Int | Type::Nat) {
+        if !matches!(program.ty(x.ty), Type::Int | Type::Nat | Type::Range { .. }) {
             return None;
         }
-        let (lt, eq, gt) = compare(x, y)?;
+        compare(*op, x, y)
+    }
+
+    fn compare(op: BinOp, (lt, eq, gt): (u64, u64, u64)) -> Option<u64> {
         Some(match op {
             BinOp::Lt => lt,
             BinOp::Le => lt | eq,
@@ -902,26 +965,38 @@ fn constant_comparison(program: &Program, atom: &Temporal) -> Option<bool> {
         })
     }
 
-    let Temporal::State(f, args) = atom else { return None };
+    let (Temporal::State(f, args) | Temporal::Step(f, args)) = atom else { return None };
     if !args.is_empty() {
         return None;
     }
     let body = &program.fns[f.index()].body;
     let mut pair = None;
-    if let Some(accepted) = mask(program, body, &mut |x, y| {
+    if let Some(accepted) = mask(program, body, &mut |op, x, y| {
         let (a, b) = *pair.get_or_insert((x, y));
         if same_path(x, a) && same_path(y, b) {
-            Some((LT, EQ, GT))
+            compare(op, (LT, EQ, GT))
         } else if same_path(x, b) && same_path(y, a) {
-            Some((GT, EQ, LT))
+            compare(op, (GT, EQ, LT))
         } else {
             None
         }
     }) {
         let (x, y) = pair?;
-        let possible = if same_path(x, y) { EQ } else { LT | EQ | GT };
+        let possible = orders(program, x, y).unwrap_or(LT | EQ | GT);
         let matching = accepted & possible;
         return (matching == 0 || matching == possible).then_some(matching != 0);
+    }
+
+    // Different paths may appear in one formula. Their comparisons
+    // can still have definite truth values on the declared domains.
+    if let Some(value) = mask(program, body, &mut |op, x, y| {
+        let possible = orders(program, x, y)?;
+        let matching = possible & compare(op, (LT, EQ, GT))?;
+        (matching == 0 || matching == possible)
+            .then_some(matching)
+            .map(|m| if m == 0 { 0 } else { u64::MAX })
+    }) {
+        return Some(value != 0);
     }
 
     // Comparing one projection to k can change truth only at k or k + 1.
@@ -940,7 +1015,7 @@ fn constant_comparison(program: &Program, atom: &Temporal) -> Option<bool> {
     }
     let cuts: Vec<_> = cuts.into_iter().collect();
     let mut path = None;
-    let accepted = mask(program, body, &mut |x, y| {
+    let accepted = mask(program, body, &mut |op, x, y| {
         let (p, k, reversed) = match (literal(x), literal(y)) {
             (None, Some(k)) => (x, k, false),
             (Some(k), None) => (y, k, true),
@@ -952,9 +1027,14 @@ fn constant_comparison(program: &Program, atom: &Temporal) -> Option<bool> {
         let eq = 1u64 << (1 + cuts.binary_search(&k).ok()?);
         let lt = eq - 1;
         let gt = !(lt | eq); // Unused high bits duplicate the last interval.
-        Some(if reversed { (gt, eq, lt) } else { (lt, eq, gt) })
+        compare(op, if reversed { (gt, eq, lt) } else { (lt, eq, gt) })
     })?;
-    (accepted == 0 || accepted == u64::MAX).then_some(accepted != 0)
+    let (lo, hi) = bounds(program, path?)?;
+    let first = cuts.partition_point(|&k| k <= lo);
+    let last = cuts.partition_point(|&k| k <= hi);
+    let possible = (u64::MAX << first) & (u64::MAX >> (63 - last));
+    let matching = accepted & possible;
+    (matching == 0 || matching == possible).then_some(matching != 0)
 }
 
 /// Checks for obvious syntactic contradictions (`false` or `P && !P`) in init conjuncts.

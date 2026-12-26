@@ -2097,6 +2097,53 @@ fn guarantees_distinguishes_contradictory_and_unobserved_integer_orderings() {
 }
 
 #[test]
+fn guarantees_uses_declared_bounds_even_when_the_full_state_is_infinite() {
+    let src = r#"
+        struct Limits { x: 0..=999, y: -3..1 }
+        struct State { n: Nat, limits: Limits, free: Int }
+        impl State {
+            action init() -> State { Self { n: 0, limits: Limits { x: 0, y: 0 }, free: 0 } }
+            action next(self) -> State { self }
+        }
+        fn vacuous() -> Temporal {
+            guarantees(fn(s: State) { s.n < 0 }, fn(s: State) { false })
+        }
+        fn unseen() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State) { s.limits.x == 999 }))
+        }
+        fn negative() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State) { s.n < 0 }))
+        }
+        fn mixed() -> Temporal {
+            guarantees(fn(s: State) { true },
+                eventually(fn(s: State) { 0 < s.limits.y || s.limits.x == 1000 }))
+        }
+        fn across() -> Temporal {
+            guarantees(fn(s: State) { true },
+                eventually(fn(s: State, t: State) { s.n < t.limits.y }))
+        }
+        fn gap() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State) {
+                s.n < 0 || (s.n >= 1 && s.n < 2 && s.n != 1)
+            }))
+        }
+        model ok { init=State::init; next=State::next; properties=[vacuous, unseen]; }
+        model below { ..ok; properties=[negative]; }
+        model outside { ..ok; properties=[mixed]; }
+        model step { ..ok; properties=[across]; }
+        model hole { ..ok; properties=[gap]; }
+    "#;
+    assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
+    for m in ["below", "outside", "step", "hole"] {
+        let result = run_both_backends(src, m).outcome;
+        assert!(
+            matches!(&result,Outcome::TemporalViolated { ending: Ending::Prefix, trace, .. } if trace.len()==1),
+            "{m}: {result:?}"
+        );
+    }
+}
+
+#[test]
 fn guarantees_checks_multiple_integer_bounds_on_one_projection() {
     let src = r#"
         struct State { x: Int, y: Int }
