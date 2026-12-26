@@ -158,9 +158,18 @@ Boolean combinations. `integer_guard_tails_iff` covers Int and Nat using strict
 outer bounds beyond the literals, with zero as the lower endpoint for Nat.
 `guarantees_integer_guard_iff` relates the interval result to an eventual
 state predicate when the field's image is exactly the declared interval.
-These theorems leave the Rust classifier, multi-field products and bit masks
+
+`integer_guard_product_iff` chooses one representative per field for the
+joint comparison profile. All guards on a field share that representative.
+`guarantees_integer_guard_product_iff` requires the joint image of the fields
+to cover the full product of declared intervals. Individual field bounds
+alone would permit correlations that exclude some combinations.
+
+These results leave the Rust classifier, mask encoding and search budgets
 unverified. The implementation limits a predicate to 64 representative
-combinations before falling back to the regular analysis.
+combinations. It applies single-field restrictions before checking up to
+4,096 joint assignments across overlapping predicates. Above those limits
+it can still admit infeasible continuations.
 
 ## Optimizations and instrumentation
 

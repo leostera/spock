@@ -758,6 +758,53 @@ theorem guarantees_integer_guard_iff {S : Type} (F : Behavior S → Prop) (σ : 
     obtain ⟨s, rfl⟩ := (image x).mpr ⟨hlo, hhi⟩
     exact ⟨s, hx⟩
 
+/-- One comparison profile per field. Each literal list combines all tests
+    of that field at the same instant, including tests in different guards. -/
+def integerProfiles {Field : Type} (ks : Field → List Int) (x : Field → Int)
+    (i : Field) : List Ordering := integerProfile (ks i) (x i)
+
+/-- A single product of representatives suffices for an arbitrary predicate
+    on the joint profiles. Overlapping guards must share a representative
+    for each common field, even when they use different literal cuts. -/
+theorem integer_guard_product_iff {Field : Type} (ks : Field → List Int)
+    (lo hi : Field → Int) (accept : (Field → List Ordering) → Prop) :
+    (∃ x, (∀ i, lo i ≤ x i ∧ x i ≤ hi i) ∧ accept (integerProfiles ks x)) ↔
+      ∃ r, (∀ i, r i ∈ integerCuts (lo i) (ks i) ∧ lo i ≤ r i ∧ r i ≤ hi i) ∧
+        accept (integerProfiles ks r) := by
+  constructor
+  · rintro ⟨x, bounds, h⟩
+    have pick : ∀ i, ∃ y ∈ integerCuts (lo i) (ks i),
+        lo i ≤ y ∧ y ≤ hi i ∧ integerProfile (ks i) y = integerProfiles ks x i := by
+      intro i
+      exact (integer_guard_witness_iff (ks i) (lo i) (hi i)
+        (fun p => p = integerProfiles ks x i)).mp ⟨x i, (bounds i).1, (bounds i).2, rfl⟩
+    obtain ⟨r, hr⟩ := Classical.axiomOfChoice pick
+    have same : integerProfiles ks r = integerProfiles ks x := funext fun i => (hr i).2.2.2
+    exact ⟨r, fun i => ⟨(hr i).1, (hr i).2.1, (hr i).2.2.1⟩, same.symm ▸ h⟩
+  · rintro ⟨r, hr, h⟩
+    exact ⟨r, fun i => (hr i).2, h⟩
+
+/-- The state type must realize the entire joint box. Individual fields
+    having the right ranges would also allow two fields that always coincide. -/
+theorem guarantees_integer_guard_product_iff {S Field : Type} (F : Behavior S → Prop)
+    (σ : Behavior S) (fields : S → Field → Int) (ks : Field → List Int)
+    (lo hi : Field → Int)
+    (image : ∀ x, (∃ s, fields s = x) ↔ ∀ i, lo i ≤ x i ∧ x i ≤ hi i)
+    (accept : (Field → List Ordering) → Prop) :
+    Guarantees F (fun τ => Satisfies τ
+      (.eventually (.state fun s => accept (integerProfiles ks (fields s))))) σ ↔
+      ((∃ τ, F τ) → ∃ r, (∀ i, r i ∈ integerCuts (lo i) (ks i) ∧ lo i ≤ r i ∧ r i ≤ hi i) ∧
+        accept (integerProfiles ks r)) := by
+  rw [guarantees_eventually_state_iff, ← integer_guard_product_iff]
+  constructor
+  · intro h hF
+    obtain ⟨s, hs⟩ := h hF
+    exact ⟨fields s, (image _).mp ⟨s, rfl⟩, hs⟩
+  · intro h hF
+    obtain ⟨x, bounds, hx⟩ := h hF
+    obtain ⟨s, rfl⟩ := (image x).mpr bounds
+    exact ⟨s, hx⟩
+
 /-- An eventual step requires one realizable, non-stuttering edge. It can
 be appended after the required prefix, independently of the model's graph. -/
 theorem guarantees_eventually_step_iff {S : Type} (F : Behavior S → Prop)
