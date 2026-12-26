@@ -802,12 +802,32 @@ structure WdInvObligations {S : Type}
     (TypeOK : S → Prop) (I : S → Prop) (R : S → S → Prop)
     (Ind : S → Prop) (Inv : S → Prop)
     (wdInit : Prop) (wdNext : S → Prop) (wdInd : S → Prop) (wdInv : S → Prop) : Prop where
-  initWd : wdInit
+  initWd : wdInit ∧ ∀ s, I s → wdInd s
   init : ∀ s, I s → TypeOK s ∧ Ind s
-  stepWd : ∀ s, TypeOK s ∧ Ind s → wdNext s
-  step : ∀ s s', TypeOK s ∧ Ind s ∧ R s s' → TypeOK s' ∧ Ind s'
-  invWd : ∀ s, TypeOK s ∧ Ind s → wdInd s ∧ wdInv s
+  stepWd : ∀ s, TypeOK s ∧ Ind s ∧ wdInd s → wdNext s
+  step : ∀ s s', TypeOK s ∧ Ind s ∧ R s s' → TypeOK s' ∧ Ind s' ∧ wdInd s'
+  invWd : ∀ s, TypeOK s ∧ Ind s ∧ wdInd s → wdInv s
   safe : ∀ s, TypeOK s ∧ Ind s → Inv s
+
+/-- The SMT encoder can prove successor well-definedness with the current
+    well-definedness facts in scope. Ordinary consecution remains unguarded. -/
+theorem reachable_wd_induction {S : Type}
+    {TypeOK I Ind wdInd : S → Prop} {R : S → S → Prop}
+    (init : ∀ s, I s → TypeOK s ∧ Ind s)
+    (initWd : ∀ s, I s → wdInd s)
+    (step : ∀ s t, TypeOK s ∧ Ind s ∧ R s t → TypeOK t ∧ Ind t)
+    (stepIndWd : ∀ s t, TypeOK s ∧ Ind s ∧ wdInd s ∧ R s t → wdInd t) :
+    ∀ s, Reachable I R s → TypeOK s ∧ Ind s ∧ wdInd s := by
+  intro s hr
+  induction hr with
+  | init hi =>
+    have h := init _ hi
+    exact ⟨h.1, h.2, initWd _ hi⟩
+  | step _ hstep ih =>
+    rcases hstep with hr | rfl
+    · have h := step _ _ ⟨ih.1, ih.2.1, hr⟩
+      exact ⟨h.1, h.2, stepIndWd _ _ ⟨ih.1, ih.2.1, ih.2.2, hr⟩⟩
+    · exact ih
 
 /-- **Theorem 4.2 (Soundness of `wd`-INV):**
 If the six `wd`-INV obligations hold, then every reachable state `s` (including under
@@ -820,18 +840,11 @@ theorem wd_inv_sound {S : Type}
     wdInit ∧
     ∀ s, Reachable I R s →
       TypeOK s ∧ Ind s ∧ wdNext s ∧ wdInd s ∧ wdInv s ∧ Inv s := by
-  have hInv : ∀ s, Reachable I R s → TypeOK s ∧ Ind s := by
-    intro s hr
-    induction hr with
-    | init hi => exact ob.init _ hi
-    | step _ hstep ih =>
-      rcases hstep with hr | rfl
-      · exact ob.step _ _ ⟨ih.1, ih.2, hr⟩
-      · exact ih
-  refine ⟨ob.initWd, fun s hr => ?_⟩
-  have hti := hInv s hr
-  have hwi := ob.invWd s hti
-  exact ⟨hti.1, hti.2, ob.stepWd s hti, hwi.1, hwi.2, ob.safe s hti⟩
+  refine ⟨ob.initWd.1, fun s hr => ?_⟩
+  have h := reachable_wd_induction (R := R) ob.init ob.initWd.2
+    (fun u v hu => ⟨(ob.step u v hu).1, (ob.step u v hu).2.1⟩)
+    (fun u v hu => (ob.step u v ⟨hu.1, hu.2.1, hu.2.2.2⟩).2.2) s hr
+  exact ⟨h.1, h.2.1, ob.stepWd s h, h.2.2, ob.invWd s h, ob.safe s ⟨h.1, h.2.1⟩⟩
 
 /-- **Theorem 4.3 (Soundness of Two-Stage Premise Strengthening):**
 Discharging a verification condition without the `wd(Ind)(s)` premise strictly implies
