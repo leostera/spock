@@ -1786,6 +1786,52 @@ fn guarantees_distinguishes_contradictory_and_unobserved_integer_orderings() {
 }
 
 #[test]
+fn guarantees_checks_multiple_integer_bounds_on_one_projection() {
+    let src = r#"
+        struct State { x: Int, y: Int }
+        impl State {
+            action init() -> State { Self { x: 0, y: 0 } }
+            action next(self) -> State { self }
+        }
+        fn empty_env() -> Temporal {
+            guarantees(fn(s: State) { s.x < 0 && s.x >= 1 }, fn(s: State) { false })
+        }
+        fn impossible() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State) { s.x < 0 && s.x >= 1 }))
+        }
+        fn adjacent() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State) { 0 < s.x && 1 > s.x }))
+        }
+        fn excluded() -> Temporal {
+            guarantees(fn(s: State) { true },
+                eventually(fn(s: State) { !(s.x < -2 || s.x >= -1) && s.x != -2 }))
+        }
+        fn singleton() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State) { 1 <= s.x && s.x < 2 }))
+        }
+        fn mixed() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(fn(s: State) { s.x < 0 && s.y >= 1 }))
+        }
+        fn inhabited() -> Temporal {
+            guarantees(fn(s: State) { 0 < s.x && 2 > s.x }, fn(s: State) { false })
+        }
+
+        model ok { init = State::init; next = State::next; properties = [empty_env, singleton, mixed]; }
+        model bad { ..ok; properties = [impossible]; }
+        model gap { ..ok; properties = [adjacent]; }
+        model missing { ..ok; properties = [excluded]; }
+        model witness { ..ok; properties = [inhabited]; }
+    "#;
+    assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
+    for model in ["bad", "gap", "missing", "witness"] {
+        assert!(matches!(
+            run_both_backends(src, model).outcome,
+            Outcome::TemporalViolated { ending: Ending::Prefix, ref trace, .. } if trace.len() == 1
+        ));
+    }
+}
+
+#[test]
 fn impossible_integer_projection_matters_on_both_sides_of_guarantees() {
     let src = r#"
         struct State { x: Int, y: Int }

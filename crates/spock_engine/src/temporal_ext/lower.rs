@@ -1,7 +1,7 @@
 //! Lowering for `Temporal::Guarantees`, `Temporal::ExistsVar`, and `Temporal::ForallVar`
 //! (RFD0027 Phase 1 and Phase 2).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use spock_ir::{
     BinOp, Domain, Expr, ExprKind, FnId, Function, Local, LocalId, Program, Property, Temporal, Ty,
@@ -582,15 +582,19 @@ fn lower_ltl(
     if let Some(checks) = checks {
         let finite = is_small_finite_state(program);
         for (atom, f) in atoms {
+            // The comparison proof requires total operands, including checked negative
+            // literals. Hoist treats all unary negations as potentially partial.
+            if constant_comparison(program, &atom).is_some() {
+                checks.atoms.insert(f, AtomCheck::Independent);
+                continue;
+            }
             // Even a predicate independent of the visible state may
             // be partial in a hidden value. Keep those predicates lazy.
             if Hoist::new(program).function_fails(f) {
                 continue;
             }
             let step = properties::level(&atom) == Level::Step;
-            if !step
-                && (!fn_reads_state(program, f) || constant_comparison(program, &atom).is_some())
-            {
+            if !step && !fn_reads_state(program, f) {
                 checks.atoms.insert(f, AtomCheck::Independent);
                 continue;
             }
@@ -788,14 +792,12 @@ fn domain_reads_param(
     }
 }
 
-/// A Boolean combination of comparisons of the same two integer projections
-/// depends only on their ordering. Check every possible ordering, even if
-/// none of the observed states realizes it. Reject partial operands here.
+/// Prove a Boolean combination of integer comparisons constant over the entire
+/// state type. Only total projections and integer literals are eligible.
 fn constant_comparison(program: &Program, atom: &Temporal) -> Option<bool> {
-    const LT: u8 = 1;
-    const EQ: u8 = 2;
-    const GT: u8 = 4;
-    const ALL: u8 = LT | EQ | GT;
+    const LT: u64 = 1;
+    const EQ: u64 = 2;
+    const GT: u64 = 4;
 
     fn same_path(x: &Expr, y: &Expr) -> bool {
         match (&x.kind, &y.kind) {
@@ -806,49 +808,100 @@ fn constant_comparison(program: &Program, atom: &Temporal) -> Option<bool> {
         }
     }
 
+    fn literal(e: &Expr) -> Option<i128> {
+        match &e.kind {
+            ExprKind::Int(k) => Some(i128::from(*k)),
+            ExprKind::Unary(spock_ir::UnOp::Neg, inner) => {
+                let ExprKind::Int(k) = inner.kind else { return None };
+                Some(i128::from(k.checked_neg()?))
+            }
+            _ => None,
+        }
+    }
+
+    // Each bit represents one possible ordering or one interval of integers.
     fn mask<'a>(
         program: &Program,
         e: &'a Expr,
-        pair: &mut Option<(&'a Expr, &'a Expr)>,
-    ) -> Option<u8> {
+        compare: &mut impl FnMut(&'a Expr, &'a Expr) -> Option<(u64, u64, u64)>,
+    ) -> Option<u64> {
         if let ExprKind::Unary(spock_ir::UnOp::Not, sub) = &e.kind {
-            return Some(ALL ^ mask(program, sub, pair)?);
+            return Some(!mask(program, sub, compare)?);
         }
         let ExprKind::Binary(op, x, y) = &e.kind else { return None };
-        let orderings = match op {
-            BinOp::And => return Some(mask(program, x, pair)? & mask(program, y, pair)?),
-            BinOp::Or => return Some(mask(program, x, pair)? | mask(program, y, pair)?),
-            BinOp::Lt => LT,
-            BinOp::Le => LT | EQ,
-            BinOp::Gt => GT,
-            BinOp::Ge => GT | EQ,
-            BinOp::Eq => EQ,
-            BinOp::Ne => LT | GT,
-            _ => return None,
-        };
+        match op {
+            BinOp::And => return Some(mask(program, x, compare)? & mask(program, y, compare)?),
+            BinOp::Or => return Some(mask(program, x, compare)? | mask(program, y, compare)?),
+            _ => {}
+        }
         if !matches!(program.ty(x.ty), Type::Int | Type::Nat) {
             return None;
         }
-        let (a, b) = *pair.get_or_insert((x, y));
-        if same_path(x, a) && same_path(y, b) {
-            Some(orderings)
-        } else if same_path(x, b) && same_path(y, a) {
-            Some((orderings & EQ) | ((orderings & LT) << 2) | ((orderings & GT) >> 2))
-        } else {
-            None
-        }
+        let (lt, eq, gt) = compare(x, y)?;
+        Some(match op {
+            BinOp::Lt => lt,
+            BinOp::Le => lt | eq,
+            BinOp::Gt => gt,
+            BinOp::Ge => gt | eq,
+            BinOp::Eq => eq,
+            BinOp::Ne => lt | gt,
+            _ => return None,
+        })
     }
 
     let Temporal::State(f, args) = atom else { return None };
     if !args.is_empty() {
         return None;
     }
+    let body = &program.fns[f.index()].body;
     let mut pair = None;
-    let accepted = mask(program, &program.fns[f.index()].body, &mut pair)?;
-    let (x, y) = pair?;
-    let possible = if same_path(x, y) { EQ } else { ALL };
-    let matching = accepted & possible;
-    (matching == 0 || matching == possible).then_some(matching != 0)
+    if let Some(accepted) = mask(program, body, &mut |x, y| {
+        let (a, b) = *pair.get_or_insert((x, y));
+        if same_path(x, a) && same_path(y, b) {
+            Some((LT, EQ, GT))
+        } else if same_path(x, b) && same_path(y, a) {
+            Some((GT, EQ, LT))
+        } else {
+            None
+        }
+    }) {
+        let (x, y) = pair?;
+        let possible = if same_path(x, y) { EQ } else { LT | EQ | GT };
+        let matching = accepted & possible;
+        return (matching == 0 || matching == possible).then_some(matching != 0);
+    }
+
+    // Comparing one projection to k can change truth only at k or k + 1.
+    // Widen before adding. Reserve bit zero for values below the first cut.
+    let mut cuts = BTreeSet::new();
+    body.visit(&mut |e| {
+        if cuts.len() < 64
+            && let Some(k) = literal(e)
+        {
+            cuts.insert(k);
+            cuts.insert(k + 1);
+        }
+    });
+    if cuts.is_empty() || cuts.len() >= 64 {
+        return None;
+    }
+    let cuts: Vec<_> = cuts.into_iter().collect();
+    let mut path = None;
+    let accepted = mask(program, body, &mut |x, y| {
+        let (p, k, reversed) = match (literal(x), literal(y)) {
+            (None, Some(k)) => (x, k, false),
+            (Some(k), None) => (y, k, true),
+            _ => return None,
+        };
+        if !same_path(p, path.get_or_insert(p)) {
+            return None;
+        }
+        let eq = 1u64 << (1 + cuts.binary_search(&k).ok()?);
+        let lt = eq - 1;
+        let gt = !(lt | eq); // Unused high bits duplicate the last interval.
+        Some(if reversed { (gt, eq, lt) } else { (lt, eq, gt) })
+    })?;
+    (accepted == 0 || accepted == u64::MAX).then_some(accepted != 0)
 }
 
 /// Checks for obvious syntactic contradictions (`false` or `P && !P`) in init conjuncts.
