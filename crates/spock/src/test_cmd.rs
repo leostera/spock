@@ -1224,6 +1224,7 @@ fn run_drive_mode(
         seeds_run += 1;
         let mut rng = seed ^ 0x9e37_79b9_7f4a_7c15;
         session.reset();
+        let reader = spock_types::TraceReader::new(program);
         let mut ndjson_lines: Vec<String> = Vec::new();
         let mut taken_steps: Vec<DrivenStep> = Vec::new();
         // Coverage totals span the sweep. Decisions must depend only on this
@@ -1260,24 +1261,14 @@ fn run_drive_mode(
         let mut cur_state_hash = state_json_hash(&init_resp);
         let init_event_json = build_drive_event(program, None, None, &init_resp);
         ndjson_lines.push(init_event_json.clone());
-        let init_event =
-            match spock_types::trace_json_event(program, "<drive>", &init_event_json, 1, true) {
-                Ok(ev) => ev,
-                Err(diag) => {
-                    driver.quit();
-                    let rendered =
-                        spock_report::diagnostics(&[diag], "drive", &init_event_json, color);
-                    return make_err(
-                        spec_str,
-                        test,
-                        "error",
-                        rendered,
-                        Some(seed),
-                        seeds_run,
-                        started,
-                    );
-                }
-            };
+        let init_event = match reader.json_event("<drive>", &init_event_json, 1, true) {
+            Ok(ev) => ev,
+            Err(diag) => {
+                driver.quit();
+                let rendered = spock_report::diagnostics(&[diag], "drive", &init_event_json, color);
+                return make_err(spec_str, test, "error", rendered, Some(seed), seeds_run, started);
+            }
+        };
         if let Err(init_rep) = session.push(&init_event) {
             driver.quit();
             let ndjson = ndjson_lines.join("\n");
@@ -1391,8 +1382,7 @@ fn run_drive_mode(
                         if let Some(st) = probe_resp.get("state") {
                             let mark = session.mark();
                             let stutter_line = json!({ "state": st }).to_string();
-                            match spock_types::trace_json_event(
-                                program,
+                            match reader.json_event(
                                 "<drive>",
                                 &stutter_line,
                                 (ndjson_lines.len() + 1) as u32,
@@ -1442,8 +1432,7 @@ fn run_drive_mode(
                         Some(probe_args),
                         &probe_resp,
                     );
-                    let event = match spock_types::trace_json_event(
-                        program,
+                    let event = match reader.json_event(
                         "<drive>",
                         &event_json,
                         (ndjson_lines.len() + 1) as u32,
@@ -1605,8 +1594,7 @@ fn run_drive_mode(
                 if let Some(st) = driver_resp.get("state") {
                     let mark = session.mark();
                     let stutter_line = json!({ "state": st }).to_string();
-                    match spock_types::trace_json_event(
-                        program,
+                    match reader.json_event(
                         "<drive>",
                         &stutter_line,
                         (ndjson_lines.len() + 1) as u32,
@@ -1660,9 +1648,7 @@ fn run_drive_mode(
                 for state in saw_states.iter().chain(driver_resp.get("state")) {
                     let line = json!({ "state": state }).to_string();
                     let line_no = (ndjson_lines.len() + 1) as u32;
-                    let event = match spock_types::trace_json_event(
-                        program, "<drive>", &line, line_no, false,
-                    ) {
+                    let event = match reader.json_event("<drive>", &line, line_no, false) {
                         Ok(ev) => ev,
                         Err(diag) => {
                             session.rewind(mark);
@@ -1705,8 +1691,7 @@ fn run_drive_mode(
             taken_steps.push(DrivenStep { action: chosen.action_name.clone(), args: step_args });
             *action_hits.entry(chosen.action_name.clone()).or_insert(0) += 1;
 
-            let ev = match spock_types::trace_json_event(
-                program,
+            let ev = match reader.json_event(
                 "<drive>",
                 &event_json,
                 (ndjson_lines.len() + 1) as u32,
@@ -2062,7 +2047,8 @@ fn replay_driven(
         return None;
     }
     let mut lines = vec![build_drive_event(program, None, None, &init_resp)];
-    let init_ev = spock_types::trace_json_event(program, "<drive>", &lines[0], 1, true).ok()?;
+    let reader = spock_types::TraceReader::new(program);
+    let init_ev = reader.json_event("<drive>", &lines[0], 1, true).ok()?;
     if let Err(init_rep) = session.push(&init_ev) {
         return same_outcome_class(target_outcome, &init_rep.outcome)
             .then(|| (0, lines.join("\n"), init_rep));
@@ -2092,8 +2078,7 @@ fn replay_driven(
         }
         let line = build_drive_event(program, Some(&step.action), Some(&step.args), &resp);
         lines.push(line.clone());
-        let ev = spock_types::trace_json_event(program, "<drive>", &line, (idx + 2) as u32, false)
-            .ok()?;
+        let ev = reader.json_event("<drive>", &line, (idx + 2) as u32, false).ok()?;
         if let Err(rep) = session.push(&ev) {
             return same_outcome_class(target_outcome, &rep.outcome)
                 .then(|| (idx + 1, lines.join("\n"), rep));

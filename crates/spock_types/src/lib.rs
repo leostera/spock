@@ -28,7 +28,7 @@ pub use spock_syntax::{Disk, FileIdentity, FileIdentityError, Files, SourceRoot,
 pub use tests_check::{
     CoverageMode, DriveStrategy, FaultProfile, ResolvedTest, TestExpect, TestMode, resolve_tests,
 };
-pub use trace::{ParsedTrace, trace, trace_json_event, trace_with_meta};
+pub use trace::{ParsedTrace, TraceReader, trace, trace_json_event, trace_with_meta};
 
 #[inline(always)]
 pub(crate) fn grow_stack<R>(f: impl FnOnce() -> R) -> R {

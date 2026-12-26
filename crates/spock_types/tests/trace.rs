@@ -9,6 +9,23 @@ fn lost_update() -> Program {
     spock_types::load(path, &source, Some("two_procs")).expect("it loads")
 }
 
+#[test]
+fn reusing_paths_preserves_event_context_and_diagnostics_after_rewind() {
+    let program = lost_update();
+    let reader = spock_types::TraceReader::new(&program);
+    for (file, number, initial, text, valid) in [
+        ("run", 1, true, r#"{"state":{"pc[a]":"Read"}}"#, true),
+        ("run", 2, false, r#"{"action":"read","args":["a"],"state":{"pc[a]":"Write"}}"#, true),
+        ("probe", 3, false, r#"{"state":{"pc[a]":"Oops"}}"#, false),
+        ("run", 2, false, r#"{"state":{"pc[a]":"Read"}}"#, true),
+        ("next", 1, true, r#"{"action":"State::init","state":{"pc[a]":"Read"}}"#, true),
+    ] {
+        let result = reader.json_event(file, text, number, initial);
+        assert_eq!(result.is_ok(), valid, "{result:?}");
+        assert_eq!(result, spock_types::trace_json_event(&program, file, text, number, initial));
+    }
+}
+
 fn read(program: &Program, text: &str) -> Trace {
     match spock_types::trace(program, "trace.txt", text) {
         Ok(trace) => trace,

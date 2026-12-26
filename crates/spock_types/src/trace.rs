@@ -59,7 +59,7 @@ pub fn trace_with_meta(
     path: &str,
     text: &str,
 ) -> Result<ParsedTrace, Vec<Diagnostic>> {
-    let reader = Reader::new(program);
+    let reader = TraceReader::new(program);
     let lines = lines(text);
     let json = lines.iter().find(|l| !l.ignored()).is_some_and(|l| l.text.starts_with('{'));
     let read =
@@ -83,10 +83,7 @@ pub fn trace_json_event(
     line_number: u32,
     initial: bool,
 ) -> Result<Event, Diagnostic> {
-    let trimmed = text.trim();
-    let line = Line { text: trimmed, at: 0, number: line_number };
-    let reader = Reader::new(program);
-    reader.json_line(&line, initial).map_err(|d| d.in_file(path))
+    TraceReader::new(program).json_event(path, text, line_number, initial)
 }
 
 /// A line of a trace, trimmed, and where it is.
@@ -160,16 +157,33 @@ enum Given<'g> {
     Json(&'g RawJson, Span, String),
 }
 
-struct Reader<'p> {
+/// Reads successive trace events against one model, caching parsed field paths.
+/// Use one reader per trace to release the cache at the end of the run.
+pub struct TraceReader<'p> {
     program: &'p Program,
     /// Memoized parsed JSON state field paths (`"x"`, `"pc[a]"`) reused across every event in a trace.
     json_paths: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<[PathStep]>>>,
 }
 
-impl<'p> Reader<'p> {
-    fn new(program: &'p Program) -> Self {
+impl<'p> TraceReader<'p> {
+    /// Starts a reader with an empty field path cache.
+    pub fn new(program: &'p Program) -> Self {
         Self { program, json_paths: std::cell::RefCell::new(std::collections::HashMap::new()) }
     }
+
+    /// Like [`trace_json_event`], reusing parsed paths across events. The caller
+    /// supplies the line number and initial/step context, even after a rewind.
+    pub fn json_event(
+        &self,
+        path: &str,
+        text: &str,
+        line_number: u32,
+        initial: bool,
+    ) -> Result<Event, Diagnostic> {
+        let line = Line { text: text.trim(), at: 0, number: line_number };
+        self.json_line(&line, initial).map_err(|d| d.in_file(path))
+    }
+
     /// A trace as spock writes it.
     fn spock(&self, lines: &[Line]) -> Result<Vec<Event>, Vec<Diagnostic>> {
         let mut events: Vec<Event> = Vec::new();
