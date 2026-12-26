@@ -165,6 +165,72 @@ theorem pairPass_eval_eq {ρ : Type} (env : ρ) (op : BoolOp) (xs : List (BExpr 
     simp only [pairPass, List.map_cons, foldBinSC_sound, evalBExpr]
     rw [pairPass_eval_eq env op rest]
 
+/-- The identity used for existential and universal Boolean reductions. -/
+def BoolOp.identity : BoolOp → Bool
+  | .orOp => false
+  | .andOp => true
+
+/-- Sequential semantics preserving the left-to-right order of failures. -/
+def evalBoolChain {ρ : Type} (env : ρ) (op : BoolOp) : List (BExpr ρ) → Val3
+  | [] => some op.identity
+  | x :: xs => evalBoolOp op (evalBExpr env x) (evalBoolChain env op xs)
+
+private theorem evalBoolOp_assoc (op : BoolOp) (a b c : Val3) :
+    evalBoolOp op (evalBoolOp op a b) c = evalBoolOp op a (evalBoolOp op b c) := by
+  cases op <;> cases a with
+  | none => rfl
+  | some a => cases a <;> rfl
+
+private theorem evalBoolOp_right_id (op : BoolOp) (a : Val3) :
+    evalBoolOp op a (some op.identity) = a := by
+  cases op with
+  | orOp => exact evalOr3_false_right a
+  | andOp => exact evalAnd3_true_right a
+
+private theorem pairPass_chain {ρ : Type} (env : ρ) (op : BoolOp) (xs : List (BExpr ρ)) :
+    evalBoolChain env op (pairPass (foldBinSC op) xs) = evalBoolChain env op xs := by
+  match xs with
+  | [] | [_] => rfl
+  | a :: b :: rest =>
+    simp only [pairPass, evalBoolChain, foldBinSC_sound]
+    rw [pairPass_chain env op rest, evalBoolOp_assoc]
+
+private theorem pairPass_le {α : Type} (comb : α → α → α) (xs : List α) :
+    (pairPass comb xs).length ≤ xs.length := by
+  match xs with
+  | [] | [_] => exact Nat.le_refl _
+  | _ :: _ :: rest =>
+    simp only [pairPass, List.length_cons]
+    have := pairPass_le comb rest
+    omega
+
+private theorem pairPass_decreases {α : Type} (comb : α → α → α) (a b : α) (xs : List α) :
+    (pairPass comb (a :: b :: xs)).length < (a :: b :: xs).length := by
+  simp only [pairPass, List.length_cons]
+  have := pairPass_le comb xs
+  omega
+
+/-- Iterate the Rust pairwise pass to one expression, using the quantifier identity on empty input. -/
+def foldBalancedBin {ρ : Type} (op : BoolOp) : List (BExpr ρ) → BExpr ρ
+  | [] => .lit op.identity
+  | [x] => x
+  | a :: b :: xs => foldBalancedBin op (pairPass (foldBinSC op) (a :: b :: xs))
+termination_by xs => xs.length
+decreasing_by exact pairPass_decreases _ _ _ _
+
+/-- The complete balanced reduction, including an odd last item and empty input,
+    agrees with sequential three-valued evaluation. -/
+theorem foldBalancedBin_sound {ρ : Type} (env : ρ) (op : BoolOp) (xs : List (BExpr ρ)) :
+    evalBExpr env (foldBalancedBin op xs) = evalBoolChain env op xs := by
+  match xs with
+  | [] => rw [foldBalancedBin]; rfl
+  | [x] => rw [foldBalancedBin]; exact (evalBoolOp_right_id op (evalBExpr env x)).symm
+  | a :: b :: rest =>
+    rw [foldBalancedBin, foldBalancedBin_sound env op (pairPass (foldBinSC op) (a :: b :: rest)),
+        pairPass_chain]
+termination_by xs.length
+decreasing_by exact pairPass_decreases _ _ _ _
+
 /-- Sharpness counterexample 1: folding `(Or, a, lit true) → lit true` is UNSOUND
     when `a` can error (div-by-zero on left would be swallowed). -/
 theorem foldBinSC_or_right_true_counterexample :
