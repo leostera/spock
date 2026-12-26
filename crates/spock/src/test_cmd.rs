@@ -2043,7 +2043,10 @@ fn replay_driven(
                 return None;
             }
         };
-        if resp.get("error").is_some() {
+        // Only taken actions belong to a replay candidate. A refusal or
+        // unsupported input can include the unchanged state, which would look
+        // like a divergent transition if attached to the requested action.
+        if resp.get("error").is_some() || step_outcome(&resp) != "took" {
             return None;
         }
         let line = build_drive_event(program, Some(&step.action), Some(&step.args), &resp);

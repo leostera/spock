@@ -266,6 +266,59 @@ test py_partial_cov_expected {{
 }
 
 #[test]
+fn shrinking_does_not_turn_a_refused_or_unsupported_input_into_a_taken_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = r#"
+struct State { x: Int }
+impl State {
+    action init() -> State { Self { x: 0 } }
+    action a(self) -> State { Self { x: self.x + 1 } }
+    action b(self) -> State { Self { x: self.x + 2 } }
+    action next(self) -> State { any { self.a(), self.b() } }
+}
+model m { init = State::init; next = State::next; }
+test shrinking {
+    model = m;
+    mode = drive;
+    runtime = python;
+    entry = "driver.py";
+    seeds = 1;
+    steps = 2;
+    coverage = partial;
+    shrink = true;
+}
+"#;
+    let driver = r#"
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    if req["op"] == "quit":
+        break
+    if req["op"] == "reset":
+        x = 0
+        resp = {"state": {"x": x}}
+    elif req["action"].endswith("::b") and x == 0:
+        resp = {"outcome": "NON_TAKEN", "state": {"x": x}}
+    else:
+        x += 1
+        resp = {"state": {"x": x}}
+    print(json.dumps(resp), flush=True)
+"#;
+    fs::write(dir.path().join("steps.spock"), spec).unwrap();
+    // Seed 3 takes a then b, which adds one instead of two. Replaying b alone
+    // leaves x unchanged because the driver declines it. Keep the real failure.
+    for outcome in ["refused", "unsupported"] {
+        fs::write(dir.path().join("driver.py"), driver.replace("NON_TAKEN", outcome)).unwrap();
+        let run = run_spock(dir.path(), &["test", "steps.spock", "--seed", "3", "--json"]);
+        let reports: Vec<Value> = serde_json::from_str(&run.stdout).expect("drive JSON");
+        assert_eq!(run.code, 1, "{}", run.stdout);
+        assert_eq!(reports[0]["actual"], "diverges", "{}", run.stdout);
+        assert!(reports[0]["shrunk_steps"].is_null(), "{}", run.stdout);
+        assert!(reports[0]["detail"].as_str().unwrap().contains("line 3"), "{}", run.stdout);
+    }
+}
+
+#[test]
 fn spock_test_drive_mode_passes_and_shrinks_buggy_implementation() {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir_all(dir.path().join("spec")).unwrap();
