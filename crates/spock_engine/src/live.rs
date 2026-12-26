@@ -1697,30 +1697,23 @@ impl<'v> Product<'v> {
     /// Visit fair subcomponents of an accepting SCC until the caller stops.
     /// Every recursive SCC must still contain a cycle meeting all acceptance sets.
     fn visit_fair(&mut self, component: Vec<u32>, emit: &mut dyn FnMut(FairCycle) -> bool) -> bool {
-        // The component's steps, which each fairness may look through: gathered once while
-        // the product keeps its successors, and walked again each time once it doesn't, when
-        // one component can have more of them than fit.
-        // A single fairness clause scans at most once, often stopping early.
-        // Gathering every internal edge first would just duplicate the graph.
-        let gathered = self.kept.as_ref().filter(|_| self.fair.len() > 1).map(|kept| {
-            let mut steps = Vec::new();
-            for &n in &component {
-                let inside = kept.of(n).iter().filter(|(m, _)| component.binary_search(m).is_ok());
-                steps.extend(inside.map(|&(m, e)| (n, m, e)));
-            }
-            steps
-        });
-        let gathered = gathered.as_deref();
+        // Scan the component once. An internal step settles every clause
+        // it takes. Only clauses still missing a witness need enabledness
+        // checks or strong-fairness pruning, in their original order.
         let values = self.values;
-        for instance in self.fair {
-            let taken = self.step_inside(gathered, &component, |n, e| {
-                e != STUTTER
-                    && values.holds(Atom { step: true, pred: instance.taken }, self.state(n), e)
-                        == instance.taken_positive
-            });
-            if taken.is_some() {
-                continue;
+        let mut pending: Vec<_> = self.fair.iter().collect();
+        if !pending.is_empty() && component.len() > 1 {
+            for (_, _, e) in self.inside(&component) {
+                if e == STUTTER {
+                    continue;
+                }
+                pending.retain(|f| values.step(f.taken, e) != f.taken_positive);
+                if pending.is_empty() {
+                    break;
+                }
             }
+        }
+        for instance in pending {
             let enabled = |n: &u32| {
                 values.holds(Atom { step: false, pred: instance.enabled }, self.state(*n), STUTTER)
                     == instance.enabled_positive
@@ -1753,20 +1746,6 @@ impl<'v> Product<'v> {
 
     fn state(&self, n: u32) -> u32 {
         self.nodes[n as usize].0
-    }
-
-    /// The first step inside `component` whose source and graph step `holds` of: of those
-    /// `gathered`, if they were, and else of [`Product::inside`], which are the same.
-    fn step_inside(
-        &self,
-        gathered: Option<&[(u32, u32, u32)]>,
-        component: &[u32],
-        holds: impl Fn(u32, u32) -> bool,
-    ) -> Option<(u32, u32, u32)> {
-        match gathered {
-            Some(steps) => steps.iter().copied().find(|&(n, _, e)| holds(n, e)),
-            None => self.inside(component).find(|&(n, _, e)| holds(n, e)),
-        }
     }
 
     /// The steps inside `component`, sorted: from a node of it to a node of it, with the
