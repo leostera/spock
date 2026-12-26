@@ -11,39 +11,100 @@ pub(super) enum IntegerComparison {
     Field(IntegerGuard),
 }
 
-/// A truth mask over a single integer projection. The indices leading from
-/// State to that field identify the same projection across distinct closures.
+/// One dimension of the predicate's truth mask. The path identifies the
+/// same field across closures, even if their predicates visit fields in
+/// different orders or compare against different literals.
+#[derive(Debug)]
+struct Projection {
+    path: Vec<u32>,
+    points: Vec<i128>,
+    stride: usize,
+}
+
+impl Projection {
+    fn offset(&self, value: i128) -> usize {
+        // Every partition starts at the declared lower bound of the field.
+        (self.points.partition_point(|&k| k <= value) - 1) * self.stride
+    }
+}
+
 #[derive(Debug)]
 pub(in crate::temporal_ext) struct IntegerGuard {
-    path: Vec<u32>,
-    lo: i128,
-    hi: i128,
-    cuts: Vec<i128>,
+    axes: Vec<Projection>,
     accepted: u64,
 }
 
 impl IntegerGuard {
-    /// A conjunction can change truth only at a member's cut. Test the
-    /// lower endpoint and those cuts, separately for each field. Do not
-    /// combine predicates from different letters of the behavior.
+    /// All predicates on one letter must admit the same valuation. Refine
+    /// the partition of each field at every cut used by any of the guards.
     pub(crate) fn compatible<'a>(tests: impl Iterator<Item = (&'a Self, bool)>) -> bool {
-        let mut groups: HashMap<&[u32], Vec<_>> = HashMap::new();
-        for (guard, sign) in tests {
-            groups.entry(&guard.path).or_default().push((guard, sign));
+        #[derive(Default)]
+        struct Domain<'a> {
+            points: Vec<i128>,
+            unary: Vec<(&'a IntegerGuard, bool)>,
+            coupled: bool,
+            stride: usize,
         }
-        groups.values().all(|group| {
-            if group.len() < 2 {
+
+        let mut fields: HashMap<&[u32], Domain<'_>> = HashMap::new();
+        let mut joint = Vec::new();
+        for (guard, sign) in tests {
+            for axis in &guard.axes {
+                let field = fields.entry(&axis.path).or_default();
+                field.points.extend_from_slice(&axis.points);
+                if guard.axes.len() == 1 {
+                    field.unary.push((guard, sign));
+                } else {
+                    field.coupled = true;
+                }
+            }
+            if guard.axes.len() > 1 {
+                joint.push((guard, sign));
+            }
+        }
+
+        // Independent fields never cost a Cartesian product. Apply their
+        // restrictions first, even if the remaining product proves too big.
+        for field in fields.values_mut() {
+            field.points.sort_unstable();
+            field.points.dedup();
+            field.points.retain(|&x| {
+                field.unary.iter().all(|(guard, sign)| {
+                    let slot = guard.axes[0].offset(x);
+                    (guard.accepted & (1 << slot) != 0) == *sign
+                })
+            });
+            if field.points.is_empty() {
+                return false;
+            }
+        }
+        if joint.is_empty() {
+            return true;
+        }
+
+        // Each guard has at most 64 bits. Bound the common refinement
+        // separately and keep the label when we cannot exclude it cheaply.
+        const MAX_ROWS: usize = 4096;
+        let mut rows = 1;
+        for field in fields.values_mut().filter(|f| f.coupled) {
+            field.stride = rows;
+            if field.points.len() > MAX_ROWS / rows {
                 return true;
             }
-            let first = group[0].0;
-            let cuts = group.iter().flat_map(|(g, _)| g.cuts.iter().copied());
-            std::iter::once(first.lo).chain(cuts).any(|x| {
-                first.lo <= x
-                    && x <= first.hi
-                    && group.iter().all(|(g, sign)| {
-                        let slot = g.cuts.partition_point(|&k| k <= x);
-                        (g.accepted & (1 << slot) != 0) == *sign
+            rows *= field.points.len();
+        }
+        (0..rows).any(|row| {
+            joint.iter().all(|(guard, sign)| {
+                let slot: usize = guard
+                    .axes
+                    .iter()
+                    .map(|axis| {
+                        let field = &fields[axis.path.as_slice()];
+                        let value = field.points[(row / field.stride) % field.points.len()];
+                        axis.offset(value)
                     })
+                    .sum();
+                (guard.accepted & (1 << slot) != 0) == *sign
             })
         })
     }
@@ -246,7 +307,6 @@ pub(super) fn integer_comparison(program: &Program, atom: &Temporal) -> Option<I
 
     struct Axis<'a> {
         expr: &'a Expr,
-        hi: i128,
         points: BTreeSet<i128>,
     }
     let mut axes: Vec<Axis<'_>> = Vec::new();
@@ -255,7 +315,7 @@ pub(super) fn integer_comparison(program: &Program, atom: &Temporal) -> Option<I
         let (p, k, _) = split(program, x, y)?;
         let (lo, hi) = bounds(program, p)?;
         let idx = axes.iter().position(|a| same_path(a.expr, p)).unwrap_or_else(|| {
-            axes.push(Axis { expr: p, hi, points: BTreeSet::from([lo]) });
+            axes.push(Axis { expr: p, points: BTreeSet::from([lo]) });
             axes.len() - 1
         });
         let axis = &mut axes[idx];
@@ -277,12 +337,12 @@ pub(super) fn integer_comparison(program: &Program, atom: &Temporal) -> Option<I
         .map(|a| {
             let step = stride;
             stride *= a.points.len();
-            (a.expr, a.hi, step, a.points.into_iter().collect::<Vec<_>>())
+            (a.expr, step, a.points.into_iter().collect::<Vec<_>>())
         })
         .collect();
     let accepted = formula(program, atom, &mut |op, x, y| {
         let (p, k, reversed) = split(program, x, y)?;
-        let (_, _, step, points) = axes.iter().find(|(expr, ..)| same_path(expr, p))?;
+        let (_, step, points) = axes.iter().find(|(expr, ..)| same_path(expr, p))?;
         let mut lt = 0;
         let mut eq = 0;
         for j in 0..size {
@@ -303,20 +363,21 @@ pub(super) fn integer_comparison(program: &Program, atom: &Temporal) -> Option<I
         return Some(IntegerComparison::Constant(matching != 0));
     }
 
-    // Only a single state projection is currently shared across different
-    // atoms. A step may refer to the next valuation as well.
-    if axes.len() != 1 || properties::level_opt(atom) != Some(Level::State) {
+    // Step predicates may refer to the next valuation as well.
+    if properties::level_opt(atom) != Some(Level::State) {
         return None;
     }
-    let (mut e, hi, _, mut cuts) = axes.into_iter().next()?;
-    let lo = cuts.remove(0);
-    let mut indices = Vec::new();
-    while let ExprKind::Field(base, i) | ExprKind::Component(base, i) = &e.kind {
-        indices.push(*i);
-        e = base;
+    let mut projections = Vec::with_capacity(axes.len());
+    for (mut e, stride, points) in axes {
+        let mut path = Vec::new();
+        while let ExprKind::Field(base, i) | ExprKind::Component(base, i) = &e.kind {
+            path.push(*i);
+            e = base;
+        }
+        if !matches!(e.kind, ExprKind::Local(LocalId(0))) || path.is_empty() {
+            return None;
+        }
+        projections.push(Projection { path, points, stride });
     }
-    if !matches!(e.kind, ExprKind::Local(LocalId(0))) || indices.is_empty() {
-        return None;
-    }
-    Some(IntegerComparison::Field(IntegerGuard { path: indices, lo, hi, cuts, accepted }))
+    Some(IntegerComparison::Field(IntegerGuard { axes: projections, accepted }))
 }

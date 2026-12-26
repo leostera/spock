@@ -2441,3 +2441,49 @@ fn existential_safety_allows_inner_steps_before_visible_progress() {
     // Flip y while x and h stutter, then take the visible transition with y set.
     assert_eq!(run_both_backends(src, "safe").outcome, Outcome::Ok);
 }
+
+#[test]
+fn guarantees_share_all_integer_fields_at_each_instant() {
+    let src = r#"
+        struct State { n: Nat, i: Int }
+        impl State {
+            action init() -> State { Self { n: 0, i: 0 } }
+            action next(self) -> State { self }
+            fn allowed(self) -> Bool { self.n < 2 || self.i < 0 }
+            fn outside(self) -> Bool { self.i >= 1 && self.n >= 3 }
+        }
+        fn impossible() -> Temporal {
+            guarantees(fn(s: State) { true }, always(State::allowed) && eventually(State::outside))
+        }
+        fn split() -> Temporal {
+            guarantees(fn(s: State) { true }, always(State::allowed) &&
+                always(fn(s: State) { s.i >= 0 }) && eventually(fn(s: State) { s.n >= 2 }))
+        }
+        fn negative() -> Temporal {
+            guarantees(fn(s: State) { true }, always(State::allowed) && !always(State::allowed))
+        }
+        fn empty() -> Temporal {
+            guarantees(State::allowed && State::outside, fn(s: State) { false })
+        }
+        fn later() -> Temporal {
+            guarantees(fn(s: State) { true }, eventually(State::allowed) && eventually(State::outside))
+        }
+        fn overlap() -> Temporal {
+            guarantees(fn(s: State) { true }, always(State::allowed) &&
+                eventually(fn(s: State) { s.i <= 0 && s.n >= 2 }))
+        }
+        model bad { init = State::init; next = State::next; properties = [impossible]; deadlock = false; }
+        model many { ..bad; properties = [split]; }
+        model neg { ..bad; properties = [negative]; }
+        model vacuous { ..bad; properties = [empty]; }
+        model separate { ..bad; properties = [later]; }
+        model compatible { ..bad; properties = [overlap]; }
+    "#;
+    for model in ["bad", "many", "neg"] {
+        assert!(matches!(run_both_backends(src, model).outcome, Outcome::TemporalViolated { .. }));
+    }
+    // The last case has a witness at (2, -1), outside the model's reachable states.
+    for model in ["vacuous", "separate", "compatible"] {
+        assert_eq!(run_both_backends(src, model).outcome, Outcome::Ok);
+    }
+}
