@@ -131,3 +131,32 @@ fn an_interrupted_initial_choice_exhausts_the_generated_state_budget() {
         }
     }
 }
+
+#[test]
+fn excluded_initial_states_also_spend_the_generation_budget() {
+    let program = load(
+        "struct State { x: Int }
+        impl State {
+            action init() -> State { let x = one_of(0..10); State { x } }
+            action next(self) -> State { self }
+            fn never(self) -> Bool { false }
+        }
+        model m {
+            init = State::init;
+            next = State::next;
+            constraints = [State::never];
+        }",
+        "m",
+    );
+    let options = spock_engine::Options {
+        workers: 1,
+        max_generated: Some(2),
+        ..spock_engine::Options::exact()
+    };
+    let report = spock_engine::check(&program, &options);
+    assert!(
+        matches!(&report.outcome, Outcome::Error { message, .. } if message.contains("generated states")),
+        "{report:?}"
+    );
+    assert_eq!((report.distinct, report.generated), (0, 3));
+}

@@ -2866,6 +2866,24 @@ fn find_initial<'c, 's>(
             cut.fetch_min(emit.pos >> 32, Ordering::Relaxed);
             return Ok(false);
         }
+        // A constrained-out or duplicate state still costs one emission. Test the
+        // budget after checking its invariants, just as for a new in-model state.
+        let keep_going = || {
+            if let Some(max) = shared.max_generated
+                && shared.generated_count.fetch_add(1, Ordering::Relaxed) + 1 > max
+            {
+                cut.fetch_min(emit.pos >> 32, Ordering::Relaxed);
+                return false;
+            }
+            if shared.budget.max_bytes.is_some()
+                && emitted.is_multiple_of(256)
+                && !shared.check_memory(0)
+            {
+                cut.fetch_min(emit.pos >> 32, Ordering::Relaxed);
+                return false;
+            }
+            true
+        };
         let in_model =
             failing(checks, heap, &compiled.constraints, state, None, Fields::ALL)?.is_none();
         if !in_model {
@@ -2876,7 +2894,7 @@ fn find_initial<'c, 's>(
                 cut.fetch_min(emit.pos >> 32, Ordering::Relaxed);
                 return Ok(false);
             }
-            return Ok(true);
+            return Ok(keep_going());
         }
         let mut packed_init = Vec::new();
         let words = if let Some(p) = &shared.packer {
@@ -2911,20 +2929,7 @@ fn find_initial<'c, 's>(
                 }
             }
         }
-        if let Some(max) = shared.max_generated
-            && shared.generated_count.fetch_add(1, Ordering::Relaxed) + 1 > max
-        {
-            cut.fetch_min(emit.pos >> 32, Ordering::Relaxed);
-            return Ok(false);
-        }
-        if shared.budget.max_bytes.is_some()
-            && (found.new.len() & 0xff) == 0
-            && !shared.check_memory(0)
-        {
-            cut.fetch_min(emit.pos >> 32, Ordering::Relaxed);
-            return Ok(false);
-        }
-        Ok(true)
+        Ok(keep_going())
     });
     let split = walk.split.take().expect("the splitter");
     if let Err(err) = result {
