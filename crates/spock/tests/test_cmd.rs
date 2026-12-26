@@ -445,7 +445,11 @@ for raw in sys.stdin:
                 continue
             avail -= 1
             res += 1
-            if mode == "bad_saw":
+            if mode == "good_saw":
+                before = {"available": avail + 1, "reserved": res - 1}
+                after = {"available": avail, "reserved": res}
+                print(json.dumps({"state": after, "saw": [before, after]}), flush=True)
+            elif mode == "bad_saw":
                 # Final state is legal, but transient mid-call state drops a unit!
                 print(json.dumps({
                     "outcome": "took",
@@ -515,6 +519,12 @@ test f0022_bad_midcall_saw {{
     disabled_every = 0;
     expect = diverges;
 }}
+
+test f0022_good_midcall_saw {{
+    ..f0022_good;
+    args = ["good_saw"];
+    disabled_every = 0;
+}}
 "#
     );
     fs::write(dir.path().join("spec/f0022.spock"), &spec).unwrap();
@@ -522,7 +532,7 @@ test f0022_bad_midcall_saw {{
     let run = run_spock(dir.path(), &["test", "spec/f0022.spock", "--json"]);
     assert_eq!(run.code, 0, "F0022 suite failed:\n{}\n{}", run.stdout, run.stderr);
     let results: Vec<Value> = serde_json::from_str(&run.stdout).expect("f0022 json");
-    assert_eq!(results.len(), 5);
+    assert_eq!(results.len(), 6);
     assert_eq!(results[0]["name"], "f0022_good");
     assert_eq!(results[0]["passed"], true);
     assert_eq!(results[1]["actual"], "diverges");
@@ -533,6 +543,9 @@ test f0022_bad_midcall_saw {{
     assert_eq!(results[3]["passed"], true);
     assert_eq!(results[4]["actual"], "diverges");
     assert_eq!(results[4]["passed"], true);
+    assert_eq!(results[5]["actual"], "ok");
+    assert_eq!(results[5]["actions_covered"], 2);
+    assert_eq!(results[5]["passed"], true);
 }
 
 #[test]

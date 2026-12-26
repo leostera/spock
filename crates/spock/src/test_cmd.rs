@@ -1635,26 +1635,22 @@ fn run_drive_mode(
                 && !saw_states.is_empty()
             {
                 let mark = session.mark();
-                let mut saw_lines = ndjson_lines.clone();
+                // Append observations speculatively alongside the session checkpoint.
+                // Copy the prefix only if we need it for a failure report.
+                let prefix_len = ndjson_lines.len();
                 let mut saw_rep = None;
-                for (mid_idx, mid) in saw_states.iter().enumerate() {
-                    let mid_line = json!({ "state": mid }).to_string();
-                    saw_lines.push(mid_line.clone());
-                    let line_no = (step_idx as usize + 2 + mid_idx) as u32;
-                    match spock_types::trace_json_event(
-                        program, "<drive>", &mid_line, line_no, false,
+                for state in saw_states.iter().chain(driver_resp.get("state")) {
+                    let line = json!({ "state": state }).to_string();
+                    let line_no = (ndjson_lines.len() + 1) as u32;
+                    let event = match spock_types::trace_json_event(
+                        program, "<drive>", &line, line_no, false,
                     ) {
-                        Ok(ev) => {
-                            if let Err(rep) = session.push(&ev) {
-                                saw_rep = Some((saw_lines.join("\n"), rep));
-                                break;
-                            }
-                        }
+                        Ok(ev) => ev,
                         Err(diag) => {
                             session.rewind(mark);
                             driver.quit();
                             let rendered =
-                                spock_report::diagnostics(&[diag], "drive", &mid_line, color);
+                                spock_report::diagnostics(&[diag], "drive", &line, color);
                             return make_err(
                                 spec_str,
                                 test,
@@ -1665,22 +1661,15 @@ fn run_drive_mode(
                                 started,
                             );
                         }
-                    }
-                }
-                if saw_rep.is_none()
-                    && let Some(post_state) = driver_resp.get("state")
-                {
-                    let post_line = json!({ "state": post_state }).to_string();
-                    saw_lines.push(post_line.clone());
-                    let line_no = (step_idx as usize + 2 + saw_states.len()) as u32;
-                    if let Ok(ev) = spock_types::trace_json_event(
-                        program, "<drive>", &post_line, line_no, false,
-                    ) && let Err(rep) = session.push(&ev)
-                    {
-                        saw_rep = Some((saw_lines.join("\n"), rep));
+                    };
+                    ndjson_lines.push(line);
+                    if let Err(rep) = session.push(&event) {
+                        saw_rep = Some((ndjson_lines.join("\n"), rep));
+                        break;
                     }
                 }
                 session.rewind(mark);
+                ndjson_lines.truncate(prefix_len);
                 if let Some((saw_ndjson, rep)) = saw_rep {
                     taken_steps
                         .push(DrivenStep { action: chosen.action_name.clone(), args: step_args });
