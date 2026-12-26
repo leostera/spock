@@ -339,6 +339,12 @@ axiom usage across every main theorem to confirm zero `sorryAx` and zero custom 
 #print axioms TypedTLA.guarantees_implies_closure_imp
 #print axioms TypedTLA.guarantees_composition
 #print axioms TypedTLA.guarantees_stutter_invariant
+#print axioms TypedTLA.Guarantees.satisfiable
+#print axioms TypedTLA.guarantees_false_iff
+#print axioms TypedTLA.guarantees_eventually_state_iff
+#print axioms TypedTLA.guarantees_eventually_step_iff
+#print axioms TypedTLA.guarantees_eventually_equal_counterexample
+#print axioms TypedTLA.guarantees_one_way_counterexample
 #print axioms TypedTLA.safetySpec_with_inv_iff
 #print axioms TypedTLA.safetySpec_isSafety
 #print axioms TypedTLA.envOk_stutter_step
@@ -383,6 +389,9 @@ axiom usage across every main theorem to confirm zero `sorryAx` and zero custom 
 #print axioms TypedTLA.guarantees_general_ltl_bfs_iff
 #print axioms TypedTLA.guarantees_implies_imp_of_safety
 #print axioms TypedTLA.guarantees_liveness_decomp_iff
+#print axioms TypedTLA.StepNBA.withValuation_accepts_iff
+#print axioms TypedTLA.StepNBA.withValuation_prefix_iff
+#print axioms TypedTLA.StepNBA.guarantees_iff
 #print axioms TypedTLA.stutterEquiv_common_refinement
 #print axioms TypedTLA.projNba_accepts_iff_stutterRefines_witness
 #print axioms TypedTLA.projNba_accepts_iff_exists_witness

@@ -550,6 +550,100 @@ theorem guarantees_stutter_invariant {S : Type} {F G : Behavior S → Prop}
   intro σ₁ σ₂ ⟨τ, h1, h2⟩
   exact (stutterRefines_guarantees hF hG h1).trans (stutterRefines_guarantees hF hG h2).symm
 
+/-! ## The empty prefix and realizability of eventual obligations
+
+The continuations in `PrefExt` range over the whole state type. An accepting
+cycle over propositional labels alone need not have a concrete continuation.
+-/
+
+/-- The empty prefix extends to any satisfiable assumption. The first
+guarantee obligation then supplies an actual behavior satisfying `G`. -/
+theorem Guarantees.satisfiable {S : Type} {F G : Behavior S → Prop} {σ : Behavior S}
+    (h : Guarantees F G σ) (hF : ∃ τ, F τ) : ∃ τ, G τ := by
+  obtain ⟨τ, hτ⟩ := hF
+  obtain ⟨ρ, _, hρ⟩ := h 0 ⟨τ, fun _ hi => by omega, hτ⟩
+  exact ⟨ρ, hρ⟩
+
+/-- A guarantee with an impossible conclusion holds exactly when the
+assumption is also impossible, even when neither reads a reachable state. -/
+theorem guarantees_false_iff {S : Type} (F : Behavior S → Prop) (σ : Behavior S) :
+    Guarantees F (fun _ => False) σ ↔ ¬ ∃ τ, F τ := by
+  constructor
+  · intro h hF
+    obtain ⟨_, hFalse⟩ := h.satisfiable hF
+    exact hFalse
+  · rintro h n ⟨τ, _, hτ⟩
+    exact False.elim (h ⟨τ, hτ⟩)
+
+/-- Any finite prefix can be extended with an arbitrary state satisfying `P`.
+When `F` is satisfiable, such a state is necessary as well. -/
+theorem guarantees_eventually_state_iff {S : Type} (F : Behavior S → Prop)
+    (P : S → Prop) (σ : Behavior S) :
+    Guarantees F (fun τ => Satisfies τ (.eventually (.state P))) σ ↔
+      ((∃ τ, F τ) → ∃ s, P s) := by
+  constructor
+  · intro h hF
+    obtain ⟨τ, hτ⟩ := h.satisfiable hF
+    obtain ⟨k, hk⟩ := hτ
+    exact ⟨τ k, by simpa only [Satisfies, Behavior.drop, Nat.add_zero] using hk⟩
+  · rintro h n ⟨ρ, _, hρ⟩
+    obtain ⟨s, hs⟩ := h ⟨ρ, hρ⟩
+    let τ : Behavior S := fun i => if i < n + 1 then σ i else s
+    refine ⟨τ, fun i hi => by simp [τ, hi], n + 1, ?_⟩
+    simpa [Satisfies, Behavior.drop, τ] using hs
+
+/-- An eventual step requires one realizable, non-stuttering edge. It can
+be appended after the required prefix, independently of the model's graph. -/
+theorem guarantees_eventually_step_iff {S : Type} (F : Behavior S → Prop)
+    (A : S → S → Prop) (σ : Behavior S) :
+    Guarantees F (fun τ => Satisfies τ (.eventuallyStep A (.state fun _ => True))) σ ↔
+      ((∃ τ, F τ) → ∃ s t, NonStutterStep A s t) := by
+  constructor
+  · intro h hF
+    obtain ⟨τ, hτ⟩ := h.satisfiable hF
+    obtain ⟨k, hk⟩ := (eventuallyStep_true_iff A τ).mp hτ
+    exact ⟨τ k, τ (k + 1), hk⟩
+  · rintro h n ⟨ρ, _, hρ⟩
+    obtain ⟨s, t, hst⟩ := h ⟨ρ, hρ⟩
+    let τ : Behavior S := fun i =>
+      if i < n + 1 then σ i else if i = n + 1 then s else t
+    refine ⟨τ, fun i hi => by simp [τ, hi], (eventuallyStep_true_iff A τ).mpr ⟨n + 1, ?_⟩⟩
+    simpa [τ, show ¬ n + 1 < n by omega] using hst
+
+/-- Regression case for a model with one Boolean field. A step that
+preserves the only field can never witness an eventual non-stuttering step. -/
+theorem guarantees_eventually_equal_counterexample (σ : Behavior Bool) :
+    ¬ Guarantees (fun _ => True)
+      (fun τ => Satisfies τ (.eventuallyStep Eq (.state fun _ => True))) σ := by
+  rw [guarantees_eventually_step_iff]
+  intro h
+  obtain ⟨_, _, he, hne⟩ := h ⟨σ, trivial⟩
+  exact hne he.symm
+
+/-- Checking the realizability of each edge separately is insufficient.
+The Boolean edge false → true exists, yet a behavior restricted to this
+edge and stuttering cannot take that edge infinitely often. -/
+theorem guarantees_one_way_counterexample (σ : Behavior Bool) :
+    let A : Bool → Bool → Prop := fun s t => s = false ∧ t = true
+    (∃ s t, NonStutterStep A s t) ∧
+      ¬ Guarantees (fun _ => True) (fun τ =>
+        NextOrStutter A τ ∧ ∀ k, ∃ m ≥ k, NonStutterStep A (τ m) (τ (m + 1))) σ := by
+  intro A
+  refine ⟨⟨false, true, ⟨rfl, rfl⟩, by decide⟩, ?_⟩
+  intro h
+  obtain ⟨τ, hNext, hInf⟩ := h.satisfiable ⟨σ, trivial⟩
+  obtain ⟨m, _, hm, _⟩ := hInf 0
+  have stays : ∀ j, m + 1 ≤ j → τ j = true := by
+    intro j hj
+    induction hj with
+    | refl => exact hm.2
+    | @step i _ ih =>
+      rcases hNext i with hi | hi
+      · exact hi.2
+      · exact hi.trans ih
+  obtain ⟨j, hj, hjStep, _⟩ := hInf (m + 1)
+  exact Bool.noConfusion (hjStep.1.symm.trans (stays j hj))
+
 /-! ## Part 2: Safety `guarantees` & 1-Bit `env_ok` Monitor
 
 For safety specifications `SafetySpec Init Step := Init (σ 0) ∧ NextOrStutter Step σ`,
@@ -2734,6 +2828,51 @@ theorem guarantees_liveness_decomp_iff {Q_F Q_G S : Type} [Fintype Q_F] [Fintype
         SafetyClosureAut.acceptsPrefix A_G σ (n + 1)) ∧
       (A_F.Accepts σ → A_G.Accepts σ) := by
   rw [guarantees_general_ltl_iff A_F A_G hF hG σ, hF σ, hG σ]
+
+/-! ### Finite prefixes for step-labelled automata
+
+A transition reading a pair of states must use its target as the source of
+the next transition. Carry that state alongside the control location, even
+when computing possible continuations beyond the reachable model graph.
+-/
+
+/-- On input `s`, confirm the current valuation and guess its successor.
+After reading `n` letters the second component predicts the letter at `n`. -/
+def StepNBA.withValuation {Q S : Type} (A : StepNBA Q S) : NBA (Q × S) S where
+  init p := A.init p.1 p.2
+  trans p s p' := p.2 = s ∧ A.step p.1 p.2 p'.2 p'.1
+  acc p := A.acc p.1
+
+/-- The concrete product requires adjacent edges to share an endpoint. -/
+theorem StepNBA.withValuation_accepts_iff {Q S : Type} (A : StepNBA Q S) (σ : Behavior S) :
+    A.withValuation.Accepts σ ↔ A.Accepts σ := by
+  constructor
+  · rintro ⟨ρ, ⟨hInit, hStep⟩, hInf⟩
+    have sync : ∀ i, (ρ i).2 = σ i := fun i => (hStep i).1
+    refine ⟨fun i => (ρ i).1, ⟨?_, fun i => ?_⟩, hInf⟩
+    · rw [← sync 0]
+      exact hInit
+    · rw [← sync i, ← sync (i + 1)]
+      exact (hStep i).2
+  · rintro ⟨ρ, ⟨hInit, hStep⟩, hInf⟩
+    exact ⟨fun i => (ρ i, σ i), ⟨hInit, fun i => ⟨rfl, hStep i⟩⟩, hInf⟩
+
+/-- Exact prefix extensibility for a finite step-labelled automaton. The
+ordinary NBA prefix theorem now applies to *concrete* accepting cycles. -/
+theorem StepNBA.withValuation_prefix_iff {Q S : Type} [Fintype Q] [Fintype S]
+    (A : StepNBA Q S) (σ : Behavior S) (n : Nat) :
+    SafetyClosureAut.acceptsPrefix A.withValuation σ n ↔ PrefExt A.Accepts σ n := by
+  rw [safetyClosureAut_prefix_iff]
+  simp only [PrefExt, StepNBA.withValuation_accepts_iff]
+
+/-- Lift the guarantees prefix test to two step-labelled automata without
+assuming that independently satisfiable step labels can be composed. -/
+theorem StepNBA.guarantees_iff {Q R S : Type} [Fintype Q] [Fintype R] [Fintype S]
+    (A : StepNBA Q S) (B : StepNBA R S) (σ : Behavior S) :
+    Guarantees A.Accepts B.Accepts σ ↔
+      ∀ n : Nat, SafetyClosureAut.acceptsPrefix A.withValuation σ n →
+        SafetyClosureAut.acceptsPrefix B.withValuation σ (n + 1) := by
+  simp only [Guarantees, StepNBA.withValuation_prefix_iff]
 
 /-! ## Part 9: NBA Projection & Stuttering Closure for `exists_var`
 
