@@ -127,27 +127,34 @@ impl<A> MonitorPlan<A> {
         Ok(Self { nodes, slots, roots, bit_count })
     }
 
+    fn empty_bits(&self) -> MonitorBits {
+        MonitorBits(vec![0; self.bit_count.div_ceil(64)].into_boxed_slice())
+    }
+
     /// Observe index zero. `atom` evaluates leaves on this index's user state.
     /// Evaluation is eager, including operands whose values may be needed at
     /// later indices. A fallible leaf aborts rather than supplying a truth value.
-    pub(crate) fn initialize<E>(
-        &self,
-        atom: impl FnMut(&A) -> Result<bool, E>,
-    ) -> Result<MonitorBits, E> {
-        self.observe(None, atom)
+    #[cfg(test)]
+    fn initialize<E>(&self, atom: impl FnMut(&A) -> Result<bool, E>) -> Result<MonitorBits, E> {
+        let mut bits = self.empty_bits();
+        self.observe(None, atom, &mut Vec::new(), &mut bits)?;
+        Ok(bits)
     }
 
     /// Observe the next index. `previous` must come from this plan. Even a
     /// stutter must be supplied: `previously` can change its output on one,
     /// including when it occurs under another past operator.
-    pub(crate) fn advance<E>(
+    #[cfg(test)]
+    fn advance<E>(
         &self,
         previous: &MonitorBits,
         step: UserStep,
         atom: impl FnMut(&A) -> Result<bool, E>,
     ) -> Result<MonitorBits, E> {
         assert_eq!(previous.0.len(), self.bit_count.div_ceil(64));
-        self.observe(Some((previous, step)), atom)
+        let mut bits = self.empty_bits();
+        self.observe(Some((previous, step)), atom, &mut Vec::new(), &mut bits)?;
+        Ok(bits)
     }
 
     /// Read a designated root by its position in the plan's `roots` list.
@@ -160,9 +167,11 @@ impl<A> MonitorPlan<A> {
         &self,
         previous: Option<(&MonitorBits, UserStep)>,
         mut atom: impl FnMut(&A) -> Result<bool, E>,
-    ) -> Result<MonitorBits, E> {
-        let mut now: Vec<bool> = Vec::with_capacity(self.nodes.len());
-        let mut bits = MonitorBits(vec![0; self.bit_count.div_ceil(64)].into_boxed_slice());
+        now: &mut Vec<bool>,
+        bits: &mut MonitorBits,
+    ) -> Result<(), E> {
+        now.clear();
+        bits.0.fill(0);
         let prior = |bits: &MonitorBits, node: NodeId| {
             let slot = self.slots[node.0].expect("`new` retains every node a past operator reads");
             bits.get(slot)
@@ -196,7 +205,7 @@ impl<A> MonitorPlan<A> {
                 bits.set(slot);
             }
         }
-        Ok(bits)
+        Ok(())
     }
 }
 

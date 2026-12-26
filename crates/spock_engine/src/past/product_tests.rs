@@ -79,6 +79,18 @@ fn different_user_states_with_identical_atoms_are_not_stutters() {
 }
 
 #[test]
+fn all_monitor_words_are_cleared_between_sibling_edges() {
+    let graph = Graph::new(3, &[(0, 1), (0, 2)]);
+    // Two words of true roots on the first edge must not mask the last
+    // root becoming false on the second edge.
+    let nodes: Vec<_> = (0..65).map(Node::Atom).collect();
+    let roots: Vec<_> = (0..65).map(NodeId).collect();
+    let plan = MonitorPlan::new(nodes, &roots).unwrap();
+    let result = check(&model(), &graph, &[0], &plan, None, |s, &a| Ok(s != 2 || a != 64)).unwrap();
+    assert_eq!(result, Some(Failure { root: 64, states: vec![0, 2] }));
+}
+
+#[test]
 fn rejects_unsupported_models_even_with_empty_initial() {
     let mut view = model();
     view.view = Some(FnId(0));
