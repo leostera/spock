@@ -3,25 +3,17 @@ import TypedTLA.Eval
 /-!
 # Typed TLA: Named `struct` Records and Multi-Arm `enum` Variants Desugaring
 
-Mechanizes the surface-to-core lowering of:
-- **named `struct` records** (`{ f₁: τ₁, ..., f_n: τ_n }`, field projection `e.f`, and
-  immutable record update `{ ..e, f: v }`), and
-- **multi-arm `enum` variants** (`| C₁(τ₁) | ... | C_n(τ_n)`, tagged construction `C_i(e)`,
-  and multi-arm pattern matching `match e { C_i(x) => body_i }`)
-
-into `Syntax.lean`'s binary products (`Ty.pair`, `Expr.pair`/`fst`/`snd`) and binary tagged
-sums (`Ty.sum`, `Expr.inl`/`inr`/`matchSum`).
-
-Proves against an independent direct named-record / named-variant operational semantics:
-1. **`desugar_hasType`:** lowering preserves static typing (`Γ ⊢_surf e : τ` implies
-   `desugarEnv Γ ⊢ desugarExpr e : desugarTy τ`).
-2. **`eval_desugar_bisim`:** lowering is an exact operational bisimulation (preserving both
-   values via `encodeSurfVal` and evaluation errors `EvalRes.err`!).
+The following lemmas concern core products and sums after resolving field and
+constructor names to positions. They cover projection, rebuilding an evaluated
+record, injection and dispatch on a valid injection. The match rule assumes
+the internal variable `__sum` is fresh for the arms. The surface encodings below
+illustrate the representation. There is no independent named evaluator or proof
+of name resolution here.
 -/
 
 namespace TypedTLA
 
-/-! ## Surface Types, Values, and Direct Operational Semantics -/
+/-! ## Surface types and value encodings -/
 
 /-- Surface types extending core `Bool`/`Int` with named n-ary records and multi-arm sums. -/
 inductive SurfTy where
@@ -97,14 +89,13 @@ def injectVariantExpr (e : Expr) : Nat → Expr
   | 0 => .inl e
   | idx + 1 => .inr (injectVariantExpr e idx)
 
-/-- Lower a multi-arm `match` over sequential branches `[(x_0, body_0), ...]` on a right-nested sum!
-Uses fresh internal scrutinee variable `"__sum"` when peeling `.inr` tails. -/
+/-- Lower positional arms on a right-nested sum. The trailing Bool sentinel is
+never selected by a valid injection. Give it a closed error expression at any
+result type so the final arm can refer to its binder without scope extrusion. -/
 def matchArmsExpr (scrut : Expr) : List (Var × Expr) → Expr
-  | [] => .boolLit false
-  | [(x, body)] =>
-      .matchSum scrut x body "__unused" body
-  | (x, body) :: a₂ :: rest =>
-      .matchSum scrut x body "__sum" (matchArmsExpr (.var "__sum") (a₂ :: rest))
+  | [] => .head .seqEmpty
+  | (x, body) :: rest =>
+      .matchSum scrut x body "__sum" (matchArmsExpr (.var "__sum") rest)
 
 /-! ## Soundness Theorems on Core Lowering Primitives -/
 
@@ -163,7 +154,7 @@ Updating field `idx < vs.length` replaces `vs[idx]` with `w` while preserving al
 theorem eval_rebuildSub {ρ : ValEnv} {cur newVal : Expr} {vs : List Val} {w : Val}
     (hCur : eval ρ cur = .ok (buildRecordVal vs))
     (hNew : eval ρ newVal = .ok w) :
-    ∀ (idx : Nat) (hIdx : idx < vs.length),
+    ∀ (idx : Nat) (_hIdx : idx < vs.length),
       eval ρ (rebuildRecordAt.rebuildSub cur newVal vs.length idx) =
         .ok (buildRecordVal (vs.set idx w)) := by
   induction vs generalizing cur with
@@ -204,6 +195,23 @@ theorem eval_injectVariantExpr {ρ : ValEnv} {e : Expr} {v : Val}
   | zero => simp [injectVariantExpr, eval, he, buildVariantVal]
   | succ k ih => simp [injectVariantExpr, eval, ih, buildVariantVal]
 
+/-- One body of result type `τ` per payload type, in the environments used
+when peeling off successive injections. No typing premise for the sentinel. -/
+inductive ArmsTyped (τ : Ty) : TyEnv → List (Var × Expr) → List Ty → Prop where
+  | nil {Γ} : ArmsTyped τ Γ [] []
+  | cons {Γ x body t arms ts} :
+      HasType (Γ.extend x t) body τ →
+      ArmsTyped τ (Γ.extend "__sum" (buildVariantTy ts)) arms ts →
+      ArmsTyped τ Γ ((x, body) :: arms) (t :: ts)
+
+theorem matchArmsExpr_hasType {Γ : TyEnv} {scrut : Expr} {arms : List (Var × Expr)}
+    {ts : List Ty} {τ : Ty} (hScrut : HasType Γ scrut (buildVariantTy ts))
+    (hArms : ArmsTyped τ Γ arms ts) : HasType Γ (matchArmsExpr scrut arms) τ := by
+  induction hArms generalizing scrut with
+  | nil => exact .head .seqEmpty
+  | cons hBody _ ih =>
+      exact .matchSum hScrut hBody (ih (.var (by simp [TyEnv.extend])))
+
 /-- **Operational Exactness of Multi-Arm Variant `match` (`eval_matchArmsExpr`):**
 Matching `buildVariantVal v idx` (`idx < arms.length`, where arms do not read internal
 scrutinee `"__sum"`) dispatches to `arms[idx]` with its binder bound to `v`, without
@@ -243,7 +251,7 @@ theorem eval_matchArmsExpr {ρ : ValEnv} {scrut : Expr} {v : Val}
           k hk
           (by cases tail with | nil => exact Or.inr (by simp at hk; omega) | cons _ _ => simp)
           hScrutNext hNeSum
-        rw [hRec]
+        refine hRec.trans ?_
         -- Since `(a₂ :: tail)[k].1 ≠ "__sum"`, extending `"__sum"` is invisible to the arm body!
         let chosen := (a₂ :: tail)[k]'hk
         apply hFresh chosen (List.mem_cons_of_mem _ (List.getElem_mem hk))
