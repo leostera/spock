@@ -2423,7 +2423,10 @@ impl<'p> Encoder<'p> {
         out: &mut SafetyParts,
     ) -> Result<(), EncodeError> {
         match t {
-            Temporal::And(xs) => {
+            // Under always a maximal step-level expression has a single
+            // stutter bracket. Splitting out state conjuncts would also
+            // evaluate them on stutters and bypass short-circuit guards.
+            Temporal::And(xs) if !in_always || !is_step_level(t) => {
                 for x in xs {
                     self.decompose_safety_rec(
                         prop,
@@ -2538,7 +2541,7 @@ impl<'p> Encoder<'p> {
                 out.inv_preds.push(pred);
                 Ok(())
             }
-            _ if in_always && is_pure_step_formula(t) && is_stutter_safe_step(t, true) => {
+            _ if in_always && is_pure_step_formula(t) => {
                 let pred = self.encode_safety_bool_pred(
                     &prop.name,
                     &prop.locals,
@@ -2574,8 +2577,10 @@ impl<'p> Encoder<'p> {
         out: &mut SafetyParts,
     ) -> Result<(), EncodeError> {
         if in_always {
-            // De Morgan splits under `always(...)`.
-            if let Temporal::Not(inner) = t {
+            // De Morgan must preserve the same step bracket under !eventually.
+            if let Temporal::Not(inner) = t
+                && !is_step_level(t)
+            {
                 match inner.as_ref() {
                     Temporal::Not(inner2) => {
                         return self.decompose_safety_owned(
@@ -2644,7 +2649,7 @@ impl<'p> Encoder<'p> {
                 out.inv_preds.push(pred);
                 return Ok(());
             }
-            if is_pure_step_formula(t) && is_stutter_safe_step(t, true) {
+            if is_pure_step_formula(t) {
                 let pred = self.encode_safety_bool_pred(
                     &prop.name,
                     &prop.locals,
@@ -9325,35 +9330,11 @@ fn is_pure_step_formula(t: &Temporal) -> bool {
     }
 }
 
-/// True when `t` (evaluated under `always`, with polarity `pos`) is guaranteed to evaluate to
-/// `true` on any stuttering step `(s, x) == (s', x')`, where positive `Step` is `[A]_v = true`
-/// and negative `Step` is `<<A>>_v = false`.
-fn is_stutter_safe_step(t: &Temporal, pos: bool) -> bool {
-    if !pos {
-        return is_stutter_safe_step_false(t);
-    }
-    match t {
-        Temporal::Step(..) => true,
-        Temporal::Not(a) => is_stutter_safe_step_false(a),
-        Temporal::And(xs) => xs.iter().all(|x| is_stutter_safe_step(x, true)),
-        Temporal::Or(xs) => xs.iter().any(|x| is_stutter_safe_step(x, true)),
-        Temporal::Implies(a, b) => is_stutter_safe_step_false(a) || is_stutter_safe_step(b, true),
-        Temporal::All(_, _, a) => is_stutter_safe_step(a, true),
-        _ => false,
-    }
-}
-
-/// True when `t` (evaluated in negative polarity under `always`) is guaranteed to evaluate to
-/// `false` on any stuttering step `(s, x) == (s', x')`.
-fn is_stutter_safe_step_false(t: &Temporal) -> bool {
-    match t {
-        Temporal::Step(..) => true,
-        Temporal::Not(a) => is_stutter_safe_step(a, true),
-        Temporal::And(xs) => xs.iter().any(is_stutter_safe_step_false),
-        Temporal::Or(xs) => !xs.is_empty() && xs.iter().all(is_stutter_safe_step_false),
-        Temporal::Any(_, _, a) => is_stutter_safe_step_false(a),
-        _ => false,
-    }
+/// Match explicit lowering. A Boolean combination of state and step
+/// predicates is a step predicate as soon as any operand uses both states.
+/// The monitor excludes full stutters before evaluating the whole predicate.
+fn is_step_level(t: &Temporal) -> bool {
+    is_pure_step_formula(t) && !is_pure_state_formula(t)
 }
 
 fn encode_temporal_bool_in_ctx<'a, 'p>(
