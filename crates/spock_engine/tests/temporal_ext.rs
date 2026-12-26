@@ -2108,6 +2108,45 @@ fn impossible_integer_projection_matters_on_both_sides_of_guarantees() {
 }
 
 #[test]
+fn existential_siblings_cannot_alias_a_product_slot() {
+    use spock_ir::Temporal::{And, ExistsVar, Not};
+
+    let src = r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action next(self) -> State { self }
+        }
+        fn p() -> Temporal {
+            exists_var x: Bool {
+                (exists_var x: Bool { fn(s: State) { x } }) &&
+                (exists_var x: Bool { fn(s: State) { !x } })
+            }
+        }
+        model m { init = State::init; next = State::next; properties = [p]; }
+    "#;
+    // Reusing the source name is fine. Each sibling has its own witness.
+    assert_eq!(run_both_backends(src, "m").outcome, Outcome::Ok);
+
+    // The equivalent hand-built IR may reuse the first sibling's local IDs
+    // for the second. Reject this unsupported product before checking x && !x.
+    let mut program = load(src, "m");
+    let ExistsVar { body, .. } = &mut program.model.properties[0].formula else { panic!() };
+    let And(parts) = body.as_mut() else { panic!() };
+    let mut sibling = parts[0].clone();
+    let ExistsVar { body, .. } = &mut sibling else { panic!() };
+    **body = Not(body.clone());
+    parts[1] = sibling;
+    program.validate().unwrap();
+    for backend in [Backend::Vm, Backend::MachineCode] {
+        assert!(matches!(
+            check_on(&program, &Options::default(), backend).outcome,
+            Outcome::Error { ref message, .. } if message.contains("distinct local IDs")
+        ));
+    }
+}
+
+#[test]
 fn existential_conjuncts_observe_their_own_stutter_tuples() {
     let src = r#"
         struct State { x: Int }

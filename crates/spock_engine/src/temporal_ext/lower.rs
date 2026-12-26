@@ -233,6 +233,19 @@ fn lower_exists(
             property.name
         )).at(property.span));
     }
+    // The source front end assigns fresh IDs, but validated IR may reuse
+    // locals in sibling scopes. Combining such binders in one product would
+    // overwrite one witness with the other when writing the argument tuple.
+    let mut slots = HashSet::new();
+    for &(pre, post, _) in &raw_binders {
+        if !slots.insert(pre) || !slots.insert(post) {
+            return Err(Error::new(format!(
+                "property {}: existential binders in the same product need distinct local IDs",
+                property.name
+            ))
+            .at(property.span));
+        }
+    }
     let binders = compile_temporal_binders(program, property, &raw_binders, fns);
     let safety = parts.iter().map(|(p, _)| decompose_safety(p)).collect::<Option<Vec<_>>>();
     let body = if let Some(specs) = safety {
