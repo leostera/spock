@@ -1079,6 +1079,9 @@ impl Run<'_, '_, '_> {
     fn formulas(&mut self, s: u32, states: &[u32], steps: &[u32]) -> Result<(), (usize, Error)> {
         let eval = self.eval;
         self.states(s, states)?;
+        if steps.is_empty() {
+            return Ok(());
+        }
         for e in eval.graph.edges(s) {
             self.steps(s, e as u32, steps)?;
         }
@@ -1550,9 +1553,12 @@ impl<'v> Product<'v> {
         if of.is_empty() {
             return None;
         }
-        let nearest = *self.path(roots, |n| of.contains_key(&n), None).last().expect("a node");
+        // The path to the first fair node is also a shortest path to its
+        // component. Keep it instead of running BFS again for that component.
+        let prefix = self.path(roots, |n| of.contains_key(&n));
+        let nearest = *prefix.last().expect("a node");
         let FairCycle { component } = &fair[of[&nearest]];
-        Some(self.lasso(roots, component))
+        Some(self.lasso(&prefix, component))
     }
 
     /// Tarjan's algorithm from `root`, within the sorted `within` if given, calling `emit` on
@@ -1637,7 +1643,9 @@ impl<'v> Product<'v> {
         // The component's steps, which each fairness may look through: gathered once while
         // the product keeps its successors, and walked again each time once it doesn't, when
         // one component can have more of them than fit.
-        let gathered: Option<Vec<(u32, u32, u32)>> = self.kept.as_ref().map(|kept| {
+        // A single fairness clause scans at most once, often stopping early.
+        // Gathering every internal edge first would just duplicate the graph.
+        let gathered = self.kept.as_ref().filter(|_| self.fair.len() > 1).map(|kept| {
             let mut steps = Vec::new();
             for &n in &component {
                 let inside = kept.of(n).iter().filter(|(m, _)| component.binary_search(m).is_ok());
@@ -1717,8 +1725,7 @@ impl<'v> Product<'v> {
     /// acceptance set and satisfies every fairness clause without forcing witnesses that the
     /// cycle already satisfies, as graph states without stutters, and the index the last steps
     /// back to.
-    fn lasso(&self, roots: &[u32], component: &[u32]) -> (Vec<u32>, usize) {
-        let prefix = self.path(roots, |n| component.binary_search(&n).is_ok(), None);
+    fn lasso(&self, prefix: &[u32], component: &[u32]) -> (Vec<u32>, usize) {
         let entry = *prefix.last().expect("a path to the component");
         let mut cycle_nodes = vec![entry];
         let mut cycle_edges: Vec<(u32, u32, u32)> = Vec::new();
@@ -1801,7 +1808,7 @@ impl<'v> Product<'v> {
         }
 
         let mut states: Vec<u32> = Vec::new();
-        for &n in &prefix {
+        for &n in prefix {
             if states.last() != Some(&self.state(n)) {
                 states.push(self.state(n));
             }
@@ -1855,9 +1862,8 @@ impl<'v> Product<'v> {
         unreachable!("the target edge is in the strongly connected component")
     }
 
-    /// A shortest path of expanded nodes from one of `from` to a node `to` accepts, within the
-    /// sorted `within` if given.
-    fn path(&self, from: &[u32], to: impl Fn(u32) -> bool, within: Option<&[u32]>) -> Vec<u32> {
+    /// A shortest path of expanded nodes from one of `from` to a node `to` accepts.
+    fn path(&self, from: &[u32], to: impl Fn(u32) -> bool) -> Vec<u32> {
         let mut parent: HashMap<u32, u32> = HashMap::new();
         let mut queue = VecDeque::new();
         for &n in from {
@@ -1880,9 +1886,8 @@ impl<'v> Product<'v> {
                 continue;
             }
             for (m, _) in self.successors(n) {
-                let inside = within.is_none_or(|w| w.binary_search(&m).is_ok());
-                if inside && !parent.contains_key(&m) {
-                    parent.insert(m, n);
+                if let std::collections::hash_map::Entry::Vacant(slot) = parent.entry(m) {
+                    slot.insert(n);
                     queue.push_back(m);
                 }
             }
