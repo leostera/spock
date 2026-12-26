@@ -446,26 +446,24 @@ structure TailCaller (S Arg CalleeArg : Type) where
   callerGuard : S → Arg → Bool
   calleeArg : S → Arg → CalleeArg
 
-/-- Semantics of `wrap_caller` in `requires.rs`: evaluates `callerGuard` on `(s, arg)`, then
-    invokes the callee's stuttering probe `goalProbe` on `(s, calleeArg s arg)` and yields `s`
-    iff both hold (non-target branches become `Step::Stop`). -/
+/-- Compile the target tail call to a guard, a callee probe and a stuttering yield. -/
 def wrapCallerProbe {S Arg CalleeArg : Type}
     (caller : TailCaller S Arg CalleeArg)
-    (goalProbe : S → CalleeArg → Prop) : S → Arg → Prop :=
-  fun s arg => caller.callerGuard s arg = true ∧ goalProbe s (caller.calleeArg s arg)
+    (goalProbe : S → CalleeArg → Bool) : CovStep S Arg :=
+  .req (.atom caller.callerGuard)
+    (.req (.atom fun s arg => goalProbe s (caller.calleeArg s arg)) (.yield fun s _ => s))
 
-/-- **Tail-Call Caller Wrapper Soundness & Completeness (`tailCall_wrapper_sound_and_complete`):**
-    A synthesized probe-only caller wrapper fires a stuttering step `(s, s')` **iff**
-    1. `s' = s` (strictly stuttering!),
-    2. the caller's own guard holds at `(s, arg)`, and
-    3. the callee's stuttering probe fires at `(s, caller.calleeArg s arg)`. -/
+/-- The wrapper's operational successors are exactly the original state when the
+    caller guard and the callee probe at the translated argument both hold. -/
 theorem tailCall_wrapper_sound_and_complete {S Arg CalleeArg : Type}
     (caller : TailCaller S Arg CalleeArg)
-    (goalProbe : S → CalleeArg → Prop)
+    (goalProbe : S → CalleeArg → Bool)
     (s s' : S) (arg : Arg) :
-    (s' = s ∧ wrapCallerProbe caller goalProbe s arg) ↔
-    (s' = s ∧ caller.callerGuard s arg = true ∧ goalProbe s (caller.calleeArg s arg)) := by
-  rfl
+    s' ∈ (wrapCallerProbe caller goalProbe).eval s arg ↔
+    s' = s ∧ caller.callerGuard s arg = true ∧ goalProbe s (caller.calleeArg s arg) = true := by
+  cases hg : caller.callerGuard s arg <;>
+    cases hp : goalProbe s (caller.calleeArg s arg) <;>
+      simp [wrapCallerProbe, CovStep.eval, GuardExpr.eval, hg, hp]
 
 /-! ### Part 5: Write-Mutation Dual Evaluation & Non-Interference (`writes.rs`) -/
 
@@ -482,14 +480,19 @@ structure WriteMutant (S Arg : Type) where
 def WriteMutant.goalEnabled {S Arg : Type} (wm : WriteMutant S Arg) (s : S) (arg : Arg) : Prop :=
   wm.guard s arg = true ∧ wm.mutNext s arg ≠ wm.origNext s arg
 
-/-- **Write-Coverage Distinguishing-Input Soundness & Completeness (`writeGoal_sound_and_complete`):**
-    The `writes.rs` goal `a!k` fires at `(s, arg)` **if and only if**:
-    1. the original action `a` is enabled at `(s, arg)` (producing `origNext s arg`), AND
-    2. the mutant produces a strictly different successor state (`mutNext s arg ≠ origNext s arg`)! -/
-theorem writeGoal_sound_and_complete {S Arg : Type} (wm : WriteMutant S Arg) (s : S) (arg : Arg) :
-    wm.goalEnabled s arg ↔
-    (wm.guard s arg = true ∧ wm.mutNext s arg ≠ wm.origNext s arg) :=
-  Iff.rfl
+/-- Compile the original guard and the distinguishing test to a stuttering probe. -/
+def WriteMutant.probe {S Arg : Type} [DecidableEq S] (wm : WriteMutant S Arg) : CovStep S Arg :=
+  .req (.atom wm.guard)
+    (.req (.atom fun s a => decide (wm.mutNext s a ≠ wm.origNext s a)) (.yield fun s _ => s))
+
+/-- An operational write probe emits exactly the unmodified input state when
+    the guarded mutant distinguishes the input from the original action. -/
+theorem writeGoal_sound_and_complete {S Arg : Type} [DecidableEq S]
+    (wm : WriteMutant S Arg) (s s' : S) (arg : Arg) :
+    s' ∈ wm.probe.eval s arg ↔ s' = s ∧ wm.goalEnabled s arg := by
+  cases hg : wm.guard s arg <;>
+    by_cases he : wm.mutNext s arg = wm.origNext s arg <;>
+      simp [WriteMutant.probe, WriteMutant.goalEnabled, CovStep.eval, GuardExpr.eval, hg, he]
 
 /-- **Paxos Extremum Separation Witness (`writeGoal_vs_guardGoal_separation_witness`):**
     Direct mechanization of `writes.rs`'s motivating Paxos example:
