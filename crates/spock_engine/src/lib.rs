@@ -100,7 +100,7 @@ pub fn check_vm_with_coverage(
     bitmap: &mut [u8; cov::MAP_SIZE],
 ) -> Report {
     let single_thread = Options { workers: 1, ..*options };
-    cov::with_coverage_map(bitmap, || search::check(program, &single_thread, Backend::Vm))
+    search::check_with_bitmap(program, &single_thread, bitmap)
 }
 
 /// [`check`], and then, if nothing was violated, the actions of `next` with a shortest

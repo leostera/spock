@@ -502,12 +502,20 @@ fn overflowing(
 /// Compiles `program` and checks it on `options.workers` cores, with the safety parts of its
 /// temporal properties.
 pub(crate) fn check(program: &Program, options: &Options, backend: Backend) -> Report {
-    checked(program, options, backend, false, None, false).0
+    checked(program, options, backend, false, None, false, None).0
+}
+
+pub(crate) fn check_with_bitmap(
+    program: &Program,
+    options: &Options,
+    bitmap: &mut [u8; crate::cov::MAP_SIZE],
+) -> Report {
+    checked(program, options, Backend::Vm, false, None, false, Some(bitmap)).0
 }
 
 /// Like [`check`], using tiered execution (Tier 0 VM -> Tier 1 Cranelift JIT once hot).
 pub(crate) fn check_tiered(program: &Program, options: &Options, backend: Backend) -> Report {
-    checked(program, options, backend, false, None, true).0
+    checked(program, options, backend, false, None, true, None).0
 }
 
 /// [`check`], then the coverage of `next`'s actions when nothing was violated
@@ -517,7 +525,7 @@ pub(crate) fn cover_actions(
     options: &Options,
     backend: Backend,
 ) -> (Report, Option<Coverage>) {
-    checked(program, options, backend, true, None, true)
+    checked(program, options, backend, true, None, true, None)
 }
 
 /// [`check`], recording which arms of the model's decisions some reachable state's successors
@@ -528,7 +536,7 @@ pub(crate) fn check_arms(
     backend: Backend,
 ) -> (Report, Vec<(Arm, bool)>) {
     let mut arms = Vec::new();
-    let report = checked(program, options, backend, false, Some(&mut arms), true).0;
+    let report = checked(program, options, backend, false, Some(&mut arms), true, None).0;
     (report, arms)
 }
 
@@ -539,6 +547,7 @@ fn checked(
     cover: bool,
     arms: Option<&mut Vec<(Arm, bool)>>,
     tiered: bool,
+    bitmap: Option<&mut [u8; crate::cov::MAP_SIZE]>,
 ) -> (Report, Option<Coverage>) {
     let flat = spock_ir::sroa::flatten_opaque_fields(program);
     let active = flat.as_ref().map_or(program, |f| &f.program);
@@ -549,7 +558,7 @@ fn checked(
     };
     let search_prog = coi.as_ref().map_or(active, |c| &c.program);
     let (mut report, mut coverage) =
-        checked_inner(search_prog, options, backend, cover, arms, tiered);
+        checked_inner(search_prog, options, backend, cover, arms, tiered, bitmap);
     if let Some(c) = &coi {
         replay_coi_trace(active, &c.live_fields, &mut report, backend);
     }
@@ -770,6 +779,7 @@ fn checked_inner(
     cover: bool,
     arms: Option<&mut Vec<(Arm, bool)>>,
     tiered: bool,
+    bitmap: Option<&mut [u8; crate::cov::MAP_SIZE]>,
 ) -> (Report, Option<Coverage>) {
     let started = Instant::now();
     // Lowering the properties recurses over the spec too, so it runs on the big stack.
@@ -794,8 +804,14 @@ fn checked_inner(
                 return (report, None);
             }
         };
-        let (mut report, reached_graph_checks, coverage) =
-            run(&lowered, options, backend, cover, arms, tiered);
+        // The single VM worker runs here, on the coordinator's big stack.
+        // Installing a thread-local bitmap on the calling thread loses every
+        // edge on platforms where on_big_stack spawns a scoped thread.
+        let search = || run(&lowered, options, backend, cover, arms, tiered);
+        let (mut report, reached_graph_checks, coverage) = match bitmap {
+            Some(map) => crate::cov::with_coverage_map(map, search),
+            None => search(),
+        };
         if !reached_graph_checks {
             report.unchecked = lowered.unchecked;
         } else if lowered.past.plan.is_some() || !lowered.temporal_ext.is_empty() {
