@@ -1,17 +1,19 @@
 import TypedTLA.Temporal
 import TypedTLA.Fixpoint
 import TypedTLA.Refinement
+import TypedTLA.Branching
 
 /-!
 # Typed TLA: Temporal Quantification (`\EE`, `\AA`) and While-Plus (`-+->` / `guarantees`)
 
-Formalizes the semantics and exact model-checking decision procedures for RFD0027:
+Formalizes the semantics and reductions for RFD0027 under the hypotheses below.
 
 1. **Stuttering-Equivalence Equivalence Relation (`stutterEquiv_iff_canon_eq`):**
    Constructs the canonical stutter-free behavior `canon σ` (`♮σ`), proving
    `StutterEquiv σ₁ σ₂ ↔ canon σ₁ = canon σ₂`, hence reflexivity, symmetry, and transitivity.
 2. **Finite Prefixes, Safety Closure, and `guarantees` (`-+->`, Abadi & Lamport 1995):**
    - `PrefixAgree`, `PrefExt`, `SafetyClosure` (`C(P)`), `IsSafety`, and `Guarantees` (`F -+-> G`).
+   - Characterizes observed prefixes with a fair suffix, keeping contract witnesses unrestricted.
    - Proves `safetyClosure_idempotent`, `guarantees_isSafety`, `guarantees_eq_closures`,
      `guarantees_implies_closure_imp`, the **Abadi–Lamport Composition Theorem**
      (`guarantees_composition`), and **stuttering invariance** (`guarantees_stutter_invariant`).
@@ -369,6 +371,64 @@ def IsSafety {S : Type} (P : Behavior S → Prop) : Prop :=
 `G` holds at least one step longer than `F` along every finite prefix. -/
 def Guarantees {S : Type} (F G : Behavior S → Prop) (σ : Behavior S) : Prop :=
   ∀ n : Nat, PrefExt F σ n → PrefExt G σ (n + 1)
+
+/-- A finite observation lies on a fair model behavior exactly when its
+    steps are legal and its endpoint admits a fair suffix. The suffix can
+    replace the unobserved tail even when the supplied behavior is unfair. -/
+theorem fair_prefix_iff {S : Type} (M : TransitionSystem S)
+    (fair : List (Behavior S → Prop)) (hShift : ∀ f ∈ fair, ShiftFair f)
+    (s : S) (σ : Behavior S) (n : Nat) :
+    PrefExt (FairValid M fair s) σ (n + 1) ↔
+      σ 0 = s ∧ (∀ i, i < n → M.next (σ i) (σ (i + 1)) ∨ σ (i + 1) = σ i) ∧
+      FairState M fair (σ n) := by
+  constructor
+  · rintro ⟨τ, agree, hv, hf⟩
+    refine ⟨(agree 0 (by omega)).trans hv.1, ?_, ?_⟩
+    · intro i hi
+      rw [agree i (by omega), agree (i + 1) (by omega)]
+      exact hv.2 i
+    · rw [agree n (by omega)]
+      exact ⟨τ.drop n, validFrom_drop hv n, fun f h => (hShift f h).1 τ n (hf f h)⟩
+  · rintro ⟨rfl, steps, suffix⟩
+    induction n generalizing σ with
+    | zero =>
+      rcases suffix with ⟨τ, hv, hf⟩
+      refine ⟨τ, ?_, hv, hf⟩
+      intro i hi
+      have : i = 0 := by omega
+      exact this ▸ hv.1.symm
+    | succ n ih =>
+      rcases ih (fun i => σ (i + 1)) (fun i hi => steps (i + 1) (by omega)) suffix with
+        ⟨τ, agree, hv, hf⟩
+      refine ⟨consBehavior (σ 0) τ, ?_, validFrom_cons (steps 0 (by omega)) hv,
+        fun f h => (hShift f h).2 _ τ (hf f h)⟩
+      intro i hi
+      cases i with
+      | zero => rfl
+      | succ i => exact agree i (by omega)
+
+/-- Fairness restricts the prefixes presented to the monitor. Witnesses
+    for F and G still range over all typed behaviors, including behaviors
+    that leave the model. At n = 0 the environment prefix is empty. -/
+theorem guarantees_on_fair_paths_iff {S : Type} (M : TransitionSystem S)
+    (fair : List (Behavior S → Prop)) (hShift : ∀ f ∈ fair, ShiftFair f)
+    (s : S) (F G : Behavior S → Prop) :
+    (∀ σ, FairValid M fair s σ → Guarantees F G σ) ↔
+      ∀ (σ : Behavior S) (n : Nat), σ 0 = s →
+        (∀ i, i < n → M.next (σ i) (σ (i + 1)) ∨ σ (i + 1) = σ i) →
+        FairState M fair (σ n) → PrefExt F σ n → PrefExt G σ (n + 1) := by
+  constructor
+  · intro h σ n init steps suffix hF
+    rcases (fair_prefix_iff M fair hShift s σ n).mpr ⟨init, steps, suffix⟩ with ⟨τ, ag, hv⟩
+    rcases hF with ⟨ρ, a, hρ⟩
+    have hFτ : PrefExt F τ n :=
+      ⟨ρ, fun i hi => (ag i (by omega)).symm.trans (a i hi), hρ⟩
+    rcases h τ hv n hFτ with ⟨υ, a', hυ⟩
+    exact ⟨υ, fun i hi => (ag i hi).trans (a' i hi), hυ⟩
+  · intro h σ hv n
+    have pref : PrefExt (FairValid M fair s) σ (n + 1) := ⟨σ, fun _ _ => rfl, hv⟩
+    rcases (fair_prefix_iff M fair hShift s σ n).mp pref with ⟨init, steps, suffix⟩
+    exact h σ n init steps suffix
 
 theorem prefExt_anti {S : Type} {P : Behavior S → Prop} {σ : Behavior S} {m n : Nat}
     (hmn : m ≤ n) (h : PrefExt P σ n) : PrefExt P σ m := by

@@ -349,6 +349,8 @@ the dependencies of selected results. `Audit.lean` checks every declaration.
 #print axioms TypedTLA.guarantees_isSafety
 #print axioms TypedTLA.guarantees_eq_closures
 #print axioms TypedTLA.guarantees_implies_closure_imp
+#print axioms TypedTLA.fair_prefix_iff
+#print axioms TypedTLA.guarantees_on_fair_paths_iff
 #print axioms TypedTLA.guarantees_composition
 #print axioms TypedTLA.guarantees_stutter_invariant
 #print axioms TypedTLA.Guarantees.satisfiable
