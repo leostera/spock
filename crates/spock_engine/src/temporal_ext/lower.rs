@@ -243,7 +243,9 @@ fn lower_ext_kind(
                 .at(property.span));
             }
             let binders = compile_temporal_binders(program, property, &raw_binders, fns);
-            if let Some(spec) = decompose_safety(&inner) {
+            // A bad finite prefix may have no fair infinite extension. Use
+            // the fair product search in that case, just as for forall_var.
+            if !has_model_fairness && let Some(spec) = decompose_safety(&inner) {
                 let spec_fns = compile_safety_spec(program, property, &spec, false, fns);
                 Ok(ExtKind::ExistsVarSafety { binders, spec: spec_fns })
             } else {
@@ -313,7 +315,9 @@ fn lower_forall_body(
                 .at(property.span));
             }
             let binders = compile_temporal_binders(program, property, &raw_binders, fns);
-            if let Some(spec) = decompose_safety(&inner) {
+            // A bad finite prefix may have no fair infinite extension. Use
+            // the fair product search in that case, just as for forall_var.
+            if !has_model_fairness && let Some(spec) = decompose_safety(&inner) {
                 let spec_fns = compile_safety_spec(program, property, &spec, false, fns);
                 Ok(ForallBody::ExistsVarSafety { binders, spec: spec_fns })
             } else {

@@ -1493,3 +1493,39 @@ fn guarantees_requires_a_joint_witness_for_finite_state_literals() {
     ));
     assert_eq!(run_both_backends(src, "ok").outcome, Outcome::Ok);
 }
+
+#[test]
+fn existential_safety_respects_fair_extensions() {
+    // Only stuttering is possible at 1. It is unfair since ack stays enabled.
+    // The branch to 2 has a fair infinite extension.
+    let src = r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action go(self, n: Int) -> State { Self { x: n } }
+            action next(self) -> State {
+                if self.x == 0 { any { self.go(1), self.go(2) } } else { self }
+            }
+            action ack(self) -> State { require self.x == 1; self.go(2) }
+        }
+        fn safe() -> Temporal {
+            exists_var h: Bool { always(fn(s: State) { s.x != 1 && h }) }
+        }
+        fn nested() -> Temporal {
+            forall_var a: Bool {
+                exists_var h: Bool { always(fn(s: State) { s.x != 1 && h == a }) }
+            }
+        }
+        model fair {
+            init = State::init; next = State::next;
+            fairness = [weakly_fair(State::ack)];
+            properties = [safe, nested];
+        }
+        model unrestricted { ..fair; fairness = []; }
+    "#;
+    assert_eq!(run_both_backends(src, "fair").outcome, Outcome::Ok);
+    assert!(matches!(
+        run_both_backends(src, "unrestricted").outcome,
+        Outcome::TemporalViolated { .. }
+    ));
+}
