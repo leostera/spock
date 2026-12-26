@@ -1166,21 +1166,50 @@ impl<'v> PartSearch<'v> {
             self.candidates.iter().flatten().map(|n| product.state(*n)).collect();
         states.sort_unstable();
         states.dedup();
-        let mut steps: Vec<(u32, u32)> = Vec::new();
-        for component in &self.candidates {
-            for &n in component {
-                for (m, e) in product.successors(n) {
-                    if e != STUTTER && component.binary_search(&m).is_ok() {
-                        steps.push((product.state(n), e));
-                    }
-                }
-            }
-        }
-        steps.sort_unstable();
-        steps.dedup();
+        let steps = self.internal_steps(&states);
         let enabled = fair.iter().map(|f| f.enabled).collect();
         let taken = fair.iter().map(|f| f.taken).collect();
         Some(Job::new(Work::Fairness { states, steps, enabled, taken }))
+    }
+
+    /// Distinct non-stuttering graph edges internal to at least one accepting
+    /// product component. Mark base edges directly: many product edges can
+    /// represent a single step, especially when the tableau branches.
+    fn internal_steps(&self, states: &[u32]) -> Vec<(u32, u32)> {
+        // A singleton has only stutters as internal edges.
+        if self.candidates.iter().all(|component| component.len() == 1) {
+            return Vec::new();
+        }
+        let product = &self.product;
+        let mut edges = vec![0u64; product.graph.succ.len().div_ceil(64)];
+        let mut member = vec![false; product.nodes.len()];
+        for component in self.candidates.iter().filter(|c| c.len() > 1) {
+            for &n in component {
+                member[n as usize] = true;
+            }
+            for &n in component {
+                for (m, e) in product.successors(n) {
+                    if e != STUTTER && member[m as usize] {
+                        edges[e as usize / 64] |= 1 << (e % 64);
+                    }
+                }
+            }
+            for &n in component {
+                member[n as usize] = false;
+            }
+        }
+
+        // Keep worker units in (state, edge) order for deterministic errors.
+        let count = edges.iter().map(|word| word.count_ones() as usize).sum();
+        let mut steps = Vec::with_capacity(count);
+        for &s in states {
+            for e in product.graph.edges(s) {
+                if edges[e / 64] & (1 << (e % 64)) != 0 {
+                    steps.push((s, e as u32));
+                }
+            }
+        }
+        steps
     }
 
     /// The shortest behavior that violates the part, once the fairness's predicates are known.

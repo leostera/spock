@@ -510,6 +510,31 @@ model m {
 }
 
 #[test]
+fn fairness_cannot_use_an_edge_between_accepting_components() {
+    // Both {0,1} and {2,3} accept. Leave only crosses between them: a
+    // fair loop has to be in the second component and keep flipping.
+    let src = r#"
+        struct State { x: Int }
+        impl State {
+            action init() -> State { Self { x: 0 } }
+            action flip(self) -> State {
+                if self.x < 2 { Self { x: 1 - self.x } } else { Self { x: 5 - self.x } }
+            }
+            action leave(self) -> State { require self.x < 2; Self { x: 2 } }
+            action next(self) -> State { any { self.flip(), self.leave() } }
+            fn impossible() -> Temporal { eventually(fn(s: State) { s.x == 4 }) }
+        }
+        model m {
+            init = State::init;
+            next = State::next;
+            properties = [State::impossible];
+            fairness = [strongly_fair(State::flip), weakly_fair(State::leave)];
+        }
+    "#;
+    assert_eq!(lasso(&check_both(&load(src, "m"))), (vec![0, 2, 3], 1));
+}
+
+#[test]
 fn strong_fairness_selects_the_nearest_remaining_component() {
     // All six states form one SCC. Ack is enabled in 0..4, yet Next
     // never takes it. Pruning leaves two stuttering SCCs. DFS reaches
