@@ -18,6 +18,7 @@ impl Properties {
     pub fn lower(program: &Program) -> Result<Self, Error> {
         let mut past = Self::default();
         let mut nodes = Vec::new();
+        let mut interned = FxHashMap::default();
         let mut roots = Vec::new();
         let mut atoms = FxHashMap::default();
         for property in &program.model.properties {
@@ -45,7 +46,7 @@ impl Properties {
                     index
                 })
             };
-            roots.push(lower(tree, &mut nodes, &mut atom));
+            roots.push(lower(tree, &mut nodes, &mut interned, &mut atom));
             past.names.push(property.name.clone());
         }
         if !roots.is_empty() {
@@ -70,9 +71,10 @@ fn is_state_predicate(program: &Program, f: FnId) -> bool {
 fn lower(
     tree: &PastFormula,
     nodes: &mut Vec<Node<u32>>,
+    interned: &mut FxHashMap<Node<u32>, NodeId>,
     atom: &mut impl FnMut(FnId) -> u32,
 ) -> NodeId {
-    let mut child = |p| lower(p, nodes, atom);
+    let mut child = |p| lower(p, nodes, interned, atom);
     let node = match tree {
         PastFormula::State(f) => Node::Atom(atom(*f)),
         PastFormula::Not(p) => Node::Not(child(p)),
@@ -86,7 +88,31 @@ fn lower(
         PastFormula::WeakPreviously(p) => Node::WeakPreviously(child(p)),
         PastFormula::PrevDistinct(p) => Node::PrevDistinct(child(p)),
     };
-    let id = NodeId(nodes.len());
-    nodes.push(node);
-    id
+    // Structural sharing includes histories across roots. Insertion order is
+    // still postorder, so every operand precedes its first use.
+    *interned.entry(node).or_insert_with(|| {
+        let id = NodeId(nodes.len());
+        nodes.push(node);
+        id
+    })
+}
+
+#[test]
+fn repeated_histories_share_latches_without_merging_root_labels() {
+    use PastFormula::{Not, Once, Previously, State};
+
+    let history = Once(Box::new(Previously(Box::new(State(FnId(0))))));
+    let mut nodes = Vec::new();
+    let mut interned = FxHashMap::default();
+    let mut atom = |f: FnId| f.index() as u32;
+    let a = lower(&history, &mut nodes, &mut interned, &mut atom);
+    let b = lower(&Not(Box::new(history)), &mut nodes, &mut interned, &mut atom);
+    assert_eq!(nodes.len(), 4);
+    let plan = MonitorPlan::new(nodes, &[a, b, a]).unwrap();
+    assert_eq!(plan.bit_count, 3); // the atom, Once and Not
+    let initial = plan.initialize(|_| Ok::<_, ()>(true)).unwrap();
+    let next = plan.advance(&initial, super::UserStep::Stutter, |_| Ok::<_, ()>(true)).unwrap();
+    let labels = |bits| [0, 1, 2].map(|i| plan.label(bits, i).unwrap());
+    assert_eq!(labels(&initial), [false, true, false]);
+    assert_eq!(labels(&next), [true, false, true]);
 }

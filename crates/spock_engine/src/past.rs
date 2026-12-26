@@ -8,12 +8,12 @@ mod lower;
 pub(crate) mod product;
 pub(crate) use lower::Properties;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct NodeId(pub(crate) usize);
 
 /// A pure-past formula DAG in dependency order. Leaves are state predicates,
 /// not action predicates or future formulas; lowering must reject those.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Node<A> {
     Atom(A),
     Not(NodeId),
