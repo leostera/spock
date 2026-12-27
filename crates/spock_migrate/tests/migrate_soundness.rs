@@ -1734,3 +1734,47 @@ Inv == LET M == Msg IN [type |-> "c", x |-> [o |-> owner]] \in M
     let bad = model.replace(r#"owner' = "w2""#, r#"owner' = "none""#);
     assert_ends_as_tlc("nested field outside Pool", &bad, cfg, Tlc::Invariant);
 }
+const PEERS: &str = r#"
+---- MODULE T ----
+EXTENDS Integers
+CONSTANTS N, n1, n2
+VARIABLES d, t
+vars == <<d, t>>
+Init == d = [p \in N \X N |-> FALSE] /\ t = 0
+Do(s, k) == s # k /\ ~d[<<s,k>>] /\ d' = [d EXCEPT ![<<s,k>>] = TRUE] /\ UNCHANGED t
+Peers(s) == N \ {s}
+Tick == t' = 1 - t /\ UNCHANGED d
+Next == (\E s, k \in N : Do(s, k)) \/ Tick
+Spec == Init /\ [][Next]_vars /\ {fair}
+Every == <>(\A s \in N : \A k \in Peers(s) : d[<<s,k>>])
+One == <>(d[<<n1,n2>>])
+====
+"#;
+
+fn assert_peers_end_as_tlc(fair: &str, property: &str, tlc: Tlc) {
+    let tla = PEERS.replace("{fair}", fair);
+    let cfg = format!(
+        "CONSTANTS N = {{n1, n2}} n1 = n1 n2 = n2\nSPECIFICATION Spec\nPROPERTY {property}\n"
+    );
+    assert_ends_as_tlc(&format!("{fair} / {property}"), &tla, &cfg, tlc);
+}
+
+#[test]
+fn a_nested_quantified_fairness_keeps_its_subscript() {
+    let nested = |fair: &str| format!(r"\A s \in N : \A k \in Peers(s) : {fair}(Do(s, k))");
+    // `Do` leaves `t` alone, so fairness over `t` asks for nothing and `Tick` can run forever.
+    assert_peers_end_as_tlc(&nested("WF_t"), "One", Tlc::Liveness);
+    assert_peers_end_as_tlc(&nested("SF_t"), "One", Tlc::Liveness);
+    assert_peers_end_as_tlc(&nested("WF_vars"), "One", Tlc::Ok(8));
+}
+
+#[test]
+fn a_fairness_can_name_what_nothing_else_does() {
+    let domain = r"\A s \in {n1} : \A k \in Peers(s) : WF_vars(Do(s, k))";
+    for (fair, one) in [(domain, Tlc::Ok(8)), ("WF_vars(Do(n1, n2))", Tlc::Ok(8))] {
+        assert_peers_end_as_tlc(fair, "One", one);
+        assert_peers_end_as_tlc(fair, "Every", Tlc::Liveness);
+    }
+    let empty = r"\A s \in {} : WF_vars(Do(s, s))";
+    assert_peers_end_as_tlc(empty, "One", Tlc::Liveness);
+}

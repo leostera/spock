@@ -1472,13 +1472,7 @@ impl<'a> Emitter<'a> {
             }
         }
         for f in &self.spec.fairness {
-            let mut ids = HashSet::new();
-            free_idents(&f.action, &mut ids);
-            free_idents(&f.vars, &mut ids);
-            for b in &f.binders {
-                free_idents(&b.domain, &mut ids);
-            }
-            for id in ids {
+            for id in f.free_idents() {
                 if self.defs.contains_key(id.as_str()) {
                     enqueue(&id, &mut queue, &mut reachable);
                 }
@@ -16053,6 +16047,10 @@ impl<'a> Emitter<'a> {
         }
         for a in &self.module.assumes {
             free_idents(&a.expr, &mut refs);
+        }
+        // Spec itself is skipped. Its fairness may be the only use of a model value.
+        for f in &self.spec.fairness {
+            refs.extend(f.free_idents());
         }
         refs
     }
