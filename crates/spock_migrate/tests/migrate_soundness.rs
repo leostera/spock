@@ -1778,3 +1778,119 @@ fn a_fairness_can_name_what_nothing_else_does() {
     let empty = r"\A s \in {} : WF_vars(Do(s, s))";
     assert_peers_end_as_tlc(empty, "One", Tlc::Liveness);
 }
+
+#[test]
+fn fairness_subscript_alias_to_vars_does_not_emit_dead_vars_helper() {
+    // Regression for PR #148 review finding 1: an alias `al == vars` used as a
+    // full-state fairness subscript must not mark `al` (and thus a nonexistent
+    // `State::vars` method) reachable.
+    let tla = r#"
+---- MODULE AliasSubscript ----
+EXTENDS Integers
+VARIABLES x, y
+vars == <<x, y>>
+al == vars
+Init == x = 0 /\ y = 0
+A == x < 2 /\ x' = x + 1 /\ UNCHANGED y
+B == y' = 1 - y /\ UNCHANGED x
+Next == A \/ B
+Spec == Init /\ [][Next]_vars /\ WF_al(A)
+Live == <>(x = 2)
+====
+"#;
+    let cfg = "CHECK_DEADLOCK FALSE\nSPECIFICATION Spec\nPROPERTY Live\n";
+    for optimize in [false, true] {
+        let options = MigrateOptions { optimize, ..Default::default() };
+        let m = migrate_str(tla, Some(cfg), &options).unwrap();
+        assert!(
+            m.typecheck_errors.is_empty(),
+            "optimize={optimize}: {:?}\n{}",
+            m.typecheck_errors,
+            m.code
+        );
+        assert!(!m.code.contains("changes:"), "full-state alias needs no projection:\n{}", m.code);
+        let report = check_migrated("alias_subscript.spock", &m.code);
+        assert_eq!(report.outcome, Outcome::Ok, "optimize={optimize}");
+        assert_eq!(report.distinct, 6, "optimize={optimize}");
+    }
+}
+
+#[test]
+fn a_fairness_subscript_keeps_fairness_to_the_steps_that_change_it() {
+    let model = r#"
+---- MODULE T ----
+EXTENDS Integers
+VARIABLES x, y
+sub == <<y>>
+vars == <<x, y>>
+nest == <<x, sub>>
+Positive == y > 0
+Init == x = 0 /\ y = 0
+A == {action}
+Next == A \/ UNCHANGED vars
+Spec == Init /\ [][Next]_vars /\ {fair}
+Live == {live}
+====
+"#;
+    let cfg = "SPECIFICATION Spec\nPROPERTY Live\n";
+    // `A` only ever changes `y` from the states it can reach, as an `IF` or as plain conjuncts.
+    let actions = [
+        "IF x = 0 THEN y' = (y + 1) % 3 /\\ UNCHANGED x ELSE x' = 0 /\\ UNCHANGED y",
+        "y' = (y + 1) % 3 /\\ UNCHANGED x",
+    ];
+    for action in actions {
+        let tla = model.replace("{action}", action).replace("{live}", "<>(y = 1)");
+        // No step of `A` changes `x`, so fairness on `x` asks nothing.
+        for fair in ["WF_x(A)", "SF_x(A)", "WF_<<x>>(A)"] {
+            assert_ends_as_tlc(fair, &tla.replace("{fair}", fair), cfg, Tlc::Liveness);
+        }
+        for fair in ["WF_y(A)", "SF_y(A)", "WF_sub(A)", "WF_Positive(A)"] {
+            assert_ends_as_tlc(fair, &tla.replace("{fair}", fair), cfg, Tlc::Ok(3));
+        }
+        // These hold every variable, so any change counts.
+        for fair in ["WF_vars(A)", "SF_vars(A)", "WF_<<x, y>>(A)", "WF_nest(A)"] {
+            let code = assert_ends_as_tlc(fair, &tla.replace("{fair}", fair), cfg, Tlc::Ok(3));
+            assert!(!code.contains("changes:"), "{fair}:\n{code}");
+        }
+    }
+    // `y > 0` changes on the first step of `y` and not on the second.
+    let tla = model
+        .replace("{action}", actions[1])
+        .replace("{fair}", "WF_Positive(A)")
+        .replace("{live}", "<>(y = 2)");
+    assert_ends_as_tlc("WF_Positive twice", &tla, cfg, Tlc::Liveness);
+}
+
+#[test]
+fn unchanged_aliases_and_computed_views_constrain_an_assigned_successor() {
+    for view in [
+        "<<vars, z>>",
+        r"v /\ UNCHANGED <<y, z>>",
+        r"all_v /\ UNCHANGED z",
+        r"(x + 0) /\ UNCHANGED <<y, z>>",
+        "<<x + 0, y, z>>",
+    ] {
+        let tla = format!(
+            r"---- MODULE Fixed ----
+EXTENDS Integers
+VARIABLES x, y, z
+vars == <<x, y>>
+v == x
+all_v == vars
+Init == x = 0 /\ y = 1 /\ z = 2
+Next == x' = 1 /\ UNCHANGED {view}
+===="
+        );
+        let cfg = "INIT Init\nNEXT Next\n";
+        for optimize in [false, true] {
+            let opts = MigrateOptions { optimize, ..Default::default() };
+            let m = migrate_str(&tla, Some(cfg), &opts).unwrap();
+            assert!(m.typecheck_errors.is_empty(), "{view}: {:?}\n{}", m.typecheck_errors, m.code);
+            let report = check_migrated("unchanged.spock", &m.code);
+            assert!(report.unchecked.is_empty());
+            assert!(matches!(report.outcome, Outcome::Deadlock { trace } if trace.len() == 1));
+            assert_eq!((report.distinct, report.generated), (1, 1));
+        }
+        assert_ends_as_tlc(view, &tla.replace("x' = 1", "x' = 0"), cfg, Tlc::Ok(1));
+    }
+}

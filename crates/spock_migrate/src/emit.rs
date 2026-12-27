@@ -1319,13 +1319,15 @@ impl<'a> Emitter<'a> {
         if let Some(al) = &self.cfg.alias {
             skip.insert(al.clone());
         }
-        // UNCHANGED can expand a view in place, but another tuple such as
-        // <<vars, testStep>> still calls its helper to construct a value.
-        let tuple_component = |name: &str| {
-            self.module.defs.iter().any(|op| {
-                matches!(&op.body.kind, ExprKind::TupleLit(xs) if xs.iter().any(|e| {
-                    matches!(&e.kind, ExprKind::Ident(n) if n == name)
-                }))
+        // UNCHANGED can expand a view in place. Another tuple or an
+        // alias like all_v == vars still calls its helper to build a value.
+        let tuple_dependency = |name: &str| {
+            self.module.defs.iter().any(|op| match &op.body.kind {
+                ExprKind::Ident(n) => n == name,
+                ExprKind::TupleLit(xs) => {
+                    xs.iter().any(|e| matches!(&e.kind, ExprKind::Ident(n) if n == name))
+                }
+                _ => false,
             })
         };
         for d in &self.module.defs {
@@ -1346,7 +1348,7 @@ impl<'a> Emitter<'a> {
                 skip.insert(d.name.clone());
             }
             if (d.name == "vars" || d.name == "Spec" || d.name.ends_with("Spec"))
-                && ((matches!(d.body.kind, ExprKind::TupleLit(_)) && !tuple_component(&d.name))
+                && ((matches!(d.body.kind, ExprKind::TupleLit(_)) && !tuple_dependency(&d.name))
                     || (self.env.ops.get(&d.name).is_some_and(|s| s.is_temporal)
                         && !self.cfg.properties.contains(&d.name)))
             {
@@ -16557,20 +16559,37 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    // A projection can mention every variable and still discard information.
+    // Only a tuple of bare variables (possibly nested or aliased)
+    // can stand for the full state. A computed component can lose
+    // information or fault, even alongside every variable.
     fn full_state_view(&self, view: &Expr, scope: &Scope) -> bool {
-        let items = match &view.kind {
-            ExprKind::TupleLit(xs) => xs.as_slice(),
-            _ => std::slice::from_ref(view),
-        };
-        items.len() == self.var_set.len()
-            && self.var_set.iter().all(|v| {
-                !scope.temporal_vars.contains_key(*v)
-                    && !scope.locals.contains_key(*v)
-                    && items
-                        .iter()
-                        .any(|item| matches!(&item.kind, ExprKind::Ident(n) if n.as_str() == *v))
-            })
+        let mut pending = vec![view];
+        let mut expanded = HashSet::new();
+        let mut fields = HashSet::new();
+        while let Some(part) = pending.pop() {
+            match &part.kind {
+                ExprKind::TupleLit(items) => pending.extend(items),
+                ExprKind::Ident(n)
+                    if !scope.temporal_vars.contains_key(n) && !scope.locals.contains_key(n) =>
+                {
+                    if self.var_set.contains(n.as_str()) {
+                        fields.insert(n);
+                    } else if let Some(def) = self.defs.get(n.as_str())
+                        && def.params.is_empty()
+                        && !def.is_recursive
+                        && !self.env.cfg_overrides.contains_key(n)
+                    {
+                        if expanded.insert(n) {
+                            pending.push(&def.body);
+                        }
+                    } else {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        !fields.is_empty() && fields.len() == self.var_set.len()
     }
 
     fn emit_view(&mut self, view: &Expr, scope: &Scope) -> String {
