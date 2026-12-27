@@ -10561,15 +10561,6 @@ impl<'a> Emitter<'a> {
         scope: &Scope,
         expected: Option<&Ty>,
     ) -> String {
-        if matches!(op, InfixOp::In | InfixOp::NotIn)
-            && let ExprKind::Str(raw) = &lhs.kind
-            && !self.env.str_atom_members.contains_key(raw)
-            && let ExprKind::Ident(name) = &rhs.kind
-            && !scope.locals.contains_key(name)
-            && matches!(self.env.set_def_types.get(name), Some(Ty::Atom(_)))
-        {
-            return matches!(op, InfixOp::NotIn).to_string();
-        }
         // A configured string can be tested against a named domain stored
         // as an enum. Compare the original literals, including their case,
         // so an unrecognized value still fails the source assumption.

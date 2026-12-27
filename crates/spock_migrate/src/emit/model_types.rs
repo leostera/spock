@@ -147,6 +147,27 @@ fn singleton(expr: &Expr) -> Option<&Expr> {
 }
 
 impl Emitter<'_> {
+    // A local or an inferred String can still represent an atom. Only
+    // fold a direct, unambiguous binding from the source configuration.
+    fn configured_value(&self, expr: &Expr, scope: &Scope) -> Option<&CfgVal> {
+        let ExprKind::Ident(name) = &expr.kind else { return None };
+        if scope.locals.contains_key(name)
+            || scope.temporal_vars.contains_key(name)
+            || self.env.vars.contains_key(name)
+        {
+            return None;
+        }
+        let mut bindings = self.cfg.constants.iter().filter(|a| a.name == *name);
+        let binding = bindings.next()?;
+        if binding.module.is_some() || bindings.next().is_some() {
+            return None;
+        }
+        match &binding.kind {
+            AssignKind::Value(value) => Some(value),
+            AssignKind::Override(_) => None,
+        }
+    }
+
     pub(super) fn model_comparison(
         &mut self,
         op: &InfixOp,
@@ -154,6 +175,25 @@ impl Emitter<'_> {
         rhs: &Expr,
         scope: &Scope,
     ) -> Option<String> {
+        // "X" and the untyped model value X are distinct. A typed
+        // model value instead raises an error when the test is demanded.
+        // Do not assume the comparison order of a heterogeneous set.
+        if matches!(op, InfixOp::In | InfixOp::NotIn)
+            && (matches!(lhs.kind, ExprKind::Str(_))
+                || matches!(self.configured_value(lhs, scope), Some(CfgVal::Str(_))))
+            && let Some(CfgVal::Set(items)) = self.configured_value(rhs, scope)
+            && let Some(CfgVal::ModelValue(first)) = items.first()
+            && items.iter().all(|v| {
+                matches!(v, CfgVal::ModelValue(atom)
+                if atom_tag(atom) == atom_tag(first))
+            })
+        {
+            return Some(if atom_tag(first) == '\0' {
+                matches!(op, InfixOp::NotIn).to_string()
+            } else {
+                "choose _incompatible_model_values in {true} { false }".into()
+            });
+        }
         // TLC compares an untyped model value unequal to every set. A
         // typed one instead raises a comparison error. Use the configured
         // spelling, since a renamed atom may acquire or lose an underscore.
