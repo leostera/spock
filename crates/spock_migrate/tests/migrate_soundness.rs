@@ -2021,3 +2021,65 @@ Live == FAIR
         }
     }
 }
+
+#[test]
+fn fairness_checks_composite_primes_on_the_same_successor() {
+    let model = r"---- MODULE T ----
+EXTENDS Integers
+VARIABLES x, y
+Init == x = 0 /\ y = 0
+A == ACTION
+Next == y' = 1 - y /\ x' = x
+Spec == Init /\ [][Next]_<<x, y>>
+Live == WF_x(A) => <>(x = 1)
+====";
+    // Each expression rules out the flip of x, even if y' is free.
+    for projection in ["UNCHANGED (x + 0)", "(x % 2)' = x % 2", "{x}' = {x}"] {
+        for frame in ["", r" /\ y' = y"] {
+            let action = format!(r"x' = 1 - x /\ {projection}{frame}");
+            let tla = model.replace("ACTION", &action);
+            assert_ends_as_tlc(&action, &tla, LIVE_CFG, Tlc::Liveness);
+        }
+    }
+    // In an outer fairness clause the two primed expressions also
+    // refer to the same x'. No successor can both flip and keep it.
+    let outer = instanced_model(
+        r"d' = 1 - d /\ UNCHANGED c",
+        "d",
+        "c <- x + 0, d <- x",
+        "x' = 1 - x",
+        "WF_x(L!A)",
+    );
+    assert_ends_as_tlc("outer WF_x", &outer, LIVE_CFG, Tlc::Ok(2));
+}
+
+#[test]
+fn a_coupled_fairness_guard_reads_the_other_prime_only_after_a_choice() {
+    let model = r"---- MODULE T ----
+EXTENDS Integers
+VARIABLES x, y
+Init == x = 0 /\ y = 0
+A == x' \in CHOICES /\ x' > y'
+Next == x' = 1 - x /\ y' = y
+Spec == Init /\ [][Next]_<<x, y>>
+Live == WF_x(A) => <>(x = 1)
+====";
+    for kw in ["WF_", "SF_"] {
+        let source = model.replace("WF_", kw);
+        assert_ends_as_tlc(kw, &source.replace("CHOICES", "{}"), LIVE_CFG, Tlc::Liveness);
+        for optimize in [false, true] {
+            let opts = MigrateOptions { optimize, ..Default::default() };
+            let m =
+                migrate_str(&source.replace("CHOICES", "{0, 1}"), Some(LIVE_CFG), &opts).unwrap();
+            assert!(m.typecheck_errors.is_empty(), "{:?}\n{}", m.typecheck_errors, m.code);
+            let p = spock_types::load("coupled.spock", &m.code, None).unwrap();
+            let r = check(&p, &Options { workers: 1, ..Options::exact() });
+            assert!(
+                matches!(&r.outcome, Outcome::Error { message, .. } if message.contains("choose found no element")),
+                "{:?}\n{}",
+                r.outcome,
+                m.code
+            );
+        }
+    }
+}
