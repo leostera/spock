@@ -12452,6 +12452,48 @@ impl<'a> Emitter<'a> {
         if needs_parens { format!("({s})") } else { s }
     }
 
+    // Only enumerate a domain when it is represented by an actual finite
+    // set. A symbolic set can have the same element type as a concrete one.
+    fn concrete_set(&self, set: &Expr, scope: &Scope, depth: usize) -> bool {
+        if depth > 32 {
+            return false;
+        }
+        match &set.kind {
+            ExprKind::SetLit(_) | ExprKind::BoolSet | ExprKind::Infix(InfixOp::Range, _, _) => true,
+            ExprKind::Ident(n)
+                if !scope.locals.contains_key(n) && self.defs.contains_key(n.as_str()) =>
+            {
+                let d = self.defs[n.as_str()];
+                d.params.is_empty() && self.concrete_set(&d.body, scope, depth + 1)
+            }
+            ExprKind::Ident(_) => matches!(self.guess_expr_ty(set, scope), Some(Ty::Set(_))),
+            ExprKind::Infix(InfixOp::Cup | InfixOp::Cap | InfixOp::SetMinus, a, b) => {
+                self.concrete_set(a, scope, depth + 1) && self.concrete_set(b, scope, depth + 1)
+            }
+            ExprKind::Prefix(PrefixOp::Domain, inner) => match &inner.kind {
+                ExprKind::Ident(n)
+                    if scope.locals.contains_key(n) || self.env.vars.contains_key(n) =>
+                {
+                    matches!(
+                        self.domain_operand_ty(inner, scope),
+                        Some(Ty::Map(..) | Ty::Seq(_) | Ty::Tuple(_))
+                    )
+                }
+                ExprKind::FuncLit { bounds, .. } => {
+                    !bounds.is_empty()
+                        && bounds.iter().all(|b| self.concrete_set(&b.domain, scope, depth + 1))
+                }
+                _ => false,
+            },
+            ExprKind::SetFilter { bound, .. } => self.concrete_set(&bound.domain, scope, depth + 1),
+            ExprKind::SetMap { bounds, .. } => {
+                !bounds.is_empty()
+                    && bounds.iter().all(|b| self.concrete_set(&b.domain, scope, depth + 1))
+            }
+            _ => false,
+        }
+    }
+
     /// Decide finiteness before materializing TLA+'s symbolic sets. The
     /// one extra question needed for Seq(S) is whether S is empty.
     fn emit_set_test(
@@ -12469,14 +12511,32 @@ impl<'a> Emitter<'a> {
             SetTest::Empty => empty.to_owned(),
             SetTest::Factor => format!("({is_finite}, {empty})"),
         };
+        // A powerset and a set of sequences always contain the empty
+        // value. Testing emptiness still demands the underlying set.
+        let nonempty = |finite: String| match test {
+            SetTest::Empty => format!("(({finite}, false).1)"),
+            _ => answer(&finite, "false"),
+        };
         match &set.kind {
-            ExprKind::Infix(InfixOp::CartProd | InfixOp::GroupedCartProd, a, b) => {
-                // A single empty factor suffices even if another is
-                // infinite. Construct all operands before inspecting any
-                // flag so an empty prefix cannot hide a demanded error.
+            ExprKind::Infix(InfixOp::CartProd | InfixOp::GroupedCartProd, _, _)
+            | ExprKind::RecordSet(_) => {
+                // Record sets have the same finiteness rule as Cartesian
+                // products. Demand every domain even if a factor is empty.
                 let mut factors = Vec::new();
-                flatten_cart_prod(a, &mut factors);
-                flatten_cart_prod(b, &mut factors);
+                match &set.kind {
+                    ExprKind::RecordSet(fields) => factors.extend(fields.iter().map(|(_, d)| d)),
+                    ExprKind::Infix(_, a, b) => {
+                        flatten_cart_prod(a, &mut factors);
+                        flatten_cart_prod(b, &mut factors);
+                    }
+                    _ => unreachable!(),
+                }
+                if factors.is_empty() {
+                    return Some(answer("true", "false"));
+                }
+                if let [only] = factors.as_slice() {
+                    return self.emit_set_test(only, scope, test, depth + 1);
+                }
                 let parts = fresh_local_name("_factors", scope);
                 let mut inputs = Vec::new();
                 let mut empty = Vec::new();
@@ -12490,6 +12550,64 @@ impl<'a> Emitter<'a> {
                 let all = bounded.join(" && ");
                 let result = answer(&format!("({any}) || ({all})"), &any);
                 Some(format!("{{ let {parts} = ({}); {result} }}", inputs.join(", ")))
+            }
+            ExprKind::Infix(InfixOp::Cup, a, b) => {
+                // Evaluate both sides before applying the Boolean rules.
+                // An infinite left operand cannot hide errors on the right.
+                let l = self.emit_set_test(a, scope, test, depth + 1)?;
+                let r = self.emit_set_test(b, scope, test, depth + 1)?;
+                let inputs = fresh_local_name("_union", scope);
+                let result = match test {
+                    SetTest::Factor => {
+                        format!("({inputs}.0.0 && {inputs}.1.0, {inputs}.0.1 && {inputs}.1.1)")
+                    }
+                    _ => format!("{inputs}.0 && {inputs}.1"),
+                };
+                Some(format!("{{ let {inputs} = ({l}, {r}); {result} }}"))
+            }
+            ExprKind::Infix(op @ (InfixOp::Cap | InfixOp::SetMinus), a, b)
+                if matches!(test, SetTest::Finite)
+                    && (self.concrete_set(a, scope, depth + 1)
+                        || self.concrete_set(b, scope, depth + 1)) =>
+            {
+                // With one finite operand, intersection is finite and
+                // difference is finite exactly when its left side is.
+                let l = self.emit_set_test(a, scope, test, depth + 1)?;
+                let r = self.emit_set_test(b, scope, test, depth + 1)?;
+                let inputs = fresh_local_name("_sets", scope);
+                let result = if matches!(op, InfixOp::Cap) {
+                    format!("{inputs}.0 || {inputs}.1")
+                } else {
+                    format!("{inputs}.0")
+                };
+                Some(format!("{{ let {inputs} = ({l}, {r}); {result} }}"))
+            }
+            ExprKind::FuncSet { domain, codomain }
+                if self.concrete_set(domain, scope, depth + 1) =>
+            {
+                // For a finite domain there is just the empty function
+                // when the domain is empty, even with an infinite codomain.
+                let d = self.emit_set_test(domain, scope, SetTest::Factor, depth + 1)?;
+                let c = self.emit_set_test(codomain, scope, SetTest::Factor, depth + 1)?;
+                let inputs = fresh_local_name("_functions", scope);
+                let result = answer(
+                    &format!("{inputs}.0.1 || {inputs}.1.0"),
+                    &format!("!{inputs}.0.1 && {inputs}.1.1"),
+                );
+                Some(format!("{{ let {inputs} = ({d}, {c}); {result} }}"))
+            }
+            ExprKind::Prefix(PrefixOp::Domain, inner)
+                if let ExprKind::FuncLit { bounds, .. } = &inner.kind
+                    && let [bound] = bounds.as_slice()
+                    && matches!(
+                        bound.domain.kind,
+                        ExprKind::NatSet | ExprKind::IntSet | ExprKind::StrSet
+                    )
+                    && self.known_empty_set(&bound.domain) == Some(false) =>
+            {
+                // TLC leaves functions on infinite domains symbolic. For a
+                // finite domain, evaluating the function may raise an error.
+                Some(answer("false", "false"))
             }
             ExprKind::NatSet | ExprKind::IntSet | ExprKind::StrSet => {
                 let name = match set.kind {
@@ -12511,9 +12629,9 @@ impl<'a> Emitter<'a> {
                     _ => None,
                 }
             }
-            ExprKind::Prefix(PrefixOp::Powerset, inner) if !matches!(test, SetTest::Empty) => {
+            ExprKind::Prefix(PrefixOp::Powerset, inner) => {
                 let is_finite = self.emit_set_test(inner, scope, SetTest::Finite, depth + 1)?;
-                Some(answer(&is_finite, "false"))
+                Some(nonempty(is_finite))
             }
             ExprKind::Ident(name)
                 if !scope.locals.contains_key(name) && self.defs.contains_key(name.as_str()) =>
@@ -12526,14 +12644,11 @@ impl<'a> Emitter<'a> {
             {
                 // Seq({}) contains only the empty sequence. With any
                 // element there is a sequence of every length.
-                if self.env.cfg_overrides.contains_key("Seq")
-                    || self.defs.contains_key("Seq")
-                    || matches!(test, SetTest::Empty)
-                {
+                if self.env.cfg_overrides.contains_key("Seq") || self.defs.contains_key("Seq") {
                     return None;
                 }
                 let is_finite = self.emit_set_test(&args[0], scope, SetTest::Empty, depth + 1)?;
-                Some(answer(&is_finite, "false"))
+                Some(nonempty(is_finite))
             }
             ExprKind::If { cond, then_br, else_br } => {
                 let condition = self.emit_expr(cond, scope, Some(&Ty::Bool));
@@ -12550,7 +12665,7 @@ impl<'a> Emitter<'a> {
             }
             // Evaluate the concrete operand even if its result must be
             // finite. For example, {1 \div x} can raise a demanded error.
-            ExprKind::Ident(_) | ExprKind::SetLit(_) | ExprKind::Infix(InfixOp::Range, _, _) => {
+            _ if self.concrete_set(set, scope, depth) => {
                 let value = self.emit_set_value(set, scope);
                 Some(match test {
                     SetTest::Finite => format!("(({value}).len() >= 0)"),
@@ -12930,7 +13045,7 @@ impl<'a> Emitter<'a> {
             }
             let builtin = self.is_builtin_call(fname) && !scope.locals.contains_key(fname);
             match fname.as_str() {
-                "IsFiniteSet" if args.len() == 1 && !self.defs.contains_key(fname.as_str()) => {
+                "IsFiniteSet" if builtin && args.len() == 1 => {
                     if let Some(test) = self.emit_set_test(&args[0], scope, SetTest::Finite, 0) {
                         return test;
                     }
