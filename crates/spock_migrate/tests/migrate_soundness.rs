@@ -2083,3 +2083,37 @@ Live == WF_x(A) => <>(x = 1)
         }
     }
 }
+
+#[test]
+fn fairness_in_a_property_keeps_a_variable_a_temporal_quantifier_binds() {
+    // Both with an extra unsaid variable `y` and in a single-variable spec where every state
+    // variable is said, `\EE s` fairness must go through the written-out path cleanly.
+    let two_var = "---- MODULE T ----\nEXTENDS Integers\nVARIABLES x, y\nInit == x = 0 /\\ y = 0\n\
+         Next == x' = 1 - x /\\ y' = y\nSpec == Init /\\ [][Next]_<<x, y>> /\\ WF_x(Next)\n\
+         Live == \\EE s : /\\ s \\in 0..1\n                /\\ s = 0\n\
+         \x20               /\\ [][s' = s /\\ x' = 1 - x]_<<x, s>>\n\
+         \x20               /\\ WF_<<x, s>>(s' = s /\\ x' = 1 - x)\n====\n";
+    let one_var = "---- MODULE T ----\nEXTENDS Integers\nVARIABLE x\nInit == x = 0\n\
+         Next == x' = 1 - x\nSpec == Init /\\ [][Next]_x /\\ WF_x(Next)\n\
+         Live == \\EE s : /\\ s \\in 0..1\n                /\\ s = 0\n\
+         \x20               /\\ [][s' = s /\\ x' = 1 - x]_<<x, s>>\n\
+         \x20               /\\ WF_<<x, s>>(s' = s /\\ x' = 1 - x)\n====\n";
+    for tla in [two_var, one_var] {
+        for optimize in [false, true] {
+            let result = migrate_str(
+                tla,
+                Some(LIVE_CFG),
+                &MigrateOptions { optimize, ..Default::default() },
+            )
+            .unwrap();
+            assert!(
+                result.typecheck_errors.is_empty(),
+                "optimize={optimize}: {:?}\n{}",
+                result.typecheck_errors,
+                result.code
+            );
+            let report = check_migrated("migrated.spock", &result.code);
+            assert_eq!(report.outcome, Outcome::Ok, "optimize={optimize}:\n{}", result.code);
+        }
+    }
+}

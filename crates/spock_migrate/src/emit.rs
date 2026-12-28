@@ -3605,7 +3605,9 @@ impl<'a> Emitter<'a> {
                     let mut guard_body = if let Some(guard) = instance_guard {
                         replace_standalone_self(&self.explicit_enabled(guard, &scope))
                     } else if !shadowed.is_empty()
-                        || (captured && self.complete_fair_action(&expanded))
+                        || (captured
+                            && tscope.temporal_vars.is_empty()
+                            && self.complete_fair_action(&expanded))
                         || self.projected_action(&expanded, view, tscope)
                     {
                         let changing = Expr::new(
@@ -16721,7 +16723,9 @@ impl<'a> Emitter<'a> {
         }
         let mut ids = HashSet::new();
         free_idents(view, &mut ids);
-        ids.iter().any(|n| scope.locals.contains_key(n))
+        // Temporal variables are also locals, but have their own value
+        // on the successor. They are not fixed indices.
+        ids.iter().any(|n| scope.locals.contains_key(n) && !scope.temporal_vars.contains_key(n))
     }
 
     fn fairness_changes(&mut self, vars: &Expr, scope: &Scope) -> String {
