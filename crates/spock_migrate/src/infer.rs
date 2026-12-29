@@ -2388,15 +2388,18 @@ fn classify_constants(
                 handled.insert(a.name.clone());
             }
             AssignKind::Override(target) => {
-                // Stateful operator override in `.cfg` (`Init <- MCInit`, `Next <- MCNext`) where
-                // LHS is a defined operator and RHS references state variables: do not emit as `const`!
+                // A stateful override or record set already replaced its
+                // operator body before inference. Emitting a second constant
+                // would lose the state context or the record field domains.
                 if !module.constants.iter().any(|c| c.name == a.name)
                     && defs_by_name.contains_key(&a.name)
                     && let Some(tdef) = defs_by_name.get(target)
                 {
                     let mut trefs = HashSet::new();
                     crate::action::free_idents(&tdef.body, &mut trefs);
-                    if trefs.iter().any(|r| module.variables.contains(r)) {
+                    if matches!(tdef.body.kind, ExprKind::RecordSet(_))
+                        || trefs.iter().any(|r| module.variables.contains(r))
+                    {
                         handled.insert(a.name.clone());
                         continue;
                     }
@@ -3207,6 +3210,12 @@ pub(crate) fn extract_string_set(
                         } else {
                             return false;
                         }
+                    }
+                }
+                ExprKind::If { cond, then_br, else_br } => {
+                    let ExprKind::Bool(test) = cond.kind else { return false };
+                    if !rec(if test { then_br } else { else_br }, defs, seen, out) {
+                        return false;
                     }
                 }
                 ExprKind::Ident(n) => {
