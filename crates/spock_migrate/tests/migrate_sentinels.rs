@@ -44,14 +44,18 @@ fn distinct_absences_cannot_mask_an_invariant_violation() {
         }
     }
 
-    // When distinct sentinels stay in separate domains (`{None}` vs `{NoValue}`), refuse rather
-    // than collapsing both into `Option::None`.
+    // Numeric domains have no atom carrier for their extensions. Keep
+    // refusing these rather than collapsing both values into Option::None.
+    let numeric_cfg = CFG.replace("{a,b}", "{1,2}");
     let separate =
         MODEL.replacen("{None, NoValue}", "{None}", 1).replace("{None, NoValue}", "{NoValue}");
     for optimize in [true, false] {
-        let r =
-            migrate_str(&separate, Some(CFG), &MigrateOptions { optimize, ..Default::default() })
-                .unwrap();
+        let r = migrate_str(
+            &separate,
+            Some(&numeric_cfg),
+            &MigrateOptions { optimize, ..Default::default() },
+        )
+        .unwrap();
         assert!(
             r.typecheck_errors
                 .iter()

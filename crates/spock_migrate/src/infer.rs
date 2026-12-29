@@ -7171,12 +7171,15 @@ fn collect_bare_model_value_atoms(
     // Scalar aliases and set members must refer to the same source atom.
     // Allocate any escaped Spock names only once all carriers are known.
     let mut handled_mvs: HashSet<String> = HashSet::new();
+    let mut sentinel_member = false;
     for a in &cfg.constants {
         if a.module.is_none()
             && let AssignKind::Value(CfgVal::ModelValue(mv)) = &a.kind
             && let Some(atom_ty) = env.atom_members.get(mv)
         {
-            env.sentinels.remove(&a.name);
+            // In Vals = {a, None}, a union with {None, NoValue} still
+            // needs two distinct atoms even after we bind None here.
+            sentinel_member |= env.sentinels.remove(&a.name).is_some();
             handled_mvs.insert(a.name.clone());
             env.consts.insert(
                 a.name.clone(),
@@ -7417,6 +7420,29 @@ fn collect_bare_model_value_atoms(
             for (alias, other) in &bare_mvs {
                 if other == atom && !atom_attachments.values().any(|names| names.contains(alias)) {
                     atom_attachments.entry(domain.to_string()).or_default().insert(alias.clone());
+                }
+            }
+        }
+    }
+
+    // Even singleton extensions of separate domains may be compared or
+    // exchanged later. A shared atom carrier preserves their identities.
+    // Only promote values in configured atom unions. Keep Option for
+    // a lone absence or an extension of a non-atom domain.
+    if sentinel_member || env.sentinels.len() > 1 {
+        let fixed: BTreeSet<_> = atom_attachments
+            .values()
+            .flatten()
+            .filter(|name| env.sentinels.contains_key(*name))
+            .cloned()
+            .collect();
+        if fixed.len() > 1 || (sentinel_member && !fixed.is_empty()) {
+            for name in &fixed {
+                env.sentinels.remove(name);
+            }
+            for extras in atom_attachments.values_mut() {
+                if !extras.is_disjoint(&fixed) {
+                    extras.extend(fixed.iter().cloned());
                 }
             }
         }

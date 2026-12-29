@@ -7,6 +7,7 @@ use spock_migrate::{MigrateOptions, migrate_str};
 enum Expected {
     Holds(u64, u64),
     InitialViolation,
+    SwapViolation,
     Refused(&'static str),
 }
 use Expected::*;
@@ -39,6 +40,13 @@ fn assert_case(tla: &str, cfg: &str, expected: Expected) {
                 assert_eq!(name, "State::inv", "{context}");
                 assert_eq!(counts, (1, 1), "{context}");
                 assert_eq!(trace.len(), 1, "{context}");
+            }
+            (SwapViolation, Outcome::InvariantViolated { name, trace }) => {
+                assert_eq!(name, "State::inv", "{context}");
+                assert_eq!(counts, (2, 2), "{context}");
+                assert_eq!(trace.len(), 2, "{context}");
+                assert!(matches!((&trace[0].fields[..], &trace[1].fields[..]),
+                    ([x, y], [next_x, next_y]) if x != y && next_x == y && next_y == x));
             }
             _ => panic!("{context}\n{report:?}"),
         }
@@ -291,4 +299,53 @@ fn an_escaped_atom_keeps_its_distinct_source_constant_for_graph_replay() {
         assert!(binding.is_some(), "{}", output.code);
         assert!(output.code.contains("const NOBODY = nobody_atom;"), "{}", output.code);
     }
+}
+
+#[test]
+fn distinct_sentinels_in_separate_domains() {
+    let model = SENTINELS.replace("CONSTANTS Vals", "CONSTANTS Vals, Nodes").replace(
+        r"Vals \cup {None, NoValue} /\ y \in Vals \cup {None, NoValue}",
+        r"Vals \cup {None} /\ y \in Nodes \cup {NoValue}",
+    );
+    let cfg = SENTINEL_CFG.replace("Vals =", "Nodes = {c,d}\nVals =");
+    assert_case(&model.replace("PRED", "x = y"), &cfg, InitialViolation);
+    let pred =
+        r"Cardinality({x,y}) = 2 /\ x \notin Nodes \cup {NoValue} /\ y \notin Vals \cup {None}";
+    assert_case(&model.replace("PRED", pred), &cfg, Holds(1, 2));
+    let swap = model.replace("UNCHANGED <<x,y>>", r"x' = y /\ y' = x").replace("PRED", "x = None");
+    assert_case(&swap, &cfg, Expected::SwapViolation);
+}
+
+#[test]
+fn sentinel_binding_reserves_bare_values_before_renaming() {
+    let model = SENTINELS
+        .replace("CONSTANTS Vals", "CONSTANTS Vals, Other")
+        .replace("y = NoValue", "y = Other")
+        .replace("{None, NoValue}", "{None, NoValue, Other}");
+    let cfg = SENTINEL_CFG.replace("{a,b}", "{a,None}\nOther = none_atom");
+    for (pred, expected) in [
+        ("x = y", InitialViolation),
+        (r"y \in Vals", InitialViolation),
+        (r"Cardinality(Vals \cup {None, NoValue, Other}) = 3", InitialViolation),
+        (r"Cardinality(Vals \cup {None, NoValue, Other}) = 4", Holds(1, 2)),
+    ] {
+        assert_case(&model.replace("PRED", pred), &cfg, expected);
+    }
+}
+
+#[test]
+fn promoted_domain_can_already_contain_a_sentinel() {
+    let model = SENTINELS.replace(
+        "PRED",
+        r"x \in Vals /\ y \notin Vals /\ x # y /\ Cardinality(Vals \cup {None, NoValue}) = 3",
+    );
+    assert_case(&model, &SENTINEL_CFG.replace("{a,b}", "{a,None}"), Holds(1, 2));
+}
+
+#[test]
+fn singleton_extensions_of_one_domain_still_compare_as_distinct_atoms() {
+    let model =
+        SENTINELS.replacen("{None, NoValue}", "{None}", 1).replace("{None, NoValue}", "{NoValue}");
+    assert_case(&model.replace("PRED", "x = y"), SENTINEL_CFG, InitialViolation);
+    assert_case(&model.replace("PRED", "x # y"), SENTINEL_CFG, Holds(1, 2));
 }
