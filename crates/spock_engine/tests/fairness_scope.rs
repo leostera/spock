@@ -150,10 +150,19 @@ mod mapped_fairness_runtime {
         );
         let program = common::load(&source, "m");
         assert_eq!(program.validate(), Ok(()));
+        // A skipped refinement would otherwise make the success cases vacuous.
+        assert!(
+            program
+                .model
+                .properties
+                .iter()
+                .any(|p| p.name == "refines hi via State::project: fairness")
+        );
         let options = Options { workers: 1, ..Options::exact() };
         let report = check_on(&program, &options, backend);
         if report.outcome == Outcome::Ok {
             assert_eq!(report.distinct, 2);
+            assert!(report.unchecked.is_empty());
         }
         report.outcome
     }
@@ -167,11 +176,20 @@ mod mapped_fairness_runtime {
     }
 
     #[test]
-    fn a_mapped_fairness_view_is_only_demanded_after_its_guard() {
+    fn only_weak_fairness_skips_the_partial_view_of_a_disabled_action() {
+        for backend in [Backend::Vm, Backend::MachineCode] {
+            // Weak fairness can discharge the disabled action. Strong fairness
+            // independently checks the view on the mapped edge, as TLC does.
+            assert_eq!(mapped(backend, "weakly_fair", DISABLED, "1 / s.x"), Outcome::Ok);
+            assert_division_by_zero(mapped(backend, "strongly_fair", DISABLED, "1 / s.x"));
+        }
+    }
+
+    #[test]
+    fn mapped_fairness_checks_enabled_views_and_accepts_total_views() {
         for backend in [Backend::Vm, Backend::MachineCode] {
             for strength in ["weakly_fair", "strongly_fair"] {
                 assert_eq!(mapped(backend, strength, DISABLED, "s.x"), Outcome::Ok);
-                assert_eq!(mapped(backend, strength, DISABLED, "1 / s.x"), Outcome::Ok);
                 assert_eq!(mapped(backend, strength, AT_ZERO, "s.x"), Outcome::Ok);
                 // Although the action returns self, its enabled successor must
                 // evaluate the partial view to decide whether it changed.
