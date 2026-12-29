@@ -2567,6 +2567,24 @@ fn literal_atom_map(expr: &Expr, env: &TypeEnv) -> Option<String> {
     Some(format!("{{{}}}", entries.join(", ")))
 }
 
+// <<>> denotes the empty function. In a configured override its spelling
+// carries neither an index type nor an element type. Preserve the other
+// operand's representation, but never discard an ill-typed scalar.
+fn override_identity<'a>(left: &'a Expr, right: &'a Expr) -> Option<&'a Expr> {
+    let value = match (&left.kind, &right.kind) {
+        (ExprKind::TupleLit(xs), _) if xs.is_empty() => right,
+        (_, ExprKind::TupleLit(xs)) if xs.is_empty() => left,
+        _ => return None,
+    };
+    matches!(
+        value.kind,
+        ExprKind::Infix(InfixOp::MapTo | InfixOp::FuncOverride, _, _)
+            | ExprKind::FuncLit { .. }
+            | ExprKind::TupleLit(_)
+    )
+    .then_some(value)
+}
+
 fn render_simple_tla_const(expr: &Expr, defs: &HashMap<String, &OpDef>, env: &TypeEnv) -> String {
     match &expr.kind {
         ExprKind::Int(n) => n.to_string(),
@@ -2610,6 +2628,9 @@ fn render_simple_tla_const(expr: &Expr, defs: &HashMap<String, &OpDef>, env: &Ty
             render_simple_tla_const(value, defs, env),
         ),
         ExprKind::Infix(InfixOp::FuncOverride, left, right) => {
+            if let Some(value) = override_identity(left, right) {
+                return render_simple_tla_const(value, defs, env);
+            }
             if let Some(literal) = literal_atom_map(expr, env) {
                 return literal;
             }
@@ -2702,7 +2723,14 @@ fn infer_const_expr_ty(
             Box::new(infer_const_expr_ty(k, defs, env, solver)),
             Box::new(infer_const_expr_ty(v, defs, env, solver)),
         ),
-        ExprKind::Infix(InfixOp::FuncOverride, l, _) => infer_const_expr_ty(l, defs, env, solver),
+        ExprKind::Infix(InfixOp::FuncOverride, l, r) => {
+            if let Some(value) = override_identity(l, r) {
+                return infer_const_expr_ty(value, defs, env, solver);
+            }
+            let lt = infer_const_expr_ty(l, defs, env, solver);
+            let rt = infer_const_expr_ty(r, defs, env, solver);
+            solver.unify(&lt, &rt)
+        }
         ExprKind::Prefix(PrefixOp::Powerset, inner) => {
             Ty::Set(Box::new(infer_const_expr_ty(inner, defs, env, solver)))
         }
