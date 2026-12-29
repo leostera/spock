@@ -15466,6 +15466,13 @@ impl<'a> Emitter<'a> {
         match &expr.kind {
             ExprKind::Bool(_) => Some(Ty::Bool),
             ExprKind::Int(_) => Some(Ty::Int),
+            // Quoted model values and enum constructors need not lower to String.
+            ExprKind::Str(s)
+                if !self.env.str_atom_members.contains_key(s)
+                    && self.env.resolve_enum_lit(s, None).is_none() =>
+            {
+                Some(Ty::Str)
+            }
             ExprKind::SetLit(items) => items
                 .first()
                 .and_then(|x| self.guess_expr_ty(x, scope))
@@ -15502,6 +15509,9 @@ impl<'a> Emitter<'a> {
                 if let ExprKind::Ident(fname) = &callee.kind {
                     let builtin = self.is_builtin_call(fname) && !scope.locals.contains_key(fname);
                     match fname.as_str() {
+                        "TLCEval" if builtin && args.len() == 1 => {
+                            return self.guess_expr_ty(&args[0], scope);
+                        }
                         "SumSet" | "SumFunction" if builtin && args.len() == 1 => {
                             return Some(Ty::Int);
                         }
@@ -15736,12 +15746,11 @@ impl<'a> Emitter<'a> {
                 }
             }
             ExprKind::FuncLit { body, bounds } => {
-                // A map over a heterogeneous set has sum keys. Carry that
-                // through DOMAIN and into projections in the map body.
+                // The bound key is in scope in the body, including identity
+                // functions such as [i \in {2,1} |-> i] used via a LET alias.
                 if let [bound] = bounds.as_slice()
                     && let [BoundPat::Ident(name)] = bound.pats.as_slice()
                     && let Some(Ty::Set(k)) = self.guess_expr_ty(&bound.domain, scope)
-                    && matches!(k.as_ref(), Ty::Sum(_))
                 {
                     let mut inner = scope.clone();
                     inner.local_tys.insert(name.clone(), (*k).clone());
@@ -15766,7 +15775,17 @@ impl<'a> Emitter<'a> {
                 }
                 first
             }
-            ExprKind::Let { body, .. } => self.guess_expr_ty(body, scope),
+            ExprKind::Let { defs, body } => {
+                // Len(LET ... IN s) needs the same local types as LET ... IN Len(s).
+                let mut inner = scope.clone();
+                for def in defs.iter().filter(|d| d.params.is_empty()) {
+                    let ty = self
+                        .guess_let_ty(&def.body, &inner)
+                        .unwrap_or_else(|| Ty::Unknown(def.name.clone()));
+                    inner.local_tys.insert(def.name.clone(), ty);
+                }
+                self.guess_expr_ty(body, &inner)
+            }
             ExprKind::Except { base, .. } => self.guess_expr_ty(base, scope),
             ExprKind::SetMap { expr: e, bounds } => {
                 let mut inner = scope.clone();
@@ -15793,7 +15812,7 @@ impl<'a> Emitter<'a> {
                         return None;
                     }
                     match self.guess_expr_ty(part, scope)? {
-                        ty @ Ty::Seq(_) => Some(ty),
+                        ty @ (Ty::Seq(_) | Ty::Str) => Some(ty),
                         Ty::Tuple(ts) if ts.iter().all(|t| t == &ts[0]) => {
                             ts.into_iter().next().map(|t| Ty::Seq(Box::new(t)))
                         }

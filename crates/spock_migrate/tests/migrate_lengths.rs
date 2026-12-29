@@ -67,3 +67,47 @@ fn unused_action_length_does_not_demand_the_map_domain() {
         assert_eq!(outcome(&model, optimize).unwrap(), Outcome::Ok);
     }
 }
+
+#[test]
+fn lengths_follow_the_result_type_through_bindings_and_branches() {
+    for (value, len) in [
+        (r#"LET s == "abc" IN Len(s)"#, 3),
+        (r#"Len(LET a == "a" b == a \o "bc" IN b)"#, 3),
+        (r#"Len(IF x = 0 THEN "ab" ELSE "cd")"#, 2),
+        (r#"Len(CASE x = 0 -> "ab" [] OTHER -> "cd")"#, 2),
+        (r"LET a == [i \in {2,1,2} |-> i] b == a IN Len(b)", 2),
+        (r"Len(LET a == [i \in 1..2 |-> i] b == a IN b)", 2),
+        (r"Len(CHOOSE z \in {[i \in {1,2} |-> i]} : TRUE)", 2),
+        (r"Len([j \in {1} |-> [i \in 1..2 |-> i]][1])", 2),
+        (r"Len(TLCEval([i \in {2,1} |-> i]))", 2),
+    ] {
+        for optimize in [true, false] {
+            let run = |n| outcome(&MODEL.replace("PRED", &format!("({value}) = {n}")), optimize);
+            assert_eq!(run(len), Ok(Outcome::Ok), "{value}");
+            assert!(
+                matches!(run(len + 1), Ok(Outcome::InvariantViolated { trace, .. }) if trace.len() == 2),
+                "{value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sparse_aliases_fail_when_demanded_and_keep_map_indexing() {
+    for optimize in [true, false] {
+        for operand in ["a", "TLCEval(a)"] {
+            let pred = format!(
+                r"LET a == [i \in {{1,3}} |-> i] IN a[3] = 3 /\ (GUARD \/ Len({operand}) = 2)"
+            );
+            let run =
+                |guard| outcome(&MODEL.replace("PRED", &pred.replace("GUARD", guard)), optimize);
+            assert_eq!(run("x = 1"), Ok(Outcome::Ok));
+            assert!(matches!(run("x = 0"), Ok(Outcome::Error { .. })));
+        }
+        let action = MODEL.replace("PRED", "TRUE").replace(
+            "Next == x' = 1 - x",
+            r"Next == LET z == [i \in {1,3} |-> i] n == Len(z) IN x' = n",
+        );
+        assert!(matches!(outcome(&action, optimize), Ok(Outcome::Error { .. })));
+    }
+}
