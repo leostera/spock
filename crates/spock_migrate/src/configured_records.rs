@@ -2,8 +2,11 @@
 //! Both arms have already gone through parsing and root validation. Only
 //! discard an arm consisting of well-scoped, first-order data values.
 
-use crate::action::free_idents;
-use crate::ast::{AssumeDecl, Expr, ExprKind, InfixOp, PrefixOp, QuantBound, TlaModule};
+use crate::action::{expr_has_prime, free_idents, subst_expr};
+use crate::ast::{
+    AssumeDecl, BoundPat, Expr, ExprKind, InfixOp, OpDef, PostfixOp, PrefixOp, QuantBound,
+    TlaModule,
+};
 use crate::cfg::{AssignKind, CfgVal, TlcConfig};
 use crate::parse::map_expr_children_mut;
 use std::borrow::Cow;
@@ -38,7 +41,7 @@ pub(super) fn specialize<'a>(module: &'a TlaModule, cfg: &TlcConfig) -> Cow<'a, 
         }
     }
     if flags.is_empty() {
-        return result;
+        return prepare_sequence_expressions(result);
     }
 
     let mut pinned = BTreeSet::new();
@@ -91,12 +94,388 @@ pub(super) fn specialize<'a>(module: &'a TlaModule, cfg: &TlcConfig) -> Cow<'a, 
         }
         result.to_mut().defs[index].body = (**live).clone();
     }
-    result
+    prepare_sequence_expressions(result)
 }
 
-// A shared carrier includes fixed atoms, so this fallback cannot apply
-// type-wide symmetry reduction. Only recognize permutations of configured
-// model-value sets, possibly filtered, or unions of those groups.
+/// Put a `1..n` function where emission already knows whether a sequence is expected.
+/// A `LET` binding is emitted with no expected type, so `SelectSeq`, `\o` and a
+/// `Seq` field see a map. Inlining leaves the literal at the use, which passes
+/// `Seq` only when that use wants a sequence. A one-element bag stays a map.
+fn prepare_sequence_expressions<'a>(module: Cow<'a, TlaModule>) -> Cow<'a, TlaModule> {
+    let records = record_assignments(module.as_ref());
+    let mut changed = false;
+    let defs: Vec<OpDef> = module
+        .defs
+        .iter()
+        .map(|def| {
+            let body = rewrite_sequence_expr(&def.body, &records, &mut changed);
+            let mut next = def.clone();
+            next.body = body;
+            next
+        })
+        .collect();
+    let assumes: Vec<AssumeDecl> = module
+        .assumes
+        .iter()
+        .map(|assume| {
+            let expr = rewrite_sequence_expr(&assume.expr, &records, &mut changed);
+            let mut next = assume.clone();
+            next.expr = expr;
+            next
+        })
+        .collect();
+    let sequence_ops = sequence_shaped_ops(&defs);
+    let tuple_ops = tuple_shaped_ops(&defs);
+    let force = ops_used_as_sequences(&defs, &assumes, &sequence_ops, &tuple_ops);
+    let mut defs = defs;
+    for def in &mut defs {
+        if force.contains(&def.name)
+            && let Some(body) = wrap_sequence_tail(&def.body)
+        {
+            def.body = body;
+            changed = true;
+        }
+    }
+    if !changed {
+        return module;
+    }
+    let mut owned = module.into_owned();
+    owned.defs = defs;
+    owned.assumes = assumes;
+    Cow::Owned(owned)
+}
+
+fn sequence_shaped_ops(defs: &[OpDef]) -> HashSet<String> {
+    defs.iter()
+        .filter(|def| {
+            def.params.iter().all(|p| p.arity == 0) && tail_is_sequence_function(&def.body)
+        })
+        .map(|def| def.name.clone())
+        .collect()
+}
+
+fn tuple_shaped_ops(defs: &[OpDef]) -> HashSet<String> {
+    defs.iter()
+        .filter(
+            |def| matches!(tail_expr(&def.body).kind, ExprKind::TupleLit(ref xs) if xs.len() != 1),
+        )
+        .map(|def| def.name.clone())
+        .collect()
+}
+
+fn ops_used_as_sequences(
+    defs: &[OpDef],
+    assumes: &[AssumeDecl],
+    sequence_ops: &HashSet<String>,
+    tuple_ops: &HashSet<String>,
+) -> HashSet<String> {
+    let mut found = HashSet::new();
+    for def in defs {
+        collect_sequence_uses(&def.body, sequence_ops, tuple_ops, &mut found);
+    }
+    for assume in assumes {
+        collect_sequence_uses(&assume.expr, sequence_ops, tuple_ops, &mut found);
+    }
+    found
+}
+
+fn collect_sequence_uses(
+    expr: &Expr,
+    sequence_ops: &HashSet<String>,
+    tuple_ops: &HashSet<String>,
+    found: &mut HashSet<String>,
+) {
+    if let ExprKind::Infix(InfixOp::Eq | InfixOp::Neq, lhs, rhs) = &expr.kind {
+        let left_seq = sequence_operand(lhs, sequence_ops);
+        let right_seq = sequence_operand(rhs, sequence_ops);
+        let left_tuple = tuple_operand(lhs, tuple_ops);
+        let right_tuple = tuple_operand(rhs, tuple_ops);
+        if left_seq.is_some() && (right_tuple || right_seq.is_some()) {
+            found.extend(left_seq.clone());
+        }
+        if right_seq.is_some() && (left_tuple || left_seq.is_some()) {
+            found.extend(right_seq);
+        }
+    }
+    map_expr_children_mut(expr, &mut |child| {
+        collect_sequence_uses(child, sequence_ops, tuple_ops, found);
+        Expr::new(ExprKind::Bool(false), child.span)
+    });
+}
+
+fn sequence_operand(expr: &Expr, sequence_ops: &HashSet<String>) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Ident(name) if sequence_ops.contains(name) => Some(name.clone()),
+        ExprKind::Apply { callee, .. } => match &callee.kind {
+            ExprKind::Ident(name) if sequence_ops.contains(name) => Some(name.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn tuple_operand(expr: &Expr, tuple_ops: &HashSet<String>) -> bool {
+    match &expr.kind {
+        ExprKind::TupleLit(items) => items.len() != 1,
+        ExprKind::Ident(name) => tuple_ops.contains(name),
+        ExprKind::Apply { callee, .. } => {
+            matches!(&callee.kind, ExprKind::Ident(name) if tuple_ops.contains(name))
+        }
+        _ => false,
+    }
+}
+
+fn tail_expr(expr: &Expr) -> &Expr {
+    match &expr.kind {
+        ExprKind::Let { body, .. } => tail_expr(body),
+        _ => expr,
+    }
+}
+
+fn tail_is_sequence_function(expr: &Expr) -> bool {
+    sequence_function(tail_expr(expr)).is_some()
+}
+
+/// `SelectSeq(s, LAMBDA x: TRUE)` is `s` when `s` is a sequence, and tells inference
+/// the operator returns `Seq` rather than the map a bare function literal reports.
+fn wrap_sequence_tail(expr: &Expr) -> Option<Expr> {
+    match &expr.kind {
+        ExprKind::Let { defs, body } => {
+            let wrapped = wrap_sequence_tail(body)?;
+            Some(Expr::new(
+                ExprKind::Let { defs: defs.clone(), body: Box::new(wrapped) },
+                expr.span,
+            ))
+        }
+        ExprKind::FuncLit { .. } if sequence_function(expr).is_some() => Some(select_all(expr)),
+        _ => None,
+    }
+}
+
+fn select_all(seq: &Expr) -> Expr {
+    let span = seq.span;
+    Expr::new(
+        ExprKind::Apply {
+            callee: Box::new(Expr::new(ExprKind::Ident("SelectSeq".into()), span)),
+            args: vec![
+                seq.clone(),
+                Expr::new(
+                    ExprKind::Lambda {
+                        params: vec!["_keep".into()],
+                        body: Box::new(Expr::new(ExprKind::Bool(true), span)),
+                    },
+                    span,
+                ),
+            ],
+        },
+        span,
+    )
+}
+
+fn rewrite_sequence_expr(
+    expr: &Expr,
+    records: &HashMap<String, BTreeSet<BTreeSet<String>>>,
+    changed: &mut bool,
+) -> Expr {
+    let walked =
+        map_expr_children_mut(expr, &mut |child| rewrite_sequence_expr(child, records, changed));
+    if let Some(record) = rewrite_record_function(&walked, records) {
+        *changed = true;
+        return record;
+    }
+    if let Some(inlined) = inline_sequence_let(&walked) {
+        *changed = true;
+        return inlined;
+    }
+    if let Some(normalized) = normalize_sequence_domain(&walked) {
+        *changed = true;
+        return normalized;
+    }
+    walked
+}
+
+/// `x = [a |-> 1, b |-> 2]` and `x' = [i \in {"a", "b"} |-> e]` are the same record.
+/// A string-domain function stays a map unless a record assignment names those fields.
+fn rewrite_record_function(
+    expr: &Expr,
+    records: &HashMap<String, BTreeSet<BTreeSet<String>>>,
+) -> Option<Expr> {
+    let ExprKind::Infix(op @ (InfixOp::Eq | InfixOp::Neq), lhs, rhs) = &expr.kind else {
+        return None;
+    };
+    let (left_is_var, var) = if let Some(name) = assigned_var(lhs) {
+        (true, name)
+    } else if let Some(name) = assigned_var(rhs) {
+        (false, name)
+    } else {
+        return None;
+    };
+    let func = if left_is_var { rhs.as_ref() } else { lhs.as_ref() };
+    let record = string_domain_record(func, records.get(&var)?)?;
+    let (left, right) =
+        if left_is_var { ((**lhs).clone(), record) } else { (record, (**rhs).clone()) };
+    Some(Expr::new(ExprKind::Infix(op.clone(), Box::new(left), Box::new(right)), expr.span))
+}
+
+fn assigned_var(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Ident(name) => Some(name.clone()),
+        ExprKind::Postfix(PostfixOp::Prime, inner) => match &inner.kind {
+            ExprKind::Ident(name) => Some(name.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn string_domain_record(expr: &Expr, known: &BTreeSet<BTreeSet<String>>) -> Option<Expr> {
+    let ExprKind::FuncLit { bounds, body } = &expr.kind else { return None };
+    let [bound] = bounds.as_slice() else { return None };
+    let [BoundPat::Ident(index)] = bound.pats.as_slice() else { return None };
+    let tags = string_set_literal(&bound.domain)?;
+    let fields: BTreeSet<String> = tags.iter().cloned().collect();
+    if !known.contains(&fields) {
+        return None;
+    }
+    let rec_fields = tags
+        .into_iter()
+        .map(|tag| {
+            let subst =
+                HashMap::from([(index.clone(), Expr::new(ExprKind::Str(tag.clone()), expr.span))]);
+            (tag, subst_expr(body, &subst))
+        })
+        .collect();
+    Some(Expr::new(ExprKind::RecordLit(rec_fields), expr.span))
+}
+
+fn string_set_literal(domain: &Expr) -> Option<Vec<String>> {
+    let ExprKind::SetLit(items) = &domain.kind else { return None };
+    let mut tags = Vec::new();
+    for item in items {
+        let ExprKind::Str(tag) = &item.kind else { return None };
+        if !tags.contains(tag) {
+            tags.push(tag.clone());
+        }
+    }
+    (!tags.is_empty()).then_some(tags)
+}
+
+fn record_assignments(module: &TlaModule) -> HashMap<String, BTreeSet<BTreeSet<String>>> {
+    let mut out = HashMap::new();
+    for def in &module.defs {
+        collect_record_assignments(&def.body, &mut out);
+    }
+    for assume in &module.assumes {
+        collect_record_assignments(&assume.expr, &mut out);
+    }
+    out
+}
+
+fn collect_record_assignments(expr: &Expr, out: &mut HashMap<String, BTreeSet<BTreeSet<String>>>) {
+    if let ExprKind::Infix(InfixOp::Eq, lhs, rhs) = &expr.kind {
+        let var = assigned_var(lhs).or_else(|| assigned_var(rhs));
+        let fields = record_field_names(lhs).or_else(|| record_field_names(rhs));
+        if let (Some(var), Some(fields)) = (var, fields) {
+            out.entry(var).or_default().insert(fields);
+        }
+    }
+    map_expr_children_mut(expr, &mut |child| {
+        collect_record_assignments(child, out);
+        Expr::new(ExprKind::Bool(false), child.span)
+    });
+}
+
+fn record_field_names(expr: &Expr) -> Option<BTreeSet<String>> {
+    let ExprKind::RecordLit(fields) = &expr.kind else { return None };
+    let names: BTreeSet<String> = fields.iter().map(|(name, _)| name.clone()).collect();
+    (names.len() == fields.len() && !names.is_empty()).then_some(names)
+}
+
+fn inline_sequence_let(expr: &Expr) -> Option<Expr> {
+    let ExprKind::Let { defs, body } = &expr.kind else { return None };
+    let mut subst = HashMap::new();
+    let mut keep = Vec::new();
+    let mut changed = false;
+    for def in defs {
+        let body = if subst.is_empty() { def.body.clone() } else { subst_expr(&def.body, &subst) };
+        if def.params.is_empty() && !def.is_recursive && sequence_function(&body).is_some() {
+            subst.insert(def.name.clone(), body);
+            changed = true;
+        } else {
+            let mut next = def.clone();
+            next.body = body;
+            keep.push(next);
+        }
+    }
+    if !changed {
+        return None;
+    }
+    let body = subst_expr(body, &subst);
+    Some(if keep.is_empty() {
+        body
+    } else {
+        Expr::new(ExprKind::Let { defs: keep, body: Box::new(body) }, expr.span)
+    })
+}
+
+fn normalize_sequence_domain(expr: &Expr) -> Option<Expr> {
+    let ExprKind::FuncLit { bounds, body } = &expr.kind else { return None };
+    let [bound] = bounds.as_slice() else { return None };
+    let upper = integer_set_upper(&bound.domain)?;
+    let domain = Expr::new(
+        ExprKind::Infix(
+            InfixOp::Range,
+            Box::new(Expr::new(ExprKind::Int(1), expr.span)),
+            Box::new(upper),
+        ),
+        bound.domain.span,
+    );
+    Some(Expr::new(
+        ExprKind::FuncLit {
+            bounds: vec![QuantBound { pats: bound.pats.clone(), domain }],
+            body: body.clone(),
+        },
+        expr.span,
+    ))
+}
+
+/// A function over `1..e` or `{1, 2, ..., n}`. Primed bodies stay in the action.
+fn sequence_function(expr: &Expr) -> Option<()> {
+    let ExprKind::FuncLit { bounds, .. } = &expr.kind else { return None };
+    let [bound] = bounds.as_slice() else { return None };
+    if !matches!(bound.pats.as_slice(), [BoundPat::Ident(_)]) || expr_has_prime(expr) {
+        return None;
+    }
+    range_upper_bound(&bound.domain).or_else(|| integer_set_upper(&bound.domain)).map(|_| ())
+}
+
+fn range_upper_bound(domain: &Expr) -> Option<Expr> {
+    if let ExprKind::Infix(InfixOp::Range, lo, hi) = &domain.kind
+        && matches!(lo.kind, ExprKind::Int(1))
+    {
+        return Some((**hi).clone());
+    }
+    None
+}
+
+fn integer_set_upper(domain: &Expr) -> Option<Expr> {
+    let ExprKind::SetLit(items) = &domain.kind else { return None };
+    if items.is_empty() {
+        return None;
+    }
+    let mut nums = Vec::with_capacity(items.len());
+    for item in items {
+        let ExprKind::Int(n) = item.kind else { return None };
+        nums.push(n);
+    }
+    nums.sort_unstable();
+    nums.dedup();
+    if nums.first() != Some(&1) || nums.windows(2).any(|w| w[1] != w[0] + 1) {
+        return None;
+    }
+    Some(Expr::new(ExprKind::Int(*nums.last()?), domain.span))
+}
+
 fn permutations(expr: &Expr, cfg: &TlcConfig) -> bool {
     use ExprKind::*;
     match &expr.kind {
@@ -376,6 +755,29 @@ fn fold(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sequence_comparison_keeps_the_function_a_sequence() {
+        let source = r#"---- MODULE SeqCmp ----
+EXTENDS Sequences, Integers
+VARIABLE step
+Filter(h) ==
+    LET positions == [i \in 1..Len(h) |-> i]
+        kept == SelectSeq(positions, LAMBDA i: TRUE)
+    IN [i \in 1..Len(kept) |-> h[kept[i]]]
+Expected == <<1, 2>>
+Init == step = 0
+Next == step' = 1
+Inv == Filter(<<1, 2>>) = Expected
+===="#;
+        let module = crate::parse::parse_tla(source).unwrap();
+        let cfg = crate::cfg::parse_cfg("INIT Init\nNEXT Next\nINVARIANT Inv\n").unwrap();
+        let selected = specialize(&module, &cfg);
+        let filter = selected.defs.iter().find(|d| d.name == "Filter").unwrap();
+        let inv = selected.defs.iter().find(|d| d.name == "Inv").unwrap();
+        let rendered = format!("{:?}", filter.body);
+        assert!(rendered.contains("_keep"), "filter={rendered}\ninv={:?}", inv.body);
+    }
 
     #[test]
     fn action_alternatives_after_a_true_flag_are_still_live() {
