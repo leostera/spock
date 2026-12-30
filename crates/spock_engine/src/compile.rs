@@ -629,6 +629,11 @@ fn large_initial_product(code: &Code, init: &[Inst], store: &crate::store::Store
                 let Some(high) = constant(hi).and_then(Word::as_small) else { break };
                 (high - low + i64::from(inclusive)).max(0) as u64
             }
+            Inst::IterSubsets { it: id, src } if id == *it => {
+                let Some(word) = constant(src) else { break };
+                let n = crate::rt::set_len(store, word);
+                if n >= 64 { u64::MAX } else { 1u64 << n }
+            }
             _ => break,
         };
         product = product.saturating_mul(size);
@@ -7114,6 +7119,38 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 return Ok(());
             }
         }
+        // Stream large product types (`Tuple` / `Struct`) in canonical lexicographic field order
+        // without materializing the Cartesian product at compile time.
+        if !defer_map
+            && let Domain::Type(ty) = domain
+            && let Some(field_tys) = self.streamable_product_fields(*ty)?
+        {
+            if field_tys.is_empty() {
+                let it = self.code.iters;
+                self.code.iters += 1;
+                let one = self.konst(Word::int(1));
+                let zero = self.konst(Word::int(0));
+                self.emit(Inst::IterRange { it, lo: one, hi: zero, inclusive: true });
+                let (top, done) = (self.label(), self.label());
+                let raw = self.reg();
+                self.place(top);
+                self.emit(Inst::IterNext { it, dst: raw, done });
+                let skip = split.map(|(split_it, nested)| {
+                    let skip = self.label();
+                    self.emit(Inst::Split { it: split_it, nested, skip });
+                    skip
+                });
+                body(self, scope, Bind::Reg(raw))?;
+                if let Some(skip) = skip {
+                    self.emit(Inst::Unsplit);
+                    self.place(skip);
+                }
+                self.emit(Inst::Jump { to: top });
+                self.place(done);
+                return Ok(());
+            }
+            return self.each_product_type(&field_tys, scope, split, body);
+        }
         let it = self.code.iters;
         self.code.iters += 1;
         let lazy = match domain {
@@ -7150,14 +7187,43 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                     Lazy::Direct
                 }
             },
-            Domain::Type(ty) => {
-                let w = self.type_values(*ty)?;
-                let src = self.konst(w);
-                let s_dom = self.elem_set_dom(*ty);
-                self.emit(Inst::IterStart { it, src });
-                self.hint_last(s_dom);
-                Lazy::Direct
-            }
+            Domain::Type(ty) => match *self.p.ty(*ty) {
+                Type::Range { lo, hi } => {
+                    let (lo_w, hi_w) = (self.consts[lo.index()], self.consts[hi.index()]);
+                    let (lo_i, hi_i) =
+                        (int_of(self.heap.store, lo_w), int_of(self.heap.store, hi_w));
+                    if i128::from(hi_i) - i128::from(lo_i) + 1 > MAX_ELEMENTS as i128 {
+                        return Err(self.error(format!(
+                            "the set {lo_i}..={hi_i} has more elements than spock builds"
+                        )));
+                    }
+                    let (lo_r, hi_r) = (self.konst(lo_w), self.konst(hi_w));
+                    self.emit(Inst::IterRange { it, lo: lo_r, hi: hi_r, inclusive: true });
+                    Lazy::Direct
+                }
+                Type::Set(elem_ty) => {
+                    let n = self.type_cardinality(elem_ty)?;
+                    if n > MAX_SET_ELEMENTS as u64 {
+                        return Err(self.error(format!(
+                            "{} has 2^{} values, more than spock enumerates",
+                            self.p.show(*ty),
+                            n
+                        )));
+                    }
+                    let base = self.type_values(elem_ty)?;
+                    let src = self.konst(base);
+                    self.emit(Inst::IterSubsets { it, src });
+                    Lazy::Subset { src }
+                }
+                _ => {
+                    let w = self.type_values(*ty)?;
+                    let src = self.konst(w);
+                    let s_dom = self.elem_set_dom(*ty);
+                    self.emit(Inst::IterStart { it, src });
+                    self.hint_last(s_dom);
+                    Lazy::Direct
+                }
+            },
         };
         let (top, done) = (self.label(), self.label());
         let raw = self.reg();
@@ -7568,6 +7634,208 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
     }
 
     // Finite types.
+
+    /// Exact number of values of a finite type, enforcing the same enumerability and size
+    /// limits as [`Compiler::values_of`] without materializing ranges or powersets.
+    fn type_cardinality(&self, ty: Ty) -> R<u64> {
+        let p = self.p;
+        match p.ty(ty) {
+            Type::Bool => Ok(2),
+            Type::BitVec(_) | Type::Float(_) | Type::Rational | Type::Char | Type::String => {
+                Err(self.error(format!("{} can't be enumerated; use an explicit set", p.show(ty))))
+            }
+            Type::Int | Type::Nat | Type::Seq(_) => Err(self.error(format!(
+                "{} has infinitely many values, so it can't be enumerated",
+                p.show(ty)
+            ))),
+            Type::Range { lo, hi } => {
+                let (lo_i, hi_i) = (
+                    int_of(self.heap.store, self.consts[lo.index()]),
+                    int_of(self.heap.store, self.consts[hi.index()]),
+                );
+                let count = i128::from(hi_i) - i128::from(lo_i) + 1;
+                if count > MAX_ELEMENTS as i128 {
+                    return Err(self.error(format!(
+                        "the set {lo_i}..={hi_i} has more elements than spock builds"
+                    )));
+                }
+                Ok(count.max(0) as u64)
+            }
+            Type::Def(id) => match &p.def(*id).kind {
+                TypeDefKind::Atoms(atoms) => Ok(atoms.len() as u64),
+                TypeDefKind::Abstract => Err(Error::new(format!(
+                    "abstract type {} can't be enumerated",
+                    p.def(*id).name
+                ))
+                .at(self.span)),
+                TypeDefKind::Variant(ctors) => {
+                    let mut total = 0u64;
+                    for ctor in ctors {
+                        if ctor.fields.is_empty() {
+                            total = total.saturating_add(1);
+                            continue;
+                        }
+                        let mut prod = 1.0f64;
+                        for f in &ctor.fields {
+                            prod *= self.type_cardinality(f.ty)? as f64;
+                        }
+                        if prod > MAX_ELEMENTS as f64 {
+                            return Err(self.error(format!(
+                                "{} has more values than spock enumerates",
+                                p.show(ty)
+                            )));
+                        }
+                        total = total.saturating_add(prod as u64);
+                    }
+                    Ok(total)
+                }
+                TypeDefKind::Struct(fields) => {
+                    let mut prod = 1.0f64;
+                    for f in fields {
+                        prod *= self.type_cardinality(f.ty)? as f64;
+                    }
+                    if prod > MAX_ELEMENTS as f64 {
+                        return Err(self.error(format!(
+                            "{} has more values than spock enumerates",
+                            p.show(ty)
+                        )));
+                    }
+                    Ok(prod as u64)
+                }
+            },
+            Type::Tuple(tys) => {
+                let mut prod = 1.0f64;
+                for t in tys {
+                    prod *= self.type_cardinality(*t)? as f64;
+                }
+                if prod > MAX_ELEMENTS as f64 {
+                    return Err(
+                        self.error(format!("{} has more values than spock enumerates", p.show(ty)))
+                    );
+                }
+                Ok(prod as u64)
+            }
+            Type::Set(t) => {
+                let n = self.type_cardinality(*t)?;
+                if n > MAX_SET_ELEMENTS as u64 {
+                    return Err(self.error(format!(
+                        "{} has 2^{} values, more than spock enumerates",
+                        p.show(ty),
+                        n
+                    )));
+                }
+                Ok(1u64 << n)
+            }
+            Type::Map(k, v) => {
+                let (kn, vn) = (self.type_cardinality(*k)?, self.type_cardinality(*v)?);
+                let count = ((vn as f64) + 1.0).powi(kn as i32);
+                if count > MAX_ELEMENTS as f64 {
+                    return Err(
+                        self.error(format!("{} has more values than spock enumerates", p.show(ty)))
+                    );
+                }
+                Ok(count as u64)
+            }
+        }
+    }
+
+    /// Whether `ty` is a non-empty `Tuple` or `Struct` whose canonical product should be
+    /// streamed via nested loops rather than materialized eagerly in `type_values`.
+    fn streamable_product_fields(&self, ty: Ty) -> R<Option<Vec<Ty>>> {
+        let fields: Vec<Ty> = match self.p.ty(ty) {
+            Type::Tuple(tys) if !tys.is_empty() => tys.clone(),
+            Type::Def(id) => match &self.p.def(*id).kind {
+                TypeDefKind::Struct(fs) if !fs.is_empty() => fs.iter().map(|f| f.ty).collect(),
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        let contains_streamable = fields.iter().any(|&t| self.type_contains_streamable(t));
+        if !contains_streamable {
+            return Ok(None);
+        }
+        let total = self.type_cardinality(ty)?;
+        if total == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        // Small products stay pre-interned in `type_values` so hot loops avoid per-iteration
+        // tuple interning; large products (or ones containing `Set<T>` / large ranges) stream.
+        if total <= 64 {
+            return Ok(None);
+        }
+        Ok(Some(fields))
+    }
+
+    fn type_contains_streamable(&self, ty: Ty) -> bool {
+        match self.p.ty(ty) {
+            Type::Range { .. } | Type::Set(_) => true,
+            Type::Tuple(tys) => tys.iter().any(|&t| self.type_contains_streamable(t)),
+            Type::Def(id) => match &self.p.def(*id).kind {
+                TypeDefKind::Struct(fs) => fs.iter().any(|f| self.type_contains_streamable(f.ty)),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Streams a `Tuple` or `Struct` `Domain::Type` in canonical lexicographic field order
+    /// (field 0 outermost, last field innermost), preserving `Split`/`Unsplit` balance.
+    fn each_product_type(
+        &mut self,
+        field_tys: &[Ty],
+        scope: &mut Scope,
+        split: Option<(u32, bool)>,
+        body: impl FnOnce(&mut Self, &mut Scope, Bind) -> R<()>,
+    ) -> R<()> {
+        let mut body = Some(body);
+        let mut acc = Vec::with_capacity(field_tys.len());
+        self.each_product_fields(
+            field_tys,
+            0,
+            &mut acc,
+            scope,
+            split.map(|(_, n)| n),
+            &mut |c, scope, bind| {
+                if let Some(f) = body.take() { f(c, scope, bind) } else { Ok(()) }
+            },
+        )
+    }
+
+    fn each_product_fields(
+        &mut self,
+        field_tys: &[Ty],
+        idx: usize,
+        acc: &mut Vec<Reg>,
+        scope: &mut Scope,
+        split_nested: Option<bool>,
+        body: &mut dyn FnMut(&mut Self, &mut Scope, Bind) -> R<()>,
+    ) -> R<()> {
+        if idx == field_tys.len() {
+            let b = self.builder();
+            self.emit(Inst::BuildStart { b });
+            for &r in acc.iter() {
+                self.emit(Inst::BuildPush { b, src: r });
+            }
+            let dst = self.reg();
+            self.emit(Inst::BuildFinish { b, dst, kind: Build::Tuple });
+            return body(self, scope, Bind::Reg(dst));
+        }
+        let is_last = idx + 1 == field_tys.len();
+        let step_split = split_nested.map(|outer_nested| {
+            let it = self.code.iters;
+            (it, if is_last { outer_nested } else { true })
+        });
+        let dom = Domain::Type(field_tys[idx]);
+        self.each_bind(&dom, scope, step_split, false, |c, scope, bind| {
+            let Bind::Reg(r) = bind else {
+                unreachable!("product type field binds a register");
+            };
+            acc.push(r);
+            let res = c.each_product_fields(field_tys, idx + 1, acc, scope, split_nested, body);
+            acc.pop();
+            res
+        })
+    }
 
     /// The set of every value of a finite type, built once.
     fn type_values(&mut self, ty: Ty) -> R<Word> {
