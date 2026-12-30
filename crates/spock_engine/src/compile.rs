@@ -6084,4 +6084,84 @@ mod tests {
         assert!(builds("s: 0..=4096"));
         assert!(builds("z: ((0..=4096) - {1}).len()"));
     }
+
+    #[test]
+    fn r5_r9_r12_bytecode_caches_subsets_and_skips_enabled_tuple_builds() {
+        // R12: `self.s.subsets()` inside a loop must be cached via `Inst::Cached`.
+        let r12 = r#"
+            struct State { n: Int, s: Set<Int> }
+            impl State {
+                action init() -> State { State { n: 0, s: 0..4 } }
+                action next(self) -> State {
+                    let a = one_of(0..10);
+                    let ss = self.s.subsets();
+                    require ss.len() < a;
+                    Self { ..self, n: self.n }
+                }
+            }
+            model m { init = State::init; next = State::next; }
+        "#;
+        let program = spock_types::load("r12.spock", r12, Some("m")).expect("r12 loads");
+        let store = Store::new(12, 1);
+        let mut heap = Heap::new(store.writer(0));
+        let compiled = compile(&program, &[], &[], &mut heap, Backend::Vm).expect("r12 compiles");
+        assert!(
+            compiled.code.insts.iter().any(|i| matches!(i, Inst::Cached { .. })),
+            "expected Inst::Cached for loop-invariant self.s.subsets()"
+        );
+
+        // R5: costly pure `let` inside a potentially empty loop stays in place with `Inst::Cached`.
+        let r5 = r#"
+            struct State { n: Int, s: Set<Int>, e: Set<Int> }
+            impl State {
+                action init() -> State { State { n: 0, s: 0..5, e: {} } }
+                action next(self) -> State {
+                    let m = one_of(self.e);
+                    require m > 0;
+                    let c = { x for x in self.s if all y in self.s { x <= y || y <= x } };
+                    require c.len() >= 0;
+                    Self { ..self, n: self.n }
+                }
+            }
+            model m { init = State::init; next = State::next; }
+        "#;
+        let program = spock_types::load("r5.spock", r5, Some("m")).expect("r5 loads");
+        let store = Store::new(12, 1);
+        let mut heap = Heap::new(store.writer(0));
+        let compiled = compile(&program, &[], &[], &mut heap, Backend::Vm).expect("r5 compiles");
+        assert!(
+            compiled.code.insts.iter().any(|i| matches!(i, Inst::Cached { .. })),
+            "expected costly let to stay inside loop with Inst::Cached"
+        );
+
+        // R9: `enabled(self.act())` over a slotted-map state with an infallible update
+        // must neither build a state tuple nor materialize slotted maps (`LoadField`).
+        let r9 = r#"
+            type K = 0..=7;
+            struct State { n: Int, a: Map<K, Int>, e: Int }
+            impl State {
+                action init() -> State { State { n: 0, a: { k -> 0 for k: K }, e: 0 } }
+                action act(self) -> State { require self.n >= 0; Self { ..self, e: self.e } }
+                action next(self) -> State { self }
+                fn can(self) -> Bool { enabled(self.act()) }
+            }
+            model m { init = State::init; next = State::next; invariants = [State::can]; }
+        "#;
+        let program = spock_types::load("r9.spock", r9, Some("m")).expect("r9 loads");
+        let store = Store::new(12, 1);
+        let mut heap = Heap::new(store.writer(0));
+        let compiled = compile(&program, &[], &[], &mut heap, Backend::Vm).expect("r9 compiles");
+        assert!(
+            !compiled
+                .code
+                .insts
+                .iter()
+                .any(|i| matches!(i, Inst::BuildFinish { kind: Build::Tuple, .. })),
+            "enabled() with infallible update must not construct a state tuple"
+        );
+        assert!(
+            !compiled.code.insts.iter().any(|i| matches!(i, Inst::LoadField { .. })),
+            "enabled() with infallible update must not materialize slotted maps"
+        );
+    }
 }
