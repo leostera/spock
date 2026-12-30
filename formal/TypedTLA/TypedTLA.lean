@@ -39,6 +39,7 @@ import TypedTLA.TemporalAdequacy
 import TypedTLA.LiveProjection
 import TypedTLA.HoistCaching
 import TypedTLA.LazySets
+import TypedTLA.LazyDomains
 
 /-!
 # Typed Temporal Logic of Actions — Lean 4 Mechanization
@@ -514,3 +515,37 @@ the dependencies of selected results. `Audit.lean` checks every declaration.
 #print axioms TypedTLA.each_bind_diff_canonical
 #print axioms TypedTLA.each_bind_inter_canonical
 #print axioms TypedTLA.each_bind_inter_symm
+-- Lazy domains, Pascal k-subsets, guarded maps, and multi-EXCEPT linearity
+#print axioms TypedTLA.binomPrefixSum_all
+#print axioms TypedTLA.binom_step_exact
+#print axioms TypedTLA.kSubsets_length
+#print axioms TypedTLA.mem_kSubsets_iff
+#print axioms TypedTLA.unrankKSubset_eq_getElem
+#print axioms TypedTLA.unrankSubset_eq_getElem
+#print axioms TypedTLA.pascalRankInterval_bounds
+#print axioms TypedTLA.pascalRankInterval_slice_eq_filter
+#print axioms TypedTLA.pascalRankInterval_mem_iff
+#print axioms TypedTLA.pascalRankInterval_empty_of_gt
+#print axioms TypedTLA.pascalRankInterval_empty_of_gt_n
+#print axioms TypedTLA.pascalRankInterval_full_of_ge_n
+#print axioms TypedTLA.pascalRankInterval_nonempty
+#print axioms TypedTLA.subset_bounds_decomp_iff
+#print axioms TypedTLA.subset_bounds_decomp_unique
+#print axioms TypedTLA.subset_member_notmember_iff
+#print axioms TypedTLA.subset_card_decomp_iff
+#print axioms TypedTLA.subset_union_disjoint_order_iso
+#print axioms TypedTLA.subset_seq_guard_exact
+#print axioms TypedTLA.subset_fallible_bound_counterexample
+#print axioms TypedTLA.guarded_maps_per_key_iff
+#print axioms TypedTLA.guarded_maps_uniform_iff
+#print axioms TypedTLA.guarded_maps_empty_domain_vacuous
+#print axioms TypedTLA.pinned_maps_lex_iso
+#print axioms TypedTLA.mixedRadixProduct_length
+#print axioms TypedTLA.mixedRadixUnrank_eq_getElem
+#print axioms TypedTLA.mixedRadix_stream_eq_product
+#print axioms TypedTLA.maps_missing_key_counterexample
+#print axioms TypedTLA.range_stream_eq_eager
+#print axioms TypedTLA.set_type_stream_eq_eager
+#print axioms TypedTLA.product_type_stream_eq_eager
+#print axioms TypedTLA.partial_map_odometer_not_canonical
+#print axioms TypedTLA.slot_update_stale_next_counterexample
