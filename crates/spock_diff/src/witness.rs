@@ -257,11 +257,11 @@ pub fn find_observable_trace_witness(
         }
         let dst_set = nodes[nid].dst_set.clone();
 
-        for &s_next in &src.succs[s as usize] {
+        for &s_next in src.successors(s as usize) {
             let lbl = src_labels[s_next as usize];
             let mut q_next: Vec<u32> = Vec::new();
             for &t in &dst_set {
-                for &t_next in &dst.succs[t as usize] {
+                for &t_next in dst.successors(t as usize) {
                     if dst_labels[t_next as usize] == lbl {
                         q_next.push(t_next);
                     }
@@ -320,7 +320,7 @@ fn verify_observable_trace(
         return false;
     }
     for w in path.windows(2) {
-        if !src.succs[w[0] as usize].contains(&w[1]) {
+        if !src.successors(w[0] as usize).contains(&w[1]) {
             return false;
         }
     }
@@ -333,7 +333,7 @@ fn verify_observable_trace(
         let lbl = src_labels[s as usize];
         let mut next = Vec::new();
         for &t in &active {
-            for &t_next in &dst.succs[t as usize] {
+            for &t_next in dst.successors(t as usize) {
                 if dst_labels[t_next as usize] == lbl {
                     next.push(t_next);
                 }
@@ -405,11 +405,11 @@ pub fn find_structural_trace_witness(
         }
 
         // Deadlock reachable at exact step `step` in one side and not the other.
-        let dead_a = reach_a.iter().copied().find(|&u| a.succs[u as usize].is_empty());
-        let dead_b = reach_b.iter().copied().find(|&u| b.succs[u as usize].is_empty());
+        let dead_a = reach_a.iter().copied().find(|&u| a.successors(u as usize).is_empty());
+        let dead_b = reach_b.iter().copied().find(|&u| b.successors(u as usize).is_empty());
         if let (Some(u), None) = (dead_a, dead_b) {
             let path = reconstruct_step_path(u, &parents_a);
-            if verify_path_in(a, &path) && a.succs[u as usize].is_empty() {
+            if verify_path_in(a, &path) && a.successors(u as usize).is_empty() {
                 return Some(Witness::Trace {
                     side: "a".to_owned(),
                     trace: format_trace(prog_a, a, &path),
@@ -418,7 +418,7 @@ pub fn find_structural_trace_witness(
         }
         if let (None, Some(v)) = (dead_a, dead_b) {
             let path = reconstruct_step_path(v, &parents_b);
-            if verify_path_in(b, &path) && b.succs[v as usize].is_empty() {
+            if verify_path_in(b, &path) && b.successors(v as usize).is_empty() {
                 return Some(Witness::Trace {
                     side: "b".to_owned(),
                     trace: format_trace(prog_b, b, &path),
@@ -439,22 +439,22 @@ pub fn find_structural_trace_witness(
 
     // 4. Pigeonhole simple-path witness: shortest BFS path in the deeper graph visiting strictly
     //    more distinct states than exist in the entire smaller graph.
-    if (a.depth as usize) > b.states.len()
-        && let Some(u) = (0..a.states.len()).find(|&i| a.state_depth[i] == a.depth)
+    if (a.depth as usize) > b.state_count()
+        && let Some(u) = (0..a.state_count()).find(|&i| a.depth_of(i) == a.depth)
     {
         let path = reconstruct_bfs_path(a, u as u32);
-        if verify_simple_path(a, &path) && path.len() > b.states.len() {
+        if verify_simple_path(a, &path) && path.len() > b.state_count() {
             return Some(Witness::Trace {
                 side: "a".to_owned(),
                 trace: format_trace(prog_a, a, &path),
             });
         }
     }
-    if (b.depth as usize) > a.states.len()
-        && let Some(v) = (0..b.states.len()).find(|&i| b.state_depth[i] == b.depth)
+    if (b.depth as usize) > a.state_count()
+        && let Some(v) = (0..b.state_count()).find(|&i| b.depth_of(i) == b.depth)
     {
         let path = reconstruct_bfs_path(b, v as u32);
-        if verify_simple_path(b, &path) && path.len() > a.states.len() {
+        if verify_simple_path(b, &path) && path.len() > a.state_count() {
             return Some(Witness::Trace {
                 side: "b".to_owned(),
                 trace: format_trace(prog_b, b, &path),
@@ -469,7 +469,7 @@ fn advance_step(g: &ExploredGraph, cur: &[u32]) -> (Vec<u32>, BTreeMap<u32, u32>
     let mut parent = BTreeMap::new();
     let mut next = Vec::new();
     for &u in cur {
-        for &v in &g.succs[u as usize] {
+        for &v in g.successors(u as usize) {
             if let std::collections::btree_map::Entry::Vacant(e) = parent.entry(v) {
                 e.insert(u);
                 next.push(v);
@@ -495,7 +495,7 @@ fn reconstruct_bfs_path(g: &ExploredGraph, target: u32) -> Vec<u32> {
     let mut path = Vec::new();
     let mut cur = target;
     path.push(cur);
-    while let Some((p, _)) = g.parent[cur as usize] {
+    while let Some(p) = g.parent_state(cur as usize) {
         cur = p;
         path.push(cur);
     }
@@ -507,7 +507,7 @@ fn verify_path_in(g: &ExploredGraph, path: &[u32]) -> bool {
     if path.is_empty() || (path[0] as usize) >= g.initial_count {
         return false;
     }
-    path.windows(2).all(|w| g.succs[w[0] as usize].contains(&w[1]))
+    path.windows(2).all(|w| g.successors(w[0] as usize).contains(&w[1]))
 }
 
 fn verify_simple_path(g: &ExploredGraph, path: &[u32]) -> bool {
@@ -520,5 +520,5 @@ fn verify_simple_path(g: &ExploredGraph, path: &[u32]) -> bool {
 
 /// Formats a sequence of state indices as human-readable strings for JSON trace output.
 pub fn format_trace(prog: &Program, g: &ExploredGraph, path: &[u32]) -> Vec<String> {
-    path.iter().map(|&idx| format_state(prog, &g.states[idx as usize])).collect()
+    path.iter().map(|&idx| format_state(prog, &g.decode_state(idx as usize))).collect()
 }

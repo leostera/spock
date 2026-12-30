@@ -12,7 +12,7 @@ pub mod witness;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use spock_engine::{Backend, ExploredGraph, GraphOptions, explore_graph};
+use spock_engine::{ExploredGraph, GraphOptions, explore_graph};
 use spock_ir::Program;
 
 pub use format::format_human;
@@ -138,7 +138,7 @@ pub struct BehaviourSide {
 impl BehaviourSide {
     fn from_graph(g: &ExploredGraph) -> Self {
         Self {
-            states: g.states.len() as u64,
+            states: g.state_count() as u64,
             depth: g.depth,
             deadlocks: g.deadlocks,
             truncated: g.truncated,
@@ -195,7 +195,7 @@ pub fn diff_programs(
     let graph_opts = GraphOptions {
         max_states: options.max_states,
         max_depth: options.depth,
-        backend: Backend::default(),
+        ..Default::default()
     };
 
     let ga = match explore_graph(prog_a, &graph_opts) {
@@ -284,7 +284,7 @@ pub fn diff_programs(
 
     let common = CommonFields::compute(prog_a, prog_b);
     let projected = if !common.is_empty() {
-        Some(project_labels(&common, prog_a, &ga.states, prog_b, &gb.states))
+        Some(project_labels(&common, prog_a, &ga, prog_b, &gb))
     } else {
         None
     };
@@ -498,8 +498,8 @@ pub fn diff_programs(
             && gb.truncated
             && ga.stopped_reason.is_none()
             && gb.stopped_reason.is_none()
-            && !ga.states.is_empty()
-            && ga.states.len() == gb.states.len()
+            && !ga.is_empty()
+            && ga.state_count() == gb.state_count()
             && ga.depth == gb.depth
         {
             let exact_labels = projected
@@ -509,7 +509,7 @@ pub fn diff_programs(
             if matches!(check_isomorphism(&ga, &gb, exact_labels), IsoResult::Isomorphic { .. }) {
                 notes.push(format!(
                     "explored prefixes ({} states each) are isomorphic up to renaming; verdict stays unknown — raise --max-states to prove",
-                    ga.states.len()
+                    ga.state_count()
                 ));
             }
         }
@@ -668,7 +668,7 @@ fn diff_one_sided(
     let graph_opts = GraphOptions {
         max_states: options.max_states,
         max_depth: options.depth,
-        backend: Backend::default(),
+        ..Default::default()
     };
     let g = match explore_graph(&loaded.program, &graph_opts) {
         Ok(g) => g,

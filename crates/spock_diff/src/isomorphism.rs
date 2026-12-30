@@ -28,8 +28,8 @@ const MAX_SEARCH_NODES: usize = 10_000;
 /// Independently verifies that `phi` is a bijection `S_A -> S_B` preserving initial states and
 /// exact outgoing transitions (including self-loops).
 pub fn verify_bijection(a: &ExploredGraph, b: &ExploredGraph, phi: &[u32]) -> bool {
-    let n = a.states.len();
-    if n != b.states.len() || phi.len() != n || a.initial_count != b.initial_count {
+    let n = a.state_count();
+    if n != b.state_count() || phi.len() != n || a.initial_count != b.initial_count {
         return false;
     }
     let mut seen_b = vec![false; n];
@@ -48,13 +48,15 @@ pub fn verify_bijection(a: &ExploredGraph, b: &ExploredGraph, phi: &[u32]) -> bo
     let mut mapped_succs: Vec<u32> = Vec::new();
     for u in 0..n {
         let v = phi[u] as usize;
-        if a.succs[u].len() != b.succs[v].len() {
+        let a_succs = a.successors(u);
+        let b_succs = b.successors(v);
+        if a_succs.len() != b_succs.len() {
             return false;
         }
         mapped_succs.clear();
-        mapped_succs.extend(a.succs[u].iter().map(|&w| phi[w as usize]));
+        mapped_succs.extend(a_succs.iter().map(|&w| phi[w as usize]));
         mapped_succs.sort_unstable();
-        if mapped_succs != b.succs[v] {
+        if mapped_succs != b_succs {
             return false;
         }
     }
@@ -69,8 +71,8 @@ pub fn try_exact_state_isomorphism(
     a_labels: &[u32],
     b_labels: &[u32],
 ) -> Option<Vec<u32>> {
-    let n = a.states.len();
-    if n != b.states.len() || a.initial_count != b.initial_count {
+    let n = a.state_count();
+    if n != b.state_count() || a.initial_count != b.initial_count {
         return None;
     }
     if n == 0 {
@@ -99,16 +101,14 @@ pub fn check_isomorphism(
     b: &ExploredGraph,
     exact_labels: Option<(&[u32], &[u32])>,
 ) -> IsoResult {
-    let n = a.states.len();
-    if n != b.states.len() || a.initial_count != b.initial_count || a.deadlocks != b.deadlocks {
+    let n = a.state_count();
+    if n != b.state_count() || a.initial_count != b.initial_count || a.deadlocks != b.deadlocks {
         return IsoResult::NotIsomorphic;
     }
     if a.depth != b.depth {
         return IsoResult::NotIsomorphic;
     }
-    let edges_a: usize = a.succs.iter().map(Vec::len).sum();
-    let edges_b: usize = b.succs.iter().map(Vec::len).sum();
-    if edges_a != edges_b {
+    if a.edge_count() != b.edge_count() {
         return IsoResult::NotIsomorphic;
     }
     if n == 0 {
@@ -162,22 +162,25 @@ struct DiGraph {
 
 impl DiGraph {
     fn from_explored(g: &ExploredGraph) -> Self {
-        let n = g.states.len();
+        let n = g.state_count();
         let mut in_edges = vec![Vec::new(); n];
+        let mut out_edges = Vec::with_capacity(n);
         let mut has_self_loop = vec![false; n];
-        for (u, succs) in g.succs.iter().enumerate() {
+        for (u, self_loop) in has_self_loop.iter_mut().enumerate() {
+            let succs = g.successors(u);
             for &v in succs {
                 if v as usize == u {
-                    has_self_loop[u] = true;
+                    *self_loop = true;
                 }
                 in_edges[v as usize].push(u as u32);
             }
+            out_edges.push(succs.to_vec());
         }
         Self {
             n,
             init_count: g.initial_count,
-            depth: g.state_depth.clone(),
-            out_edges: g.succs.clone(),
+            depth: (0..n).map(|u| g.depth_of(u)).collect(),
+            out_edges,
             in_edges,
             has_self_loop,
         }

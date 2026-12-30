@@ -82,7 +82,7 @@ impl HmlFormula {
 
 /// Independently evaluates an HML formula on every state of `g`.
 pub fn eval_hml(g: &ExploredGraph, labels: Option<&[u32]>, formula: &HmlFormula) -> Vec<bool> {
-    let n = g.states.len();
+    let n = g.state_count();
     match formula {
         HmlFormula::True => vec![true; n],
         HmlFormula::False => vec![false; n],
@@ -90,7 +90,7 @@ pub fn eval_hml(g: &ExploredGraph, labels: Option<&[u32]>, formula: &HmlFormula)
             Some(lbls) => lbls.iter().map(|&l| l == *target).collect(),
             None => vec![false; n],
         },
-        HmlFormula::Deadlock => g.succs.iter().map(Vec::is_empty).collect(),
+        HmlFormula::Deadlock => (0..n).map(|u| g.successors(u).is_empty()).collect(),
         HmlFormula::Not(inner) => eval_hml(g, labels, inner).into_iter().map(|b| !b).collect(),
         HmlFormula::And(items) => {
             let mut res = vec![true; n];
@@ -104,7 +104,7 @@ pub fn eval_hml(g: &ExploredGraph, labels: Option<&[u32]>, formula: &HmlFormula)
         }
         HmlFormula::Diamond(inner) => {
             let sub = eval_hml(g, labels, inner);
-            g.succs.iter().map(|succs| succs.iter().any(|&v| sub[v as usize])).collect()
+            (0..n).map(|u| g.successors(u).iter().any(|&v| sub[v as usize])).collect()
         }
     }
 }
@@ -138,8 +138,8 @@ pub fn check_bisimulation(
     b: &ExploredGraph,
     labels: Option<(&[u32], &[u32], &[String])>,
 ) -> BisimResult {
-    let na = a.states.len();
-    let nb = b.states.len();
+    let na = a.state_count();
+    let nb = b.state_count();
     let total = na + nb;
     if total == 0 {
         return BisimResult::Bisimilar;
@@ -152,11 +152,11 @@ pub fn check_bisimulation(
 
     // Build combined successor lists over indices 0..na (side A) and na..na+nb (side B).
     let mut succs: Vec<Vec<u32>> = Vec::with_capacity(total);
-    for s in &a.succs {
-        succs.push(s.clone());
+    for u in 0..na {
+        succs.push(a.successors(u).to_vec());
     }
-    for s in &b.succs {
-        succs.push(s.iter().map(|&v| v + na as u32).collect());
+    for u in 0..nb {
+        succs.push(b.successors(u).iter().map(|&v| v + na as u32).collect());
     }
 
     // Initial partition by (observable label, is_deadlock).
@@ -257,8 +257,8 @@ fn verify_bisimulation(
     labels: Option<(&[u32], &[u32])>,
     block_of: &[u32],
 ) -> bool {
-    let na = a.states.len();
-    let nb = b.states.len();
+    let na = a.state_count();
+    let nb = b.state_count();
     if block_of.len() != na + nb {
         return false;
     }
@@ -276,13 +276,11 @@ fn verify_bisimulation(
     for u in 0..(na + nb) {
         let lbl = labels.map(|(al, bl)| if u < na { al[u] } else { bl[u - na] });
         let (is_dead, mut succ_blocks): (bool, Vec<u32>) = if u < na {
-            (a.succs[u].is_empty(), a.succs[u].iter().map(|&v| block_of[v as usize]).collect())
+            let s = a.successors(u);
+            (s.is_empty(), s.iter().map(|&v| block_of[v as usize]).collect())
         } else {
-            let v_idx = u - na;
-            (
-                b.succs[v_idx].is_empty(),
-                b.succs[v_idx].iter().map(|&v| block_of[na + v as usize]).collect(),
-            )
+            let s = b.successors(u - na);
+            (s.is_empty(), s.iter().map(|&v| block_of[na + v as usize]).collect())
         };
         succ_blocks.sort_unstable();
         succ_blocks.dedup();
@@ -313,7 +311,7 @@ fn synthesize_hml_witness(
     round_history: &[(Vec<u32>, Vec<BTreeSet<u32>>)],
     final_blocks: &[u32],
 ) -> Option<HmlWitness> {
-    let na = a.states.len();
+    let na = a.state_count();
 
     // Find a distinguishing initial state: either an initial state of A whose final block
     // contains no initial state of B, or symmetrically for B.
@@ -487,7 +485,7 @@ pub fn check_completed_simulation(
     dst_labels: &[u32],
     allow_stutter: bool,
 ) -> Option<bool> {
-    let ns = src.states.len();
+    let ns = src.state_count();
     if src.initial_count == 0 {
         return Some(true);
     }
@@ -504,15 +502,18 @@ pub fn check_completed_simulation(
     // Count candidate pairs `(s, t)` with matching label and deadlock preservation.
     let mut total_pairs = 0usize;
     let mut candidates: Vec<Vec<u32>> = Vec::with_capacity(ns);
-    for s in 0..ns {
-        let s_dead = src.succs[s].is_empty();
-        let Some(ts) = dst_by_label.get(&src_labels[s]) else {
+    for (s, &src_lbl) in src_labels.iter().enumerate().take(ns) {
+        let s_dead = src.successors(s).is_empty();
+        let Some(ts) = dst_by_label.get(&src_lbl) else {
             // No matching state in `dst` for reachable state `s`.
             candidates.push(Vec::new());
             continue;
         };
-        let matching: Vec<u32> =
-            ts.iter().copied().filter(|&t| !s_dead || dst.succs[t as usize].is_empty()).collect();
+        let matching: Vec<u32> = ts
+            .iter()
+            .copied()
+            .filter(|&t| !s_dead || dst.successors(t as usize).is_empty())
+            .collect();
         total_pairs += matching.len();
         if total_pairs > MAX_SIM_PAIRS {
             return None;
@@ -532,12 +533,13 @@ pub fn check_completed_simulation(
             if rel[s].is_empty() {
                 continue;
             }
+            let s_succs = src.successors(s);
             let to_remove: Vec<u32> = rel[s]
                 .iter()
                 .copied()
                 .filter(|&t| {
-                    let t_succs = &dst.succs[t as usize];
-                    !src.succs[s].iter().all(|&s_next| {
+                    let t_succs = dst.successors(t as usize);
+                    !s_succs.iter().all(|&s_next| {
                         let s_next_u = s_next as usize;
                         let matched_step =
                             t_succs.iter().any(|&t_next| rel[s_next_u].contains(&t_next));
@@ -588,18 +590,20 @@ fn verify_simulation(
         return false;
     }
     for (s, ts) in rel.iter().enumerate() {
-        let s_dead = src.succs[s].is_empty();
+        let s_succs = src.successors(s);
+        let s_dead = s_succs.is_empty();
         for &t in ts {
             let t_u = t as usize;
+            let t_succs = dst.successors(t_u);
             if src_labels[s] != dst_labels[t_u] {
                 return false;
             }
-            if s_dead && !dst.succs[t_u].is_empty() {
+            if s_dead && !t_succs.is_empty() {
                 return false;
             }
-            for &s_next in &src.succs[s] {
+            for &s_next in s_succs {
                 let s_next_u = s_next as usize;
-                let step_ok = dst.succs[t_u].iter().any(|&t_next| rel[s_next_u].contains(&t_next));
+                let step_ok = t_succs.iter().any(|&t_next| rel[s_next_u].contains(&t_next));
                 let stutter_ok = allow_stutter
                     && src_labels[s_next_u] == src_labels[s]
                     && rel[s_next_u].contains(&t);

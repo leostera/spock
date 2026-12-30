@@ -88,6 +88,48 @@ pub struct ExploredGraph {
     pub step_property_violations: BTreeMap<String, (u32, u32)>,
 }
 
+impl ExploredGraph {
+    /// Number of distinct reachable states in the explored graph.
+    pub fn state_count(&self) -> usize {
+        self.states.len()
+    }
+
+    /// Whether the explored graph contains no reachable states.
+    pub fn is_empty(&self) -> bool {
+        self.states.is_empty()
+    }
+
+    /// Sorted, deduplicated outgoing transition targets for state `id` (including self-loops).
+    pub fn successors(&self, id: usize) -> &[u32] {
+        &self.succs[id]
+    }
+
+    /// Total number of deduplicated directed edges across all explored states.
+    pub fn edge_count(&self) -> usize {
+        self.succs.iter().map(Vec::len).sum()
+    }
+
+    /// Decodes all field values of state `id` in `Program::state_fields` order.
+    pub fn decode_state(&self, id: usize) -> Vec<Value> {
+        self.states[id].clone()
+    }
+
+    /// Decodes a single field value of state `id` by `Program::state_fields` index.
+    pub fn decode_field(&self, id: usize, field: usize) -> Option<Value> {
+        self.states.get(id).and_then(|fields| fields.get(field)).cloned()
+    }
+
+    /// 1-indexed BFS depth of state `id`.
+    pub fn depth_of(&self, id: usize) -> u32 {
+        self.state_depth[id]
+    }
+
+    /// Shortest-path BFS parent state index of state `id`, or `None` for initial states.
+    pub fn parent_state(&self, id: usize) -> Option<u32> {
+        self.parent[id].map(|(parent_idx, _)| parent_idx)
+    }
+}
+
 /// Computes the canonical deduplication key for `state` (respecting explicit model `symmetry`
 /// and `view`, never `auto_symmetry`).
 fn state_key<'s>(

@@ -777,7 +777,7 @@ impl SpockMcpServer {
             return Err("no models found".into());
         }
         let payload =
-            if reports.len() == 1 { reports.pop().unwrap() } else { json!({ "reports": reports }) };
+            if reports.len() == 1 { reports.swap_remove(0) } else { json!({ "reports": reports }) };
         serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())
     }
 
@@ -1386,12 +1386,15 @@ impl SpockMcpServer {
         description = "Structurally and behaviourally diff two specs (`.spock` or `.tla` + `.cfg`) in pair mode, or diff specs changed in git vs `base` when `a` and `b` are omitted. Uses exact exploration (COI+POR disabled), proves isomorphism/bisimulation/refinement, and produces verified trace or formula witnesses."
     )]
     fn spock_diff(&self, Parameters(args): Parameters<DiffToolArgs>) -> Result<String, String> {
-        let opts = spock_diff::DiffOptions {
-            max_states: args.max_states.unwrap_or(spock_diff::DEFAULT_MAX_STATES),
+        let mut opts = spock_diff::DiffOptions {
             depth: args.depth,
             structural_only: args.structural,
             model: args.model.clone(),
+            ..Default::default()
         };
+        if let Some(max_states) = args.max_states {
+            opts.max_states = max_states;
+        }
 
         let reports = match (&args.a, &args.b) {
             (None, None) => {

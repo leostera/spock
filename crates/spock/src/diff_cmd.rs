@@ -99,11 +99,13 @@ fn parse_pair_args(files: &[PathBuf]) -> Result<PairArgs<'_>, String> {
 }
 
 pub fn run(args: DiffArgs) -> ExitCode {
+    #[expect(clippy::needless_update)]
     let opts = DiffOptions {
         max_states: args.max_states,
         depth: args.depth,
         structural_only: args.structural,
         model: args.model.clone(),
+        ..Default::default()
     };
 
     let reports = if args.files.is_empty() {

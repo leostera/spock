@@ -7,6 +7,7 @@
 use std::fmt::Write as _;
 
 use rustc_hash::FxHashMap;
+use spock_engine::ExploredGraph;
 use spock_ir::{Program, TypeDefKind, Value, abstract_atom};
 
 /// A program-independent canonical value for cross-program comparison.
@@ -191,34 +192,47 @@ pub struct ProjectedLabels {
 pub fn project_labels(
     common: &CommonFields,
     prog_a: &Program,
-    states_a: &[Vec<Value>],
+    graph_a: &ExploredGraph,
     prog_b: &Program,
-    states_b: &[Vec<Value>],
+    graph_b: &ExploredGraph,
 ) -> ProjectedLabels {
     let mut table: FxHashMap<Vec<CanonicalValue>, u32> = FxHashMap::default();
     let mut label_predicates: Vec<String> = Vec::new();
 
-    let mut intern = |prog: &Program, state: &[Value], indices: &[usize]| -> u32 {
-        let key: Vec<CanonicalValue> =
-            indices.iter().map(|&idx| CanonicalValue::from_ir(prog, &state[idx])).collect();
-        if let Some(&id) = table.get(&key) {
-            return id;
-        }
-        let id = label_predicates.len() as u32;
-        let pred = common
-            .names
-            .iter()
-            .zip(indices)
-            .map(|(name, &idx)| format!("{name} == {}", state[idx].show(prog)))
-            .collect::<Vec<_>>()
-            .join(" && ");
-        label_predicates.push(pred);
-        table.insert(key, id);
-        id
-    };
+    let mut intern =
+        |prog: &Program, graph: &ExploredGraph, state_id: usize, indices: &[usize]| -> u32 {
+            let values: Vec<Value> = indices
+                .iter()
+                .map(|&idx| {
+                    graph
+                        .decode_field(state_id, idx)
+                        .expect("state_id and common field index are in bounds")
+                })
+                .collect();
+            let key: Vec<CanonicalValue> =
+                values.iter().map(|v| CanonicalValue::from_ir(prog, v)).collect();
+            if let Some(&id) = table.get(&key) {
+                return id;
+            }
+            let id = label_predicates.len() as u32;
+            let pred = common
+                .names
+                .iter()
+                .zip(&values)
+                .map(|(name, val)| format!("{name} == {}", val.show(prog)))
+                .collect::<Vec<_>>()
+                .join(" && ");
+            label_predicates.push(pred);
+            table.insert(key, id);
+            id
+        };
 
-    let a_labels = states_a.iter().map(|s| intern(prog_a, s, &common.a_indices)).collect();
-    let b_labels = states_b.iter().map(|s| intern(prog_b, s, &common.b_indices)).collect();
+    let a_labels = (0..graph_a.state_count())
+        .map(|id| intern(prog_a, graph_a, id, &common.a_indices))
+        .collect();
+    let b_labels = (0..graph_b.state_count())
+        .map(|id| intern(prog_b, graph_b, id, &common.b_indices))
+        .collect();
 
     ProjectedLabels { a_labels, b_labels, label_predicates }
 }
