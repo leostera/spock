@@ -305,6 +305,34 @@ impl<'s> Heap<'s> {
         }
     }
 
+    /// Saturating magnitude sum `mag + |x|` for `try_set_fold_loop`: returns the sum if it fits
+    /// in `0..=i64::MAX`, or `-1` as a saturated sentinel. Never errors.
+    pub fn add_mag(&mut self, mag: Word, x: Word) -> Word {
+        let m = self.as_int(mag);
+        if m < 0 {
+            return Word::int(-1);
+        }
+        let ax = self.as_int(x).unsigned_abs();
+        match (m as u64).checked_add(ax) {
+            Some(sum) if sum <= i64::MAX as u64 => self.int(sum as i64),
+            _ => Word::int(-1),
+        }
+    }
+
+    /// Saturating magnitude product `mag * max(|x|, 1)` for `try_set_fold_loop`: returns the
+    /// product if it fits in `1..=i64::MAX`, or `-1` as a saturated sentinel. Never errors.
+    pub fn mul_mag(&mut self, mag: Word, x: Word) -> Word {
+        let m = self.as_int(mag);
+        if m < 0 {
+            return Word::int(-1);
+        }
+        let ax = self.as_int(x).unsigned_abs().max(1);
+        match (m as u64).checked_mul(ax) {
+            Some(prod) if prod <= i64::MAX as u64 => self.int(prod as i64),
+            _ => Word::int(-1),
+        }
+    }
+
     /// `a` as a `Nat`: the same word, an error if it is negative. Never clamped or wrapped.
     pub fn to_nat(&self, a: Word) -> Result<Word> {
         match self.as_int(a) {

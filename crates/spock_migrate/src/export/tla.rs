@@ -9,7 +9,7 @@ use spock_ir::{
     UnOp,
 };
 
-use super::{ExportResult, ExportTarget, clean_ident, pascal_ident};
+use super::{ExportResult, ExportTarget, Predicate, clean_ident, pascal_ident};
 
 const TLA_RESERVED: &[&str] = &[
     "ASSUME",
@@ -94,6 +94,8 @@ struct TlaEmitter<'a> {
     state_fields: Vec<Field>,
     var_names: Vec<String>,
     fn_names: BTreeMap<FnId, String>,
+    roles: BTreeMap<FnId, Predicate>,
+    explicit: BTreeMap<FnId, String>,
     action_names: BTreeMap<ActionId, String>,
     const_names: BTreeMap<ConstId, String>,
     atom_type_names: BTreeMap<TypeId, String>,
@@ -158,11 +160,22 @@ pub fn emit_tla(program: &Program, module_name: &str) -> ExportResult {
         }
     }
 
+    let roles = super::predicates(program);
+    let explicit = super::called_predicates(program, &roles)
+        .into_iter()
+        .map(|fid| {
+            let name = alloc_name(&mut used_names, &format!("{}At", fn_names[&fid]));
+            (fid, name)
+        })
+        .collect();
+
     let mut e = TlaEmitter {
         program,
         state_fields,
         var_names,
         fn_names,
+        roles,
+        explicit,
         action_names,
         const_names,
         atom_type_names,
@@ -347,47 +360,14 @@ impl<'a> TlaEmitter<'a> {
 
         // 2. Pure functions (skipping functions only used as direct state predicates? Keep all
         //    so invariants, step_properties, constraints, view, and helpers are all defined!)
-        let state_ty = self.find_state_ty();
         for (i, f) in self.program.fns.iter().enumerate() {
             let fid = FnId(i as u32);
+            if let Some(name) = self.explicit.get(&fid).cloned() {
+                self.emit_function(&mut s, f, &name, None);
+            }
             let name = self.fn_names[&fid].clone();
-            let (is_state_pred, is_step_pred) = self.classify_fn_role(fid, f, state_ty);
-            let mut bindings = BTreeMap::new();
-            let mut param_names = Vec::new();
-            for (p_idx, local) in f.locals.iter().enumerate().take(f.params as usize) {
-                let lid = LocalId(p_idx as u32);
-                if p_idx == 0 && (is_state_pred || is_step_pred) {
-                    bindings.insert(lid, StateBinding::Current);
-                } else if p_idx == 1 && is_step_pred {
-                    bindings.insert(lid, StateBinding::Primed);
-                } else {
-                    let mut pname = self.local_name(local, lid);
-                    if param_names.contains(&pname) {
-                        pname = format!("{pname}_{}", lid.0);
-                        bindings.insert(lid, StateBinding::Exact(pname.clone()));
-                    }
-                    param_names.push(pname);
-                }
-            }
-
-            if f.recursive {
-                let unders = vec!["_"; param_names.len()].join(", ");
-                if param_names.is_empty() {
-                    let _ = writeln!(s, "RECURSIVE {name}");
-                } else {
-                    let _ = writeln!(s, "RECURSIVE {name}({unders})");
-                }
-            }
-
-            let body_str = self.emit_expr(&f.body, &f.locals, &bindings);
-            if param_names.is_empty() {
-                let _ = writeln!(s, "{name} == {body_str}");
-            } else {
-                let _ = writeln!(s, "{name}({}) == {body_str}", param_names.join(", "));
-            }
-            let _ = writeln!(s);
+            self.emit_function(&mut s, f, &name, self.roles.get(&fid).copied());
         }
-
         // 3. Assumptions (`ASSUME ...`)
         for &fid in &self.program.model.assumptions {
             let fname = &self.fn_names[&fid];
@@ -540,32 +520,41 @@ impl<'a> TlaEmitter<'a> {
             .map(|i| Ty(i as u32))
     }
 
-    fn classify_fn_role(&self, fid: FnId, f: &Function, state_ty: Option<Ty>) -> (bool, bool) {
-        let is_step = self.program.model.step_properties.contains(&fid)
-            || self.program.model.step_constraints.contains(&fid)
-            || self.program.model.properties.iter().any(|p| temporal_uses_step(&p.formula, fid));
-        if is_step {
-            return (false, true);
+    fn emit_function(&mut self, s: &mut String, f: &Function, name: &str, role: Option<Predicate>) {
+        let mut bindings = BTreeMap::new();
+        let mut param_names = Vec::new();
+        for (p_idx, local) in f.locals.iter().enumerate().take(f.params as usize) {
+            let lid = LocalId(p_idx as u32);
+            if p_idx == 0 && role.is_some() {
+                bindings.insert(lid, StateBinding::Current);
+            } else if p_idx == 1 && role == Some(Predicate::Step) {
+                bindings.insert(lid, StateBinding::Primed);
+            } else {
+                let mut pname = self.local_name(local, lid);
+                if param_names.contains(&pname) {
+                    pname = format!("{pname}_{}", lid.0);
+                    bindings.insert(lid, StateBinding::Exact(pname.clone()));
+                }
+                param_names.push(pname);
+            }
         }
-        let is_state = self.program.model.invariants.contains(&fid)
-            || self.program.model.constraints.contains(&fid)
-            || self.program.model.view == Some(fid)
-            || self.program.model.terminal == Some(fid)
-            || self.program.model.properties.iter().any(|p| temporal_uses_state(&p.formula, fid))
-            || self.program.model.fairness.iter().any(|fr| fr.changes == Some(fid));
-        if is_state {
-            return (true, false);
+
+        if f.recursive {
+            let unders = vec!["_"; param_names.len()].join(", ");
+            if param_names.is_empty() {
+                let _ = writeln!(s, "RECURSIVE {name}");
+            } else {
+                let _ = writeln!(s, "RECURSIVE {name}({unders})");
+            }
         }
-        // Also check if first param is `State` (e.g. helper method on `State` called as `self.foo()`)
-        let first_is_state = f.params >= 1 && Some(f.locals[0].ty) == state_ty;
-        let second_is_state = f.params >= 2 && Some(f.locals[1].ty) == state_ty;
-        if first_is_state && second_is_state {
-            (false, true)
-        } else if first_is_state {
-            (true, false)
+
+        let body_str = self.emit_expr(&f.body, &f.locals, &bindings);
+        if param_names.is_empty() {
+            let _ = writeln!(s, "{name} == {body_str}");
         } else {
-            (false, false)
+            let _ = writeln!(s, "{name}({}) == {body_str}", param_names.join(", "));
         }
+        let _ = writeln!(s);
     }
 
     fn emit_action_def(&mut self, out: &mut String, aid: ActionId, a: &Action, is_init: bool) {
@@ -972,19 +961,10 @@ impl<'a> TlaEmitter<'a> {
             }
             ExprKind::Builtin(b, args) => self.emit_builtin(*b, args, locals, bindings),
             ExprKind::Call(fid, args) => {
-                let fname = self.fn_names[fid].clone();
-                let f = &self.program.fns[fid.index()];
-                let state_ty = self.find_state_ty();
-                let (is_state, is_step) = self.classify_fn_role(*fid, f, state_ty);
-                let skip = if is_step {
-                    2
-                } else if is_state {
-                    1
-                } else {
-                    0
-                };
+                // A prime on the entire call would also prime its other arguments.
+                let fname = self.explicit.get(fid).unwrap_or(&self.fn_names[fid]).clone();
                 let rendered: Vec<String> =
-                    args.iter().skip(skip).map(|a| self.emit_expr(a, locals, bindings)).collect();
+                    args.iter().map(|a| self.emit_expr(a, locals, bindings)).collect();
                 if rendered.is_empty() {
                     fname
                 } else {
@@ -1634,44 +1614,6 @@ fn box_safety(t: &Temporal) -> bool {
                     | Temporal::Any(..)
             )
         }),
-    }
-}
-
-fn temporal_uses_state(t: &Temporal, fid: FnId) -> bool {
-    match t {
-        Temporal::State(id, _) => *id == fid,
-        Temporal::Step(_, _) => false,
-        Temporal::Not(x) | Temporal::Always(x) | Temporal::Eventually(x) => {
-            temporal_uses_state(x, fid)
-        }
-        Temporal::And(xs) | Temporal::Or(xs) => xs.iter().any(|x| temporal_uses_state(x, fid)),
-        Temporal::Implies(a, b) | Temporal::LeadsTo(a, b) | Temporal::Guarantees(a, b) => {
-            temporal_uses_state(a, fid) || temporal_uses_state(b, fid)
-        }
-        Temporal::All(_, _, x)
-        | Temporal::Any(_, _, x)
-        | Temporal::ExistsVar { body: x, .. }
-        | Temporal::ForallVar { body: x, .. } => temporal_uses_state(x, fid),
-        Temporal::Branch(_) | Temporal::Past(_) | Temporal::Probability(_, _) => false,
-    }
-}
-
-fn temporal_uses_step(t: &Temporal, fid: FnId) -> bool {
-    match t {
-        Temporal::Step(id, _) => *id == fid,
-        Temporal::State(_, _) => false,
-        Temporal::Not(x) | Temporal::Always(x) | Temporal::Eventually(x) => {
-            temporal_uses_step(x, fid)
-        }
-        Temporal::And(xs) | Temporal::Or(xs) => xs.iter().any(|x| temporal_uses_step(x, fid)),
-        Temporal::Implies(a, b) | Temporal::LeadsTo(a, b) | Temporal::Guarantees(a, b) => {
-            temporal_uses_step(a, fid) || temporal_uses_step(b, fid)
-        }
-        Temporal::All(_, _, x)
-        | Temporal::Any(_, _, x)
-        | Temporal::ExistsVar { body: x, .. }
-        | Temporal::ForallVar { body: x, .. } => temporal_uses_step(x, fid),
-        Temporal::Branch(_) | Temporal::Past(_) | Temporal::Probability(_, _) => false,
     }
 }
 

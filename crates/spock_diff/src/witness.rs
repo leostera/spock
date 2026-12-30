@@ -21,15 +21,9 @@ const MAX_SUBSET_BFS_NODES: usize = 50_000;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Witness {
     /// A concrete trace reachable in `side` and provably not reachable in the other side.
-    Trace {
-        side: String,
-        trace: Vec<String>,
-    },
+    Trace { side: String, trace: Vec<String> },
     /// A named property or HML modal formula satisfied by `side` and not by the other side.
-    Property {
-        formula: String,
-        side: String,
-    },
+    Property { formula: String, side: String },
 }
 
 /// Evaluation status of a single property on one side.
@@ -168,10 +162,12 @@ pub fn compare_properties(
         if witness.is_none() {
             match (st_a, st_b) {
                 (PropertyStatus::Pass, PropertyStatus::Fail) => {
-                    witness = Some(Witness::Property { formula: name.clone(), side: "a".to_owned() });
+                    witness =
+                        Some(Witness::Property { formula: name.clone(), side: "a".to_owned() });
                 }
                 (PropertyStatus::Fail, PropertyStatus::Pass) => {
-                    witness = Some(Witness::Property { formula: name.clone(), side: "b".to_owned() });
+                    witness =
+                        Some(Witness::Property { formula: name.clone(), side: "b".to_owned() });
                 }
                 _ => {}
             }
@@ -298,12 +294,7 @@ pub fn find_observable_trace_witness(
             let key = (s_next, q_next.clone());
             if visited.insert(key) {
                 let next_id = nodes.len();
-                nodes.push(Node {
-                    s: s_next,
-                    dst_set: q_next,
-                    parent: Some(nid),
-                    len: len + 1,
-                });
+                nodes.push(Node { s: s_next, dst_set: q_next, parent: Some(nid), len: len + 1 });
                 queue.push_back(next_id);
             }
         }
@@ -375,16 +366,10 @@ pub fn find_structural_trace_witness(
 
     // 1. Empty vs non-empty initial states.
     if a.initial_count > 0 && b.initial_count == 0 {
-        return Some(Witness::Trace {
-            side: "a".to_owned(),
-            trace: format_trace(prog_a, a, &[0]),
-        });
+        return Some(Witness::Trace { side: "a".to_owned(), trace: format_trace(prog_a, a, &[0]) });
     }
     if b.initial_count > 0 && a.initial_count == 0 {
-        return Some(Witness::Trace {
-            side: "b".to_owned(),
-            trace: format_trace(prog_b, b, &[0]),
-        });
+        return Some(Witness::Trace { side: "b".to_owned(), trace: format_trace(prog_b, b, &[0]) });
     }
 
     // 2 & 3. Step-by-step exact reachability sets (bounded to max_steps = 256 for speed).

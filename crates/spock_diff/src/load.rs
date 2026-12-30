@@ -63,11 +63,7 @@ struct GitFiles {
 impl Files for GitFiles {
     fn read(&self, path: &str) -> Result<String, String> {
         let p = Path::new(path);
-        let rel = if p.is_absolute() {
-            p.strip_prefix(&self.repo_root).unwrap_or(p)
-        } else {
-            p
-        };
+        let rel = if p.is_absolute() { p.strip_prefix(&self.repo_root).unwrap_or(p) } else { p };
         let rel_str = rel.to_string_lossy().replace('\\', "/");
         if let Ok(content) = git_show(&self.repo_root, &self.rev, &rel_str) {
             return Ok(content);
@@ -121,8 +117,7 @@ pub fn load_side_from_disk(path: &Path, cfg: Option<&Path>) -> InspectedSide {
         match fs::read_to_string(path) {
             Ok(source) => {
                 let root = SourceRoot::infer_on_disk(&display_path).ok();
-                let models =
-                    list_models_in_spock_str(&display_path, &source, root.as_ref(), &Disk);
+                let models = list_models_in_spock_str(&display_path, &source, root.as_ref(), &Disk);
                 InspectedSide {
                     path: display_path,
                     cfg: cfg.map(|p| p.display().to_string()),
@@ -147,19 +142,14 @@ pub fn load_side_from_disk(path: &Path, cfg: Option<&Path>) -> InspectedSide {
 /// Loads a `.spock` or `.tla` file from a git revision `<rev>:<rel_path>`.
 pub fn load_side_from_git(repo_root: &Path, rev: &str, rel_path: &str) -> InspectedSide {
     let display_path = format!("{rev}:{rel_path}");
-    let ext = Path::new(rel_path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let ext =
+        Path::new(rel_path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
 
     match git_show(repo_root, rev, rel_path) {
         Ok(content) => {
             if ext == "tla" {
-                let cfg_rel = Path::new(rel_path)
-                    .with_extension("cfg")
-                    .to_string_lossy()
-                    .replace('\\', "/");
+                let cfg_rel =
+                    Path::new(rel_path).with_extension("cfg").to_string_lossy().replace('\\', "/");
                 let cfg_content = git_show(repo_root, rev, &cfg_rel).ok();
                 let cfg_display = cfg_content.as_ref().map(|_| format!("{rev}:{cfg_rel}"));
                 let opts = MigrateOptions::default();
@@ -189,12 +179,12 @@ pub fn load_side_from_git(repo_root: &Path, rev: &str, rel_path: &str) -> Inspec
                     },
                 }
             } else {
-                let git_files = GitFiles { repo_root: repo_root.to_path_buf(), rev: rev.to_owned() };
+                let git_files =
+                    GitFiles { repo_root: repo_root.to_path_buf(), rev: rev.to_owned() };
                 let full_virtual = repo_root.join(rel_path);
                 let full_str = full_virtual.display().to_string();
                 let root = SourceRoot::infer(&full_str);
-                let models =
-                    list_models_in_spock_str(&full_str, &content, Some(&root), &git_files);
+                let models = list_models_in_spock_str(&full_str, &content, Some(&root), &git_files);
                 InspectedSide {
                     path: display_path,
                     cfg: None,
@@ -227,8 +217,8 @@ pub fn lower_model(side: &InspectedSide, model_name: Option<&str>) -> Result<Loa
         LoadedSource::Absent => Err(format!("side `{}` has no source", side.path)),
         LoadedSource::SpockDisk { disk_path, source } => {
             let path_str = disk_path.display().to_string();
-            let root = SourceRoot::infer_on_disk(&path_str)
-                .map_err(|e| format!("{path_str}: {e}"))?;
+            let root =
+                SourceRoot::infer_on_disk(&path_str).map_err(|e| format!("{path_str}: {e}"))?;
             let loaded = spock_types::load_entry(
                 Entry { path: &path_str, source, root: &root, files: &Disk },
                 model_name,
@@ -459,11 +449,8 @@ pub fn git_changed_specs(repo_root: &Path, base: &str) -> Result<Vec<String>, St
 }
 
 fn collect_spec_path(repo_root: &Path, rel: &str, out: &mut BTreeSet<String>) {
-    let ext = Path::new(rel)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let ext =
+        Path::new(rel).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
         "spock" | "tla" => {
             out.insert(rel.to_owned());

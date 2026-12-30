@@ -1404,7 +1404,9 @@ impl SpockMcpServer {
             }
             (Some(a_raw), Some(b_raw)) => {
                 if args.base.is_some() {
-                    return Err("`base` is only valid in git mode (when `a` and `b` are omitted)".into());
+                    return Err(
+                        "`base` is only valid in git mode (when `a` and `b` are omitted)".into()
+                    );
                 }
                 let a_path = self.resolve_path(a_raw, "a")?;
                 let a_cfg = match &args.a_cfg {

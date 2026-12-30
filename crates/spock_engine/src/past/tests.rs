@@ -116,6 +116,18 @@ fn bitwise_idempotence_without_raw_previous() {
 }
 
 #[test]
+fn bitwise_idempotence_including_prev_distinct() {
+    let nodes = formulas(2, false, true);
+    let roots: Vec<_> = (0..nodes.len()).map(NodeId).collect();
+    let plan = MonitorPlan::new(nodes, &roots).unwrap();
+    all_prefixes(4, |trace| {
+        let bits = observe_prefix(&plan, trace);
+        let same = *trace.last().unwrap();
+        assert_eq!(bits, plan.advance(&bits, UserStep::Stutter, |id| atom(id, same)).unwrap());
+    });
+}
+
+#[test]
 fn prev_distinct_samples_the_last_index_of_the_previous_run() {
     let nodes = vec![Node::Atom(0), Node::Previously(NodeId(0)), Node::PrevDistinct(NodeId(1))];
     let plan = MonitorPlan::new(nodes, &[NodeId(2)]).unwrap();
@@ -211,4 +223,17 @@ fn rejects_bad_dependencies_and_propagates_leaf_failures() {
     assert_eq!(plan.initialize(|_| Err("unavailable")), Err("unavailable"));
     let bits = plan.initialize(|_| Ok::<_, Infallible>(true)).unwrap();
     assert_eq!(plan.advance(&bits, UserStep::Stutter, |_| Err("unavailable")), Err("unavailable"));
+}
+
+#[test]
+#[should_panic]
+fn label_rejects_mismatched_monitor_bits() {
+    let small = MonitorPlan::new(vec![Node::Atom(0)], &[NodeId(0)]).unwrap();
+    let mut nodes = vec![Node::Atom(0)];
+    nodes.extend((0..65).map(|i| Node::Previously(NodeId(i))));
+    let large = MonitorPlan::new(nodes, &[NodeId(65)]).unwrap();
+    // `large_bits` has 2 words while `small` expects 1 word. Slot 0 is in
+    // bounds of `large_bits`, so only the width assertion rejects this call.
+    let large_bits = large.initialize(|_| Ok::<_, Infallible>(true)).unwrap();
+    let _ = small.label(&large_bits, 0);
 }

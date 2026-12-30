@@ -12,7 +12,7 @@ export const NPM_DIRS: Record<(typeof NPM)[number], string> = {
 export const CRATES = [
   "spock_cache", "spock_ir", "spock_syntax", "spock_engine", "spock_smt",
   "spock_types", "spock_check", "spock_gpu", "spock_lint", "spock_lsp",
-  "spock_migrate", "spock_report", "spock-cli", "spock_trace", "tear_spock",
+  "spock_migrate", "spock_report", "spock_diff", "spock-cli", "spock_trace", "tear_spock",
 ] as const;
 // Every target has a release archive. A null vendor directory means GitHub only.
 export const TARGETS = {

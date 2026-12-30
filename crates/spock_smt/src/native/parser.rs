@@ -111,7 +111,7 @@ impl RawParser<'_> {
         }
         let s = String::from_utf8_lossy(&self.src[start..self.pos]).into_owned();
         self.pos += 1;
-        Ok(RawSexp::Atom(s))
+        symbol(s)
     }
 
     fn parse_string_lit(&mut self) -> Result<RawSexp, String> {
@@ -144,8 +144,17 @@ impl RawParser<'_> {
             }
         }
         let s = String::from_utf8_lossy(&self.src[start..self.pos]).into_owned();
-        Ok(RawSexp::Atom(s))
+        symbol(s)
     }
+}
+
+fn symbol(name: String) -> Result<RawSexp, String> {
+    // Reserve NUL for internal identities, even in quoted symbols. String
+    // literals have a separate parser and can still contain any character.
+    if name.contains('\0') {
+        return Err("NUL in SMT symbol".to_owned());
+    }
+    Ok(RawSexp::Atom(name))
 }
 
 /// Decodes SMT-LIB2 2.6 string Unicode escapes (`\u{...}` and `\uXXXX`).
@@ -583,6 +592,20 @@ fn parse_atom(
     Err(format!("undeclared symbol `{a}`"))
 }
 
+/// Substitution and model evaluation use names as keys. Each expansion of a
+/// binder needs its own identity, distinct from every free symbol (including
+/// later declarations). Only lexical lookup uses the original spelling.
+fn bind_local(
+    arena: &mut TermArena,
+    env: &mut FxHashMap<String, TermId>,
+    name: String,
+    sort: SortId,
+) -> (String, SortId) {
+    let identity = format!("\0b{}", arena.num_terms());
+    env.insert(name, arena.mk_var(identity.clone(), sort));
+    (identity, sort)
+}
+
 fn parse_list(
     arena: &mut TermArena,
     items: &[RawSexp],
@@ -693,9 +716,7 @@ fn parse_list(
                 }
                 let vname = pair[0].as_atom().ok_or("bound var must be atom")?.to_owned();
                 let vsort = parse_sort(arena, &pair[1])?;
-                let vterm = arena.mk_var(vname.clone(), vsort);
-                inner_env.insert(vname.clone(), vterm);
-                vars.push((vname, vsort));
+                vars.push(bind_local(arena, &mut inner_env, vname, vsort));
             }
             let (body_sexp, pattern_sexps) = extract_patterns(&rest[1]);
             let mut body = parse_term(arena, body_sexp, &inner_env)?;
@@ -707,11 +728,10 @@ fn parse_list(
                 }
                 patterns.push(group);
             }
-            // Flatten curried same-polarity quantifiers when there is no name collision.
+            // Nested binders already have distinct identities.
             if head == "forall"
                 && let Term::Forall { vars: ivars, body: ibody, patterns: ipats } =
                     arena.term(body).clone()
-                && !ivars.iter().any(|(n, _)| vars.iter().any(|(vn, _)| vn == n))
             {
                 vars.extend(ivars);
                 body = ibody;
@@ -721,7 +741,6 @@ fn parse_list(
             } else if head == "exists"
                 && let Term::Exists { vars: ivars, body: ibody, patterns: ipats } =
                     arena.term(body).clone()
-                && !ivars.iter().any(|(n, _)| vars.iter().any(|(vn, _)| vn == n))
             {
                 vars.extend(ivars);
                 body = ibody;
@@ -751,9 +770,7 @@ fn parse_list(
                 }
                 let vname = pair[0].as_atom().ok_or("lambda var must be atom")?.to_owned();
                 let vsort = parse_sort(arena, &pair[1])?;
-                let vterm = arena.mk_var(vname.clone(), vsort);
-                inner_env.insert(vname.clone(), vterm);
-                vars.push((vname, vsort));
+                vars.push(bind_local(arena, &mut inner_env, vname, vsort));
             }
             let body = parse_term(arena, &rest[1], &inner_env)?;
             let body_sort = arena.term_sort(body);

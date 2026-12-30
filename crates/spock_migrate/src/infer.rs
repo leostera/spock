@@ -2139,6 +2139,34 @@ pub fn render_cfg_val(val: &CfgVal) -> String {
     }
 }
 
+/// Keep a literal map for disjoint model atoms with integer values.
+/// Aliased, computed or repeated keys need the left-biased lowering.
+fn literal_atom_map(expr: &Expr, env: &TypeEnv) -> Option<String> {
+    let mut todo = vec![expr];
+    let mut keys = HashSet::new();
+    let mut entries = Vec::new();
+    while let Some(part) = todo.pop() {
+        match &part.kind {
+            ExprKind::Infix(InfixOp::FuncOverride, left, right) => {
+                todo.push(right);
+                todo.push(left);
+            }
+            ExprKind::Infix(InfixOp::MapTo, k, v)
+                if let ExprKind::Ident(key) = &k.kind
+                    && let ExprKind::Int(value) = v.kind
+                    && env.atom_members.contains_key(key)
+                    && !env.consts.contains_key(key)
+                    && !env.cfg_overrides.contains_key(key)
+                    && keys.insert(key) =>
+            {
+                entries.push(format!("{key} -> {value}"));
+            }
+            _ => return None,
+        }
+    }
+    Some(format!("{{{}}}", entries.join(", ")))
+}
+
 fn render_simple_tla_const(expr: &Expr, defs: &HashMap<String, &OpDef>, env: &TypeEnv) -> String {
     match &expr.kind {
         ExprKind::Int(n) => n.to_string(),
@@ -2176,10 +2204,21 @@ fn render_simple_tla_const(expr: &Expr, defs: &HashMap<String, &OpDef>, env: &Ty
                 format!("[{}]", inner.join(", "))
             }
         }
-        ExprKind::Infix(InfixOp::MapTo, _, _) | ExprKind::Infix(InfixOp::FuncOverride, _, _) => {
-            let mut entries = Vec::new();
-            collect_const_map_entries(expr, defs, env, &mut entries);
-            format!("{{{}}}", entries.join(", "))
+        ExprKind::Infix(InfixOp::MapTo, key, value) => format!(
+            "{{{} -> {}}}",
+            render_simple_tla_const(key, defs, env),
+            render_simple_tla_const(value, defs, env),
+        ),
+        ExprKind::Infix(InfixOp::FuncOverride, left, right) => {
+            if let Some(literal) = literal_atom_map(expr, env) {
+                return literal;
+            }
+            crate::emit::render_function_override(
+                &render_simple_tla_const(left, defs, env),
+                &render_simple_tla_const(right, defs, env),
+                "_override_args",
+                "_k",
+            )
         }
         ExprKind::Infix(InfixOp::Range, lo, hi) => {
             format!(
@@ -2210,28 +2249,6 @@ fn render_simple_tla_const(expr: &Expr, defs: &HashMap<String, &OpDef>, env: &Ty
             )
         }
         _ => "/* TODO: const expr */ 0".into(),
-    }
-}
-
-fn collect_const_map_entries(
-    expr: &Expr,
-    defs: &HashMap<String, &OpDef>,
-    env: &TypeEnv,
-    out: &mut Vec<String>,
-) {
-    match &expr.kind {
-        ExprKind::Infix(InfixOp::MapTo, k, v) => {
-            out.push(format!(
-                "{} -> {}",
-                render_simple_tla_const(k, defs, env),
-                render_simple_tla_const(v, defs, env)
-            ));
-        }
-        ExprKind::Infix(InfixOp::FuncOverride, l, r) => {
-            collect_const_map_entries(l, defs, env, out);
-            collect_const_map_entries(r, defs, env, out);
-        }
-        _ => {}
     }
 }
 
@@ -3092,16 +3109,17 @@ fn type_from_set_expr(
                 return Ty::Enum(ename);
             }
             if items.iter().all(|e| matches!(e.kind, ExprKind::Int(_))) && !items.is_empty() {
-                let ints: Vec<i64> = items
+                let ints: BTreeSet<i64> = items
                     .iter()
                     .filter_map(|e| match e.kind {
                         ExprKind::Int(n) => Some(n),
                         _ => None,
                     })
                     .collect();
-                let min = *ints.iter().min().unwrap();
-                let max = *ints.iter().max().unwrap();
-                if ints.len() >= 2 && (max - min + 1) as usize == ints.len() {
+                let min = *ints.first().unwrap();
+                let max = *ints.last().unwrap();
+                let span = (max as i128) - (min as i128) + 1;
+                if ints.len() >= 2 && span == ints.len() as i128 {
                     return Ty::Range { lo: min.to_string(), hi: max.to_string(), inclusive: true };
                 }
                 return Ty::Int;
@@ -4470,8 +4488,24 @@ fn infer_expr(
                     && !matches!(opt_in, Ty::Sum(sn) if env.find_sum_variant(sn, other).is_some())
                     && matches!(
                         (opt_in, other),
-                        (Ty::Atom(_), Ty::Sum(_) | Ty::Atom(_) | Ty::Alias(_) | Ty::Int | Ty::Nat | Ty::Range { .. } | Ty::Struct(_))
-                            | (Ty::Sum(_) | Ty::Alias(_) | Ty::Int | Ty::Nat | Ty::Range { .. } | Ty::Struct(_), Ty::Atom(_))
+                        (
+                            Ty::Atom(_),
+                            Ty::Sum(_)
+                                | Ty::Atom(_)
+                                | Ty::Alias(_)
+                                | Ty::Int
+                                | Ty::Nat
+                                | Ty::Range { .. }
+                                | Ty::Struct(_)
+                        ) | (
+                            Ty::Sum(_)
+                                | Ty::Alias(_)
+                                | Ty::Int
+                                | Ty::Nat
+                                | Ty::Range { .. }
+                                | Ty::Struct(_),
+                            Ty::Atom(_)
+                        )
                     );
                 if disjoint {
                     let sum = find_or_create_sum_type(opt_in, other, "conditional", env);
@@ -4489,8 +4523,24 @@ fn infer_expr(
                 && !(a.is_int_like() && b.is_int_like())
                 && matches!(
                     (a.as_ref(), b.as_ref()),
-                    (Ty::Atom(_), Ty::Atom(_) | Ty::Alias(_) | Ty::Int | Ty::Nat | Ty::Range { .. } | Ty::Struct(_) | Ty::Sum(_))
-                        | (Ty::Alias(_) | Ty::Int | Ty::Nat | Ty::Range { .. } | Ty::Struct(_) | Ty::Sum(_), Ty::Atom(_))
+                    (
+                        Ty::Atom(_),
+                        Ty::Atom(_)
+                            | Ty::Alias(_)
+                            | Ty::Int
+                            | Ty::Nat
+                            | Ty::Range { .. }
+                            | Ty::Struct(_)
+                            | Ty::Sum(_)
+                    ) | (
+                        Ty::Alias(_)
+                            | Ty::Int
+                            | Ty::Nat
+                            | Ty::Range { .. }
+                            | Ty::Struct(_)
+                            | Ty::Sum(_),
+                        Ty::Atom(_)
+                    )
                 )
             {
                 let sum = find_or_create_sum_type(a, b, "conditional", env);
@@ -5439,6 +5489,20 @@ struct OpClass {
     is_temporal: bool,
     is_step_prop: bool,
     uses_state: bool,
+}
+
+/// A name can hide a successor binding from the syntactic prime check.
+/// Keep ENABLED local to its own witness, as during signature inference.
+pub(super) fn action_argument(module: &TlaModule) -> impl Fn(&Expr) -> bool + use<> {
+    let known = classify_operators(module, &module.variables.iter().cloned().collect());
+    move |expr| {
+        if crate::action::expr_has_prime(expr) {
+            return true;
+        }
+        let mut class = OpClass::default();
+        propagate_calls(expr, &known, &mut class);
+        class.is_action
+    }
 }
 
 fn classify_operators(module: &TlaModule, var_set: &HashSet<String>) -> HashMap<String, OpClass> {

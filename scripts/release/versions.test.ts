@@ -104,13 +104,14 @@ describe("coordinated release version plans", () => {
     expect(new Set(edits.map(edit => edit.path)).size).toBe(edits.length);
   });
 
-  test("updates all 17 source-less lock packages, including unpublished oracle and wasm", () => {
+  test("updates all 18 source-less lock packages, including unpublished oracle and wasm", () => {
     const root = fixture();
     const original = Bun.TOML.parse(read(root, "Cargo.lock")) as { package: Record<string, unknown>[] };
     apply(root, planVersionEdits(root, "0.14.0", "2026-12-08"));
     const lock = Bun.TOML.parse(read(root, "Cargo.lock")) as { package: Record<string, unknown>[] };
     const workspace = lock.package.filter(pkg => pkg.source === undefined);
-    expect(workspace).toHaveLength(17);
+    expect(workspace).toHaveLength(18);
+    expect(workspace.map(pkg => pkg.name)).toContain("spock_diff");
     expect(workspace.map(pkg => pkg.name)).toContain("spock_oracle");
     expect(workspace.map(pkg => pkg.name)).toContain("spock_wasm");
     expect(workspace.every(pkg => pkg.version === "0.14.0")).toBe(true);

@@ -7,7 +7,7 @@ import TypedTLA
 Run `lake build && lake env lean Audit.lean`. Scan the compiled project modules
 rather than a hand-maintained list of public theorem names. Private helper
 theorems and generated declarations are included. The first pass audits the trust
-boundary. The second checks the form of selected temporal examples. Meaningful
+boundary. The second checks the form of selected examples. Meaningful
 hypotheses and faithful models require separate review.
 -/
 
@@ -47,6 +47,10 @@ unfolding the leading local definitions. This check cannot tell whether
 the observations capture every case in the source language. -/
 run_cmd do
   let cases := [
+    (``TypedTLA.sleep_bfs_exact, ``TypedTLA.sleep_two_flags_exact),
+    (``TypedTLA.sleep_bfs_exact, ``TypedTLA.sleep_constraint_writer_unsound),
+    (``TypedTLA.mem_mapsVals, ``TypedTLA.maps_empty_witness),
+    (``TypedTLA.math_int_refines_i64, ``TypedTLA.empty_overflow_region_counterexample),
     (``TypedTLA.tlaWhilePlus_of_safety, ``TypedTLA.whilePlus_progress_counterexample),
     (``TypedTLA.safety_guarantees_iff_monitor, ``TypedTLA.vacuity_requires_definedness),
     (``TypedTLA.guarantees_general_ltl_bfs_iff, ``TypedTLA.guarantees_model_agreement_insufficient),
@@ -61,4 +65,4 @@ run_cmd do
       let goal ← Meta.whnf proof.type
       unless goal.isAppOfArity ``And 2 do
         throwError "{claim}: {witness} must prove a conjunction without premises, got {goal}"
-    logInfo m!"Checked {cases.length} unconditional temporal witnesses."
+    logInfo m!"Checked {cases.length} unconditional witnesses."

@@ -138,10 +138,7 @@ fn heterogeneous_mixed_arity_tuple_union_infers_disjoint_sum_without_diagnostics
 
     // Insert keeps its concrete 3-tuple parameter so call sites unwrap from the sum.
     assert_eq!(env.ops["Insert"].params, vec![("element".to_string(), write_tuple.clone())]);
-    assert_eq!(
-        env.ops["InsertWithMaxSize"].params,
-        vec![("element".to_string(), write_tuple)]
-    );
+    assert_eq!(env.ops["InsertWithMaxSize"].params, vec![("element".to_string(), write_tuple)]);
 
     let out = migrate_str(
         BOUNDED_COLLECTION_TLA,

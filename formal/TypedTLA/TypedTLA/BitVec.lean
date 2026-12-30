@@ -276,7 +276,8 @@ def inFixedRange (s : Signedness) (w : IntWidth) (n : Int) : Prop :=
 For every `(sign, width)` (`u8..u64`, `i8..i64`), whenever a fixed-width transition system
 `(I_bv, R_bv)` agrees with its mathematical-integer abstraction `(I_Z, R_Z)` on all
 overflow-free states (`NoOverflow`), every safety invariant proved on `(I_Z, R_Z)` holds
-on all overflow-free executions of `(I_bv, R_bv)`. -/
+on all overflow-free executions of `(I_bv, R_bv)`. Generic, as `math_int_refines_i64`: the
+agreement of the fixed-width and `Int` systems is a hypothesis, not discharged here. -/
 theorem math_int_refines_bv {S : Type} (sign : Signedness) (width : IntWidth)
     {I_Z I_bv Inv : S → Prop} {R_Z R_bv : S → S → Prop}
     (proj : S → Int)

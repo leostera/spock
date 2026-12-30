@@ -2257,6 +2257,9 @@ impl<'a> LowerCtx<'a> {
                 for (yg, ysym) in yields {
                     let saved = guards.len();
                     guards.extend(yg.into_iter().map(PreStep::Guard));
+                    // A bind evaluates the yielded state before the continuation. A
+                    // later guard can discard it without reading a failing update.
+                    guards.extend(self.error_checks(&ysym).into_iter().map(PreStep::Guard));
                     let mut env2 = env.to_vec();
                     env2[local.index()] = Some(Rc::new(ysym));
                     self.lower_step(then, &env2, action_name, guards, out)?;
@@ -8869,6 +8872,8 @@ impl<'a> LowerCtx<'a> {
                 for (yg, ys) in inner {
                     let saved = guards.len();
                     guards.extend(yg);
+                    // Nested binds have the same evaluation order as lower_step.
+                    guards.extend(self.error_checks(&ys));
                     let mut env2 = env.to_vec();
                     env2[local.index()] = Some(Rc::new(ys));
                     self.collect_step_yields(then, &env2, guards, out)?;

@@ -275,11 +275,7 @@ fn git_mode_detects_modified_staged_untracked_and_committed_specs() {
     let root = dir.path();
 
     let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .current_dir(root)
-            .args(args)
-            .output()
-            .expect("run git");
+        let out = Command::new("git").current_dir(root).args(args).output().expect("run git");
         assert!(
             out.status.success(),
             "git {:?} failed: {}",
@@ -324,7 +320,9 @@ fn git_mode_detects_modified_staged_untracked_and_committed_specs() {
     assert_eq!(by_b_path("specs/b.spock").verdict, Verdict::Differs);
     assert!(matches!(by_b_path("specs/b.spock").witness, Some(Witness::Trace { .. })));
     assert_eq!(by_b_path("specs/c.spock").verdict, Verdict::Differs);
-    assert!(matches!(by_b_path("specs/c.spock").witness, Some(Witness::Trace { ref side, .. }) if side == "b"));
+    assert!(
+        matches!(by_b_path("specs/c.spock").witness, Some(Witness::Trace { ref side, .. }) if side == "b")
+    );
     assert_eq!(worst_exit_code(&reports), 3);
 }
 
@@ -373,12 +371,16 @@ model m {
     assert!(beh.a.truncated);
     assert!(beh.b.truncated);
     assert!(
-        r.notes.iter().any(|n| n.contains("side a") && n.contains("choose") && n.contains("post-violation")),
+        r.notes
+            .iter()
+            .any(|n| n.contains("side a") && n.contains("choose") && n.contains("post-violation")),
         "expected side a post-violation choose note, got {:?}",
         r.notes
     );
     assert!(
-        r.notes.iter().any(|n| n.contains("side b") && n.contains("choose") && n.contains("post-violation")),
+        r.notes
+            .iter()
+            .any(|n| n.contains("side b") && n.contains("choose") && n.contains("post-violation")),
         "expected side b post-violation choose note, got {:?}",
         r.notes
     );
@@ -500,7 +502,9 @@ fn truncated_isomorphic_prefixes_note_while_staying_unknown() {
     assert_eq!(worst_exit_code(&reports), 15);
     assert!(r.witness.is_none());
     assert!(
-        r.notes.iter().any(|n| n.contains("explored prefixes (3 states each) are isomorphic up to renaming; verdict stays unknown")),
+        r.notes.iter().any(|n| n.contains(
+            "explored prefixes (3 states each) are isomorphic up to renaming; verdict stays unknown"
+        )),
         "expected isomorphic-prefix note, got {:?}",
         r.notes
     );

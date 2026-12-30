@@ -12,9 +12,7 @@ fn spock() -> Command {
 }
 
 fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../spock_diff/tests/fixtures")
-        .join(name)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../spock_diff/tests/fixtures").join(name)
 }
 
 #[test]
@@ -145,11 +143,7 @@ fn cli_git_mode_in_scratch_repo() {
     // Modify counter.spock in working tree (no positional args -> default git mode uses HEAD).
     fs::write(root.join("counter.spock"), &guard_src).unwrap();
 
-    let out = spock()
-        .current_dir(root)
-        .args(["diff", "--json"])
-        .output()
-        .unwrap();
+    let out = spock().current_dir(root).args(["diff", "--json"]).output().unwrap();
     assert_eq!(out.status.code(), Some(3), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
         .lines()

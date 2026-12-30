@@ -182,6 +182,7 @@ impl<A> MonitorPlan<A> {
     /// Read a designated root by its position in the plan's `roots` list.
     /// `bits` must come from this plan.
     pub(crate) fn label(&self, bits: &MonitorBits, root: usize) -> Option<bool> {
+        assert_eq!(bits.words().len(), self.bit_count.div_ceil(64));
         self.roots.get(root).map(|&slot| bits.get(slot))
     }
 

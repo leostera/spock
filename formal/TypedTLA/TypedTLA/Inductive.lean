@@ -847,8 +847,9 @@ theorem wd_inv_sound {S : Type}
   exact ⟨h.1, h.2.1, ob.stepWd s h, h.2.2, ob.invWd s h, ob.safe s ⟨h.1, h.2.1⟩⟩
 
 /-- **Theorem 4.3 (Soundness of Two-Stage Premise Strengthening):**
-Discharging a verification condition without the `wd(Ind)(s)` premise strictly implies
-the full `wd(Ind)(s)`-guarded obligation. -/
+Discharging a verification condition without the `wd(Ind)(s)` premise implies
+the full `wd(Ind)(s)`-guarded obligation. This is weakening of a premise and holds for any
+three predicates. The proof uses no facts about `wd`. -/
 theorem two_stage_strengthening_sound {S : Type}
     (TypeOK Ind wdInd : S → Prop) (ψ : S → S → Prop)
     (hStrong : ∀ s s', TypeOK s ∧ Ind s → ψ s s') :
@@ -886,7 +887,12 @@ def inI64 (n : Int) : Prop := -(2 ^ 63 : Int) ≤ n ∧ n ≤ (2 ^ 63 : Int) - 1
 /-- **Theorem 4.6 (Refinement of Overflow-Free `M_I64` by `M_Z`):**
 Whenever an `I64` transition system coincides with `M_Z` on all overflow-free states
 (`NoOverflow`), every overflow-free `I64` execution is reachable in `M_Z`; hence any
-safety invariant proved over `M_Z` holds on every overflow-free `I64` execution. -/
+safety invariant proved over `M_Z` holds on every overflow-free `I64` execution.
+
+This generic lemma takes arbitrary `I_64`, `R_64` and `NoOverflow`. The hypothesis
+`hStepAgree` requires the i64 steps to agree with the `Int` steps where nothing overflows.
+With `NoOverflow := fun _ => False` both agreement hypotheses
+hold for any machine system, but the theorem can then certify no nonempty trace. -/
 theorem math_int_refines_i64 {S : Type}
     {I_Z I_64 Inv NoOverflow : S → Prop} {R_Z R_64 : S → S → Prop}
     (hInitAgree : ∀ s, I_64 s → NoOverflow s → I_Z s)
@@ -924,5 +930,29 @@ theorem math_int_refines_i64 {S : Type}
   intro s hs
   rcases List.getElem_of_mem hs with ⟨i, hi, rfl⟩
   exact hSafeZ _ (hReachIdx i hi)
+
+/-- A machine can take a step to an unsafe state even though both agreement obligations
+hold on an empty overflow-free region. The abstract system has the same initial state
+and only stutters. The missing premise is coverage of the concrete trace. -/
+theorem empty_overflow_region_counterexample :
+    let init := fun s : Bool => s = false
+    let machine := fun s t : Bool => s = false ∧ t = true
+    let math := fun _ _ : Bool => False
+    let safe := fun s : Bool => s = false
+    let region := fun _ : Bool => False
+    (∀ s, init s → region s → init s) ∧
+    (∀ s t, machine s t → region s → region t → math s t) ∧
+    (∀ s, Reachable init math s → safe s) ∧
+    Reachable init machine true ∧ ¬ safe true := by
+  intro init machine math safe region
+  refine ⟨fun _ h _ => h, fun _ _ _ h _ => h, ?_,
+    .step (.init (s := false) rfl) (.inl ⟨rfl, rfl⟩), by decide⟩
+  intro s h
+  induction h with
+  | init h => exact h
+  | step _ hs ih =>
+      rcases hs with h | rfl
+      · exact h.elim
+      · exact ih
 
 end TypedTLA

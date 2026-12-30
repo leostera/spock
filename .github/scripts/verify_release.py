@@ -37,7 +37,7 @@ TARGETS = NPM_TARGETS | GNU_TARGETS
 ARCHIVES = {f"spock-{t}.{'zip' if 'windows' in t else 'tar.gz'}" for t in TARGETS}
 SUMS = "SHA256SUMS.txt"
 NPM = ("spock-cli", "vitest-spock", "tear-spock")
-CRATES = ("spock-cli", "spock_cache", "spock_check", "spock_engine", "spock_gpu",
+CRATES = ("spock-cli", "spock_cache", "spock_check", "spock_diff", "spock_engine", "spock_gpu",
           "spock_ir", "spock_lint", "spock_lsp", "spock_migrate", "spock_report", "spock_smt",
           "spock_syntax", "spock_trace", "spock_types", "tear_spock")
 MIB = 1024 * 1024

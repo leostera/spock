@@ -11,6 +11,7 @@ Update(v) == /\ x' = v /\ UNCHANGED z
 Forward(v) == Update(v + 1)
 Step == Forward(x)
 Twice == Step
+Wrap(stmt) == stmt /\ y' = x'
 Next == {next}
 Consistent == x = y /\ z = 3 /\ x <= 2
 ===="
@@ -44,4 +45,11 @@ fn nested_action_calls_bind_one_shared_successor() {
 #[test]
 fn caller_guards_still_disable_undefined_arguments() {
     run(r"(x < 2 /\ Forward(x + 0 \div (2 - x)) /\ y' = x') \/ (x = 2 /\ UNCHANGED <<x,y,z>>)");
+}
+
+#[test]
+fn action_arguments_share_the_wrappers_successor() {
+    // Like LangGraphHarness's DQ(guards /\ Resolve(t, res)).
+    run(r"Wrap(x < 2 /\ Forward(x)) \/ (x = 2 /\ UNCHANGED <<x,y,z>>)");
+    run(r"Wrap(x < 2 /\ Twice) \/ (x = 2 /\ UNCHANGED <<x,y,z>>)");
 }

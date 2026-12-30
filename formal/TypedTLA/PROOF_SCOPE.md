@@ -57,7 +57,9 @@ sections with RFD0001 and the [compiled engine](../../docs/rfds/RFD0004-compiled
   unreachable states. `reachable_wd_induction` permits current definedness when proving
   successor definedness. The abstract predicates must still be connected to the
   [generated obligations](../../docs/rfds/RFD0009-contracts-and-proofs.md).
-  `math_int_refines_i64` takes overflow freedom and initial and transition agreement as inputs.
+  `math_int_refines_i64` assumes overflow freedom and initial and transition agreement.
+  In `empty_overflow_region_counterexample`, both agreement obligations hold trivially
+  because the region is empty, even though the concrete system violates the invariant.
 * [EPR](TypedTLA/EPR.lean) decides satisfiability for the encoded function-free, sorted,
   existential-universal fragment with nonempty carriers. The proof starts with the matrix.
   The source-to-matrix translation of maps, domains, records and definedness obligations
@@ -90,6 +92,13 @@ sections with RFD0001 and the [compiled engine](../../docs/rfds/RFD0004-compiled
   dependencies and the cycle condition. Mask independence requires frame and read determinacy.
   The four-to-three-state example demonstrates actual reduction. General shortest-path
   preservation and validation of the computed masks remain outside the proof.
+
+* [SleepSets](TypedTLA/SleepSets.lean) compares two sequential breadth-first searches
+  over deterministic action instances. Under closure, preservation of state constraints
+  by sleepers, and commutation, both searches have identical discovery order, parent
+  marks and generated counts after each expansion. Sleeping a constraint writer can
+  lose a reachable state. This model leaves runtime footprint inference, parallel level
+  barriers and any connection to the Rust engine unproved.
 
 ## Temporal and probabilistic reasoning
 
@@ -269,6 +278,12 @@ exhaustion.
   a shortest witness assumes no earlier witness. The proof excludes arbitrary step-property
   preservation and leaves queue ordering and [probe generation](../../docs/rfds/RFD0016-test-generation.md)
   to the checker.
+* [CollectionDomains](TypedTLA/CollectionDomains.lean) characterizes membership for
+  union, powersets and total maps over finite lists. The empty domain has one map
+  even if the codomain is empty. The size-first powerset and the GPU mask model
+  select the same sublists. They may enumerate them in different orders. Interpreting
+  the lists as sets and maps requires canonical inputs with distinct keys. These
+  theorems leave representation limits and evaluation order to the implementation.
 * [GpuLowering](TypedTLA/GpuLowering.lean) proves the balanced Boolean fold preserves
   short-circuit results, including errors. Wide-set packing preserves the input **masked**
   by the supplied possible bits. If analysis drops bit zero of a singleton mask, a live

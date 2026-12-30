@@ -9,7 +9,7 @@ use spock_ir::{
     UnOp,
 };
 
-use super::{ExportResult, ExportTarget, clean_ident};
+use super::{ExportResult, ExportTarget, Predicate, clean_ident};
 
 const QUINT_RESERVED: &[&str] = &[
     "module",
@@ -73,6 +73,8 @@ struct QuintEmitter<'a> {
     var_names: Vec<String>,
     type_names: BTreeMap<TypeId, String>,
     fn_names: BTreeMap<FnId, String>,
+    roles: BTreeMap<FnId, Predicate>,
+    explicit: BTreeMap<FnId, String>,
     action_names: BTreeMap<ActionId, String>,
     const_names: BTreeMap<ConstId, String>,
     warnings: Vec<String>,
@@ -126,12 +128,23 @@ pub fn emit_quint(program: &Program, module_name: &str) -> ExportResult {
         }
     }
 
+    let roles = super::predicates(program);
+    let explicit = super::called_predicates(program, &roles)
+        .into_iter()
+        .map(|fid| {
+            let name = alloc_name(&mut used, &format!("{}_at", fn_names[&fid]));
+            (fid, name)
+        })
+        .collect();
+
     let mut e = QuintEmitter {
         program,
         state_fields,
         var_names,
         type_names,
         fn_names,
+        roles,
+        explicit,
         action_names,
         const_names,
         warnings: Vec::new(),
@@ -253,42 +266,13 @@ impl<'a> QuintEmitter<'a> {
         let _ = writeln!(s);
 
         // 4. Functions & invariants
-        let state_ty = self.find_state_ty();
         for (i, f) in self.program.fns.iter().enumerate() {
             let fid = FnId(i as u32);
+            if let Some(name) = self.explicit.get(&fid).cloned() {
+                self.emit_function(&mut s, f, &name, None);
+            }
             let name = self.fn_names[&fid].clone();
-            let (is_state, is_step) = self.classify_fn_role(fid, f, state_ty);
-            let mut bindings = BTreeMap::new();
-            let mut params = Vec::new();
-            for (p_idx, local) in f.locals.iter().enumerate().take(f.params as usize) {
-                let lid = LocalId(p_idx as u32);
-                if p_idx == 0 && (is_state || is_step) {
-                    bindings.insert(lid, StateBinding::Current);
-                } else {
-                    let pname = self.local_name(local, lid);
-                    let pty = self.quint_type(local.ty);
-                    params.push(format!("{pname}: {pty}"));
-                }
-            }
-            if f.recursive {
-                self.warn(
-                    "recursive_fn",
-                    format!(
-                        "recursive function `{}` exported directly; Quint does not support general recursion (consider replacing with `fold`)",
-                        f.name
-                    ),
-                );
-            }
-            let ret_ty = self.quint_type(f.ret);
-            let body = self.emit_expr(&f.body, &f.locals, &bindings);
-            if is_state && params.is_empty() {
-                let _ = writeln!(s, "  val {name}: {ret_ty} = {body}");
-            } else if params.is_empty() {
-                let _ = writeln!(s, "  pure val {name}: {ret_ty} = {body}");
-            } else {
-                let kw = if is_state || is_step { "def" } else { "pure def" };
-                let _ = writeln!(s, "  {kw} {name}({}): {ret_ty} = {body}", params.join(", "));
-            }
+            self.emit_function(&mut s, f, &name, self.roles.get(&fid).copied());
         }
         if !self.program.fns.is_empty() {
             let _ = writeln!(s);
@@ -683,19 +667,10 @@ impl<'a> QuintEmitter<'a> {
             }
             ExprKind::Builtin(b, args) => self.emit_builtin(*b, args, locals, bindings),
             ExprKind::Call(fid, args) => {
-                let fname = self.fn_names[fid].clone();
-                let f = &self.program.fns[fid.index()];
-                let state_ty = self.find_state_ty();
-                let (is_state, is_step) = self.classify_fn_role(*fid, f, state_ty);
-                let skip = if is_step {
-                    2
-                } else if is_state {
-                    1
-                } else {
-                    0
-                };
+                // A prime on the entire call would also prime its other arguments.
+                let fname = self.explicit.get(fid).unwrap_or(&self.fn_names[fid]).clone();
                 let rendered: Vec<String> =
-                    args.iter().skip(skip).map(|a| self.emit_expr(a, locals, bindings)).collect();
+                    args.iter().map(|a| self.emit_expr(a, locals, bindings)).collect();
                 if rendered.is_empty() {
                     fname
                 } else {
@@ -1191,27 +1166,37 @@ impl<'a> QuintEmitter<'a> {
             .map(|i| Ty(i as u32))
     }
 
-    fn classify_fn_role(&self, fid: FnId, f: &Function, state_ty: Option<Ty>) -> (bool, bool) {
-        let is_step = self.program.model.step_properties.contains(&fid)
-            || self.program.model.step_constraints.contains(&fid);
-        if is_step {
-            return (false, true);
+    fn emit_function(&mut self, s: &mut String, f: &Function, name: &str, role: Option<Predicate>) {
+        let mut bindings = BTreeMap::new();
+        let mut params = Vec::new();
+        for (p_idx, local) in f.locals.iter().enumerate().take(f.params as usize) {
+            let lid = LocalId(p_idx as u32);
+            if p_idx == 0 && role.is_some() {
+                bindings.insert(lid, StateBinding::Current);
+            } else {
+                let pname = self.local_name(local, lid);
+                let pty = self.quint_type(local.ty);
+                params.push(format!("{pname}: {pty}"));
+            }
         }
-        let is_state = self.program.model.invariants.contains(&fid)
-            || self.program.model.constraints.contains(&fid)
-            || self.program.model.view == Some(fid)
-            || self.program.model.terminal == Some(fid);
-        if is_state {
-            return (true, false);
+        if f.recursive {
+            self.warn(
+                    "recursive_fn",
+                    format!(
+                        "recursive function `{}` exported directly; Quint does not support general recursion (consider replacing with `fold`)",
+                        f.name
+                    ),
+                );
         }
-        let first_is_state = f.params >= 1 && Some(f.locals[0].ty) == state_ty;
-        let second_is_state = f.params >= 2 && Some(f.locals[1].ty) == state_ty;
-        if first_is_state && second_is_state {
-            (false, true)
-        } else if first_is_state {
-            (true, false)
+        let ret_ty = self.quint_type(f.ret);
+        let body = self.emit_expr(&f.body, &f.locals, &bindings);
+        if role.is_some() && params.is_empty() {
+            let _ = writeln!(s, "  val {name}: {ret_ty} = {body}");
+        } else if params.is_empty() {
+            let _ = writeln!(s, "  pure val {name}: {ret_ty} = {body}");
         } else {
-            (false, false)
+            let kw = if role.is_some() { "def" } else { "pure def" };
+            let _ = writeln!(s, "  {kw} {name}({}): {ret_ty} = {body}", params.join(", "));
         }
     }
 

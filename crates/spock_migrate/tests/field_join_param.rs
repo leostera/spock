@@ -11,8 +11,9 @@ fn durable_handles_helper_parameter_unifies_with_widened_record_field() {
     let cfg = dir.join("DurableHandlesMin.cfg");
 
     for optimize in [true, false] {
-        let migrated = migrate_file(&tla, Some(&cfg), &MigrateOptions { optimize, ..Default::default() })
-            .expect("migrate_file should succeed on DurableHandlesMin");
+        let migrated =
+            migrate_file(&tla, Some(&cfg), &MigrateOptions { optimize, ..Default::default() })
+                .expect("migrate_file should succeed on DurableHandlesMin");
         assert!(
             migrated.typecheck_errors.is_empty(),
             "typecheck errors (optimize={optimize}): {:?}\n{}",
@@ -36,7 +37,12 @@ fn durable_handles_helper_parameter_unifies_with_widened_record_field() {
                     name.ends_with("inv") || name.ends_with("Inv"),
                     "expected Inv violation, got {name}"
                 );
-                assert_eq!(trace.len(), 3, "expected shortest 3-state counterexample, got {}", trace.len());
+                assert_eq!(
+                    trace.len(),
+                    3,
+                    "expected shortest 3-state counterexample, got {}",
+                    trace.len()
+                );
             }
             other => panic!(
                 "expected Inv violation (optimize={optimize}), got {other:?}\n{}",

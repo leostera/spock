@@ -2288,6 +2288,107 @@ impl CombinedTheory {
         added
     }
 
+    /// A model can collapse two keys that congruence closure kept separate.
+    /// Ask the theories to decide equality for those keys. Either the reads
+    /// agree, or a distinguishing field or array index must exist.
+    fn refine_extensional_keys(&mut self, model: &Model, sat: &mut CdclT) -> bool {
+        #[derive(Hash, PartialEq, Eq)]
+        enum Table<'a> {
+            Reads(NodeId),
+            Applications(&'a str),
+        }
+
+        fn contains_array(value: &ModelVal) -> bool {
+            match value {
+                ModelVal::Array { .. } | ModelVal::Lambda { .. } => true,
+                ModelVal::Datatype { args, .. } | ModelVal::Seq(_, args) => {
+                    args.iter().any(contains_array)
+                }
+                _ => false,
+            }
+        }
+
+        // Compare concrete scalar fields first. Different representations of
+        // the same array (including pointwise lambdas) can look unequal here.
+        fn may_coincide(x: &ModelVal, y: &ModelVal) -> bool {
+            match (x, y) {
+                (ModelVal::Array { .. } | ModelVal::Lambda { .. }, _) => true,
+                (
+                    ModelVal::Datatype { ctor: c1, args: a },
+                    ModelVal::Datatype { ctor: c2, args: b },
+                ) => c1 == c2 && a.iter().zip(b).all(|(u, v)| may_coincide(u, v)),
+                (ModelVal::Seq(_, a), ModelVal::Seq(_, b)) => {
+                    a.len() == b.len() && a.iter().zip(b).all(|(u, v)| may_coincide(u, v))
+                }
+                _ => x == y,
+            }
+        }
+
+        let mut tables: FxHashMap<Table<'_>, Vec<(TermId, &[TermId])>> = FxHashMap::default();
+        let mut pending = FxHashSet::default();
+        for &term in &self.registered_terms {
+            let (table, args) = match self.arena.term(term) {
+                Term::Select(base, key) => {
+                    let Some(node) = self.euf.node_of(*base) else { continue };
+                    (Table::Reads(self.euf.find(node)), std::slice::from_ref(key))
+                }
+                Term::App { func, args, .. }
+                    if !self.arena.ctor_lookup.contains_key(func)
+                        && !self.arena.selector_lookup.contains_key(func) =>
+                {
+                    (Table::Applications(func), args.as_slice())
+                }
+                _ => continue,
+            };
+            let values = &model.term_vals;
+            if !args.iter().any(|key| values.get(key).is_some_and(contains_array)) {
+                continue;
+            }
+            let entries = tables.entry(table).or_default();
+            for &(prev, keys) in entries.iter() {
+                if values.get(&prev) == values.get(&term)
+                    || args.len() != keys.len()
+                    || !args.iter().zip(keys).all(|(a, b)| {
+                        a == b
+                            || self.arena.term_sort(*a) == self.arena.term_sort(*b)
+                                && values
+                                    .get(a)
+                                    .zip(values.get(b))
+                                    .is_some_and(|(x, y)| may_coincide(x, y))
+                    })
+                {
+                    continue;
+                }
+                for (&a, &b) in args.iter().zip(keys) {
+                    let pair = (a.min(b), a.max(b));
+                    if a != b
+                        && !self.eq_to_lit.contains_key(&pair)
+                        && let (Some(na), Some(nb)) = (self.euf.node_of(a), self.euf.node_of(b))
+                        && !self.euf.are_equal(na, nb)
+                    {
+                        pending.insert(pair);
+                    }
+                }
+            }
+            entries.push((term, args));
+        }
+        if pending.is_empty() {
+            return false;
+        }
+        // The candidate only guides which interface atoms to introduce.
+        // As in numeric MBTC, neither polarity is assumed, so the split
+        // remains valid even after backtracking or popping an SMT scope.
+        let mut pending: Vec<_> = pending.into_iter().collect();
+        pending.sort_unstable();
+        sat.reset_to_root(self);
+        let mut sink = InitSink(sat);
+        for (a, b) in pending {
+            let eq = self.encode_eq(a, b, &mut sink);
+            sink.add_clause(vec![eq, eq.not()], TheoryLemmaKind::TheoryCombination);
+        }
+        true
+    }
+
     /// Model-Based Theory Combination (MBTC) between EUF and LIA/LRA on shared numeric terms
     /// in O(N) time via hash-bucketing by EUF root and by LIA model value.
     fn check_theory_combination(&mut self, sink: &mut DynamicSink<'_, '_>) -> bool {
@@ -2777,6 +2878,10 @@ fn solve_assertions_inner(
                     model.apply_bv_values(&theory.arena, &bv_vals);
                 }
 
+                if !has_active_quants && theory.refine_extensional_keys(&model, &mut sat) {
+                    continue;
+                }
+
                 // Fast path: if there are no active quantifiers or sequence terms and the exact
                 // concrete model already satisfies every assertion under exact evaluation (including
                 // exact `*`/`div`/`mod`), return `Sat` immediately without nonlinear refinement.
@@ -2903,6 +3008,10 @@ fn solve_assertions_inner(
                             &defined_arrays,
                         );
                     }
+                }
+
+                if has_active_quants && theory.refine_extensional_keys(&model, &mut sat) {
+                    continue;
                 }
 
                 // Model-driven sequence/string refinement (concat, extract, extensionality,
@@ -4273,6 +4382,9 @@ impl IncrementalEngine {
                     );
                     if !bv_vals.is_empty() {
                         model.apply_bv_values(&self.theory.arena, &bv_vals);
+                    }
+                    if self.theory.refine_extensional_keys(&model, &mut self.sat) {
+                        continue;
                     }
                     if !self.theory.div_mod_pairs.is_empty() {
                         let arith_lemmas = self.theory.refine_arith_from_model(&model);

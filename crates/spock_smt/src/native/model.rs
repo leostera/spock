@@ -51,6 +51,20 @@ pub enum ModelVal {
     },
 }
 
+/// Decoding can reparse a model lambda in a fresh SMT session to enumerate
+/// its support. Use a legal, non-capturing symbol for both the binder and
+/// its references, keeping the internal identity for model evaluation.
+fn binder_atom(arena: &TermArena, var: &str) -> Sexp {
+    let Some(id) = var.strip_prefix('\0') else {
+        return Sexp::Atom(var.to_owned());
+    };
+    let mut name = format!("__spock_{id}");
+    while arena.funcs.contains_key(&name) || arena.defined_funs.contains_key(&name) {
+        name.push('!');
+    }
+    Sexp::Atom(name)
+}
+
 impl ModelVal {
     /// Formats this value as an SMT-LIB2 `Sexp` directly consumable by `decode.rs`.
     pub fn to_sexp(&self, arena: &TermArena) -> Sexp {
@@ -152,7 +166,7 @@ impl ModelVal {
                 let mut acc = Sexp::List(vec![
                     Sexp::Atom("lambda".to_owned()),
                     Sexp::List(vec![Sexp::List(vec![
-                        Sexp::Atom(var.clone()),
+                        binder_atom(arena, var),
                         sort_to_sexp(arena, *var_sort),
                     ])]),
                     body_sexp.clone(),
@@ -623,7 +637,7 @@ impl Model {
             .iter()
             .filter_map(|(&root, val)| {
                 if let ModelVal::Lambda { var, body_term, .. } = val {
-                    let var_sexp = Sexp::Atom(var.clone());
+                    let var_sexp = binder_atom(arena, var);
                     Some((root, self.term_to_lambda_sexp(arena, *body_term, var, &var_sexp, 0)))
                 } else {
                     None
@@ -1912,7 +1926,7 @@ impl Model {
                 }
                 let (var, var_sort) = vars[0].clone();
                 let body_sexp =
-                    self.term_to_lambda_sexp(arena, *body, &var, &Sexp::Atom(var.clone()), 0);
+                    self.term_to_lambda_sexp(arena, *body, &var, &binder_atom(arena, &var), 0);
                 ModelVal::Lambda {
                     sort: *sort,
                     var,

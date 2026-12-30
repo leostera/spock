@@ -49,10 +49,9 @@ impl HmlFormula {
         match self {
             HmlFormula::True => "true".to_owned(),
             HmlFormula::False => "false".to_owned(),
-            HmlFormula::Label(id) => label_predicates
-                .get(*id as usize)
-                .cloned()
-                .unwrap_or_else(|| format!("label#{id}")),
+            HmlFormula::Label(id) => {
+                label_predicates.get(*id as usize).cloned().unwrap_or_else(|| format!("label#{id}"))
+            }
             HmlFormula::Deadlock => "[] false".to_owned(),
             HmlFormula::Not(inner) => match inner.as_ref() {
                 HmlFormula::Deadlock => "<> true".to_owned(),
@@ -92,9 +91,7 @@ pub fn eval_hml(g: &ExploredGraph, labels: Option<&[u32]>, formula: &HmlFormula)
             None => vec![false; n],
         },
         HmlFormula::Deadlock => g.succs.iter().map(Vec::is_empty).collect(),
-        HmlFormula::Not(inner) => {
-            eval_hml(g, labels, inner).into_iter().map(|b| !b).collect()
-        }
+        HmlFormula::Not(inner) => eval_hml(g, labels, inner).into_iter().map(|b| !b).collect(),
         HmlFormula::And(items) => {
             let mut res = vec![true; n];
             for item in items {
@@ -324,14 +321,14 @@ fn synthesize_hml_witness(
     let b_init_blocks: FxHashSet<u32> =
         (0..b.initial_count).map(|i| final_blocks[na + i]).collect();
 
-    let (target_u, opponent_inits): (usize, Vec<usize>) =
-        if let Some(i) = (0..a.initial_count).find(|&i| !b_init_blocks.contains(&final_blocks[i])) {
-            (i, (0..b.initial_count).map(|j| na + j).collect())
-        } else {
-            let j =
-                (0..b.initial_count).find(|&j| !a_init_blocks.contains(&final_blocks[na + j]))?;
-            (na + j, (0..a.initial_count).collect())
-        };
+    let (target_u, opponent_inits): (usize, Vec<usize>) = if let Some(i) =
+        (0..a.initial_count).find(|&i| !b_init_blocks.contains(&final_blocks[i]))
+    {
+        (i, (0..b.initial_count).map(|j| na + j).collect())
+    } else {
+        let j = (0..b.initial_count).find(|&j| !a_init_blocks.contains(&final_blocks[na + j]))?;
+        (na + j, (0..a.initial_count).collect())
+    };
 
     // Build a conjunction of pairwise distinguishers `dist(target_u, opp)` for each opponent
     // initial state `opp` (deduplicating by opponent's final block).
@@ -383,8 +380,7 @@ fn distinguish_pair(
     }
 
     // Round 0 blocks (initial label + deadlock partition).
-    let init_blocks =
-        round_history.first().map(|(b, _)| b.as_slice()).unwrap_or(final_blocks);
+    let init_blocks = round_history.first().map(|(b, _)| b.as_slice()).unwrap_or(final_blocks);
     if init_blocks[u] != init_blocks[v] {
         return Some(init_block_formulas[init_blocks[u] as usize].clone());
     }
@@ -410,8 +406,7 @@ fn distinguish_pair(
     let v_succ_blocks: FxHashSet<u32> = succs[v].iter().map(|&w| prev_b[w as usize]).collect();
 
     // Case 1: `u` has a successor `u_prime` whose `prev_b` block is NOT reachable from `v`.
-    if let Some(&u_prime) =
-        succs[u].iter().find(|&&w| !v_succ_blocks.contains(&prev_b[w as usize]))
+    if let Some(&u_prime) = succs[u].iter().find(|&&w| !v_succ_blocks.contains(&prev_b[w as usize]))
     {
         let mut sub_conjuncts = Vec::new();
         let mut seen_vb = FxHashSet::default();
@@ -443,8 +438,7 @@ fn distinguish_pair(
 
     // Case 2: `v` has a successor `v_prime` whose `prev_b` block is NOT reachable from `u`.
     // Then `!(distinguish(v, u))` holds at `u` and fails at `v`!
-    if let Some(&v_prime) =
-        succs[v].iter().find(|&&w| !u_succ_blocks.contains(&prev_b[w as usize]))
+    if let Some(&v_prime) = succs[v].iter().find(|&&w| !u_succ_blocks.contains(&prev_b[w as usize]))
     {
         let mut sub_conjuncts = Vec::new();
         let mut seen_ub = FxHashSet::default();
@@ -517,11 +511,8 @@ pub fn check_completed_simulation(
             candidates.push(Vec::new());
             continue;
         };
-        let matching: Vec<u32> = ts
-            .iter()
-            .copied()
-            .filter(|&t| !s_dead || dst.succs[t as usize].is_empty())
-            .collect();
+        let matching: Vec<u32> =
+            ts.iter().copied().filter(|&t| !s_dead || dst.succs[t as usize].is_empty()).collect();
         total_pairs += matching.len();
         if total_pairs > MAX_SIM_PAIRS {
             return None;
@@ -548,7 +539,8 @@ pub fn check_completed_simulation(
                     let t_succs = &dst.succs[t as usize];
                     !src.succs[s].iter().all(|&s_next| {
                         let s_next_u = s_next as usize;
-                        let matched_step = t_succs.iter().any(|&t_next| rel[s_next_u].contains(&t_next));
+                        let matched_step =
+                            t_succs.iter().any(|&t_next| rel[s_next_u].contains(&t_next));
                         if matched_step {
                             return true;
                         }

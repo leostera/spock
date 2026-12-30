@@ -98,3 +98,75 @@ model m {
     assert!(qnt.warnings.iter().any(|w| w.contains("Rational")), "{:?}", qnt.warnings);
     assert!(qnt.warnings.iter().any(|w| w.contains("temporal")), "{:?}", qnt.warnings);
 }
+
+#[test]
+fn next_state_method_uses_its_receiver_in_both_exports() {
+    let src = r#"
+struct State { on: Bool }
+impl State {
+    action init() -> State { State { on: true } }
+    action toggle(self) -> State { Self { on: !self.on } }
+    fn is_on(self) -> Bool { self.on }
+    fn stays_on(self, next: State) -> Bool { !self.is_on() || next.is_on() }
+}
+model light { init = State::init; next = State::toggle; step_properties = [State::stays_on]; }
+"#;
+    let tla = export_spock_str(src, ExportTarget::Tla, &ExportOptions::default()).unwrap();
+    spock_migrate::parse::parse_tla(&tla.code).unwrap();
+    assert!(tla.code.contains("IsOn(self) == (self).on"), "{}", tla.code);
+    assert!(
+        tla.code.contains(r"StaysOn == ((~(IsOn([on |-> on]))) \/ IsOn([on |-> on']))"),
+        "{}",
+        tla.code
+    );
+    assert!(tla.cfg.unwrap().contains("PROPERTY StepProp_StaysOn"));
+    let quint = export_spock_str(src, ExportTarget::Quint, &ExportOptions::default()).unwrap();
+    assert!(
+        quint.code.contains("pure def is_on(self: { on: bool }): bool = (self).on"),
+        "{}",
+        quint.code
+    );
+    assert!(quint.code.contains("not(is_on({ on: on })) or is_on(next_1)"), "{}", quint.code);
+}
+
+#[test]
+fn explicit_receivers_preserve_other_arguments_and_model_predicates() {
+    let src = r#"
+struct State { on: Bool }
+impl State {
+    action init() -> State { State { on: true } }
+    action toggle(self) -> State { Self { on: !self.on } }
+    fn is_on(self) -> Bool { self.on }
+    fn agrees(self, before: Bool) -> Bool { self.is_on() == before }
+    fn same(self, other: State) -> Bool { self.on == other.on }
+    fn both(self, next: State) -> Bool {
+        next.agrees(self.on) && next.same(self) && next.is_on()
+    }
+}
+model light {
+    init = State::init;
+    next = State::toggle;
+    invariants = [State::is_on];
+    step_properties = [State::same, State::both];
+}
+"#;
+    let tla = export_spock_str(src, ExportTarget::Tla, &ExportOptions::default()).unwrap();
+    spock_migrate::parse::parse_tla(&tla.code).unwrap();
+    for part in [
+        "IsOn == on",
+        "Agrees([on |-> on'], on)",
+        "SameAt([on |-> on'], [on |-> on])",
+        "IsOnAt([on |-> on'])",
+    ] {
+        assert!(tla.code.contains(part), "missing {part} in {}", tla.code);
+    }
+    let quint = export_spock_str(src, ExportTarget::Quint, &ExportOptions::default()).unwrap();
+    for part in [
+        "val is_on: bool = on",
+        "agrees(next_1, on)",
+        "same_at(next_1, { on: on })",
+        "is_on_at(next_1)",
+    ] {
+        assert!(quint.code.contains(part), "missing {part} in {}", quint.code);
+    }
+}

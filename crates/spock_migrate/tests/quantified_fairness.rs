@@ -117,3 +117,36 @@ Never == <>(x = 1)
         assert!(matches!(run(source, "Never", optimize), Outcome::TemporalViolated { .. }));
     }
 }
+
+#[test]
+fn fairness_recognizes_guarded_cases_of_named_actions() {
+    // ModelAliasDiscovery's Advance includes a guarded CASE of named actions.
+    let source = r"---- MODULE Routed ----
+VARIABLE x
+Init == x = 0
+Move(to) == x' = to
+Route == /\ x = 0
+         /\ CASE x = 0 -> Move(1) [] OTHER -> Move(2)
+Advance == Route \/ (x = 1 /\ x' = 2)
+Next == Advance \/ UNCHANGED x
+Spec == Init /\ [][Next]_x /\ WF_x(Advance)
+Done == <>(x = 2)
+====";
+    for optimize in [false, true] {
+        for strength in ["WF", "SF"] {
+            let src = source.replace("WF", strength);
+            assert_eq!(run(&src, "Done", optimize), Outcome::Ok);
+            let stutter = src.replace("Move(1)", "Move(0)");
+            assert!(matches!(run(&stutter, "Done", optimize), Outcome::TemporalViolated { .. }));
+        }
+        // An unbound branch can admit arbitrary successors.
+        let partial = source.replace("OTHER -> Move(2)", "OTHER -> TRUE");
+        let m = migrate_str(
+            &partial,
+            Some("SPECIFICATION Spec\nPROPERTY Done\n"),
+            &MigrateOptions { optimize, ..Default::default() },
+        )
+        .unwrap();
+        assert!(m.typecheck_errors.iter().any(|s| s.contains("explicit successor bindings")));
+    }
+}

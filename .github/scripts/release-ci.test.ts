@@ -69,7 +69,9 @@ describe("release boundary parsers", () => {
     test("reject source " + JSON.stringify(invalid), () => expect(() => parseSha(invalid)).toThrow());
   }
   test("seven release archives and checksums, five bundled binaries", () => {
-    expect(CRATES).toHaveLength(15);
+    expect(CRATES).toHaveLength(16);
+    expect(CRATES).toContain("spock_diff");
+    expect(CRATES).not.toContain("spock_wasm");
     expect(NPM).toHaveLength(3);
     expect(ARCHIVES).toHaveLength(8);
     expect(Object.values(TARGETS).filter(Boolean).sort()).toEqual([

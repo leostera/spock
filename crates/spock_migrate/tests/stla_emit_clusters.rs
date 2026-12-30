@@ -144,11 +144,8 @@ C == B(A)
 "#,
     )
     .unwrap();
-    std::fs::write(
-        dir.join("Inv.cfg"),
-        "SPECIFICATION Spec\nINVARIANT Invariant0 Invariant1\n",
-    )
-    .unwrap();
+    std::fs::write(dir.join("Inv.cfg"), "SPECIFICATION Spec\nINVARIANT Invariant0 Invariant1\n")
+        .unwrap();
     // Spec is not defined; use INIT/NEXT so the invariants are the roots.
     std::fs::write(dir.join("Inv.cfg"), "INIT Init\nNEXT Next\nINVARIANT Invariant0 Invariant1\n")
         .unwrap();
@@ -195,7 +192,12 @@ Inv == x \in Nat
 "#,
         "INIT Init\nNEXT Next\nINVARIANT Inv\nCONSTANTS Nat = {0, 1, 2}\n",
     );
-    assert!(bounded.contains("{0, 1, 2}") || bounded.contains("0 in {0, 1, 2}") || bounded.contains("in {0, 1, 2}"), "{bounded}");
+    assert!(
+        bounded.contains("{0, 1, 2}")
+            || bounded.contains("0 in {0, 1, 2}")
+            || bounded.contains("in {0, 1, 2}"),
+        "{bounded}"
+    );
     assert!(!bounded.contains("_unresolved_tla_expression"), "{bounded}");
 
     let open = migrate_str(

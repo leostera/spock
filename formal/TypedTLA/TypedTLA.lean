@@ -20,6 +20,7 @@ import TypedTLA.Tableau
 import TypedTLA.Structs
 import TypedTLA.COI
 import TypedTLA.POR
+import TypedTLA.SleepSets
 import TypedTLA.Float
 import TypedTLA.Rational
 import TypedTLA.Ghost
@@ -28,6 +29,7 @@ import TypedTLA.Views
 import TypedTLA.ClosuresTry
 import TypedTLA.CoverageTransforms
 import TypedTLA.GpuLowering
+import TypedTLA.CollectionDomains
 import TypedTLA.TypeDirectedOpts
 import TypedTLA.TemporalOps
 import TypedTLA.TemporalContracts
@@ -59,12 +61,20 @@ the dependencies of selected results. `Audit.lean` checks every declaration.
 #print axioms TypedTLA.neg_eventuallyStep
 #print axioms TypedTLA.weakFair_iff_formula
 #print axioms TypedTLA.strongFair_iff_formula
+#print axioms TypedTLA.mem_flattenSets
+#print axioms TypedTLA.flattenSets_isSome
+#print axioms TypedTLA.mem_powersetVals
+#print axioms TypedTLA.mem_mapsVals
+#print axioms TypedTLA.mem_powersetMasks
+#print axioms TypedTLA.powersetVals_gpu_iff
+#print axioms TypedTLA.maps_empty_witness
 #print axioms TypedTLA.wd_adequacy
 #print axioms TypedTLA.wd_inv_sound
 #print axioms TypedTLA.reachable_wd_induction
 #print axioms TypedTLA.two_stage_strengthening_sound
 #print axioms TypedTLA.total_map_interval_discharge_sound
 #print axioms TypedTLA.math_int_refines_i64
+#print axioms TypedTLA.empty_overflow_region_counterexample
 #print axioms TypedTLA.frontier_sound_and_complete
 #print axioms TypedTLA.frontier_empty_monotone
 #print axioms TypedTLA.unenabled_label_cannot_step
@@ -178,6 +188,13 @@ the dependencies of selected results. `Audit.lean` checks every declaration.
 #print axioms TypedTLA.por_nonvacuous_witness
 #print axioms TypedTLA.por_disabled_dependent_nonvacuous_witness
 #print axioms TypedTLA.por_bounded_depth_unsound_counterexample
+#print axioms TypedTLA.sleep_covered
+#print axioms TypedTLA.sleep_bfs_exact
+#print axioms TypedTLA.indep_diamond
+#print axioms TypedTLA.disjoint_footprints_sleep_sound
+#print axioms TypedTLA.sleep_nonvacuous
+#print axioms TypedTLA.sleep_two_flags_exact
+#print axioms TypedTLA.sleep_constraint_writer_unsound
 -- v0.16-v0.17: Sized Floats (`f8`, `f16`, `f32`, `f64`)
 #print axioms TypedTLA.FloatVal.fromBits_canonical
 #print axioms TypedTLA.FloatVal.fromBits_idempotent
