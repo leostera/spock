@@ -3201,9 +3201,11 @@ dependencies = [
 name = "spock_diff"
 version = "0.21.0"
 dependencies = [
+ "postcard",
  "rustc-hash",
  "serde",
  "serde_json",
+ "spock_cache",
  "spock_engine",
  "spock_ir",
  "spock_migrate",
