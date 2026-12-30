@@ -361,6 +361,115 @@ fn same_simple_expr(a: &Expr, b: &Expr) -> bool {
     }
 }
 
+/// Matches emptiness / non-emptiness binary checks on collections:
+/// `s.is_empty()` (`s.len() == 0`), `s.len() != 0`, `s.len() > 0`, `s.len() >= 1`,
+/// `s.len() <= 0`, `s.len() < 1`, `s == {}`, `s != {}` (and commuted forms).
+/// Returns `Some((negated, target))` where `negated == false` tests emptiness (`|s| == 0`)
+/// and `negated == true` tests non-emptiness (`|s| > 0`).
+fn match_emptiness_binary<'e>(
+    op: BinOp,
+    a: &'e Expr,
+    b: &'e Expr,
+    p: &Program,
+) -> Option<(bool, &'e Expr)> {
+    let len_of = |e: &'e Expr| match &e.kind {
+        ExprKind::Builtin(Builtin::Len, args) => Some(&args[0]),
+        _ => None,
+    };
+    let is_int = |e: &Expr, n: i64| matches!(e.kind, ExprKind::Int(v) if v == n);
+    let is_empty_set = |e: &Expr| matches!(&e.kind, ExprKind::Set(xs) if xs.is_empty());
+    let is_set_ty = |e: &Expr| matches!(p.ty(e.ty), Type::Set(_));
+    match op {
+        BinOp::Eq => {
+            if let Some(s) = len_of(a)
+                && is_int(b, 0)
+            {
+                Some((false, s))
+            } else if is_int(a, 0)
+                && let Some(s) = len_of(b)
+            {
+                Some((false, s))
+            } else if is_empty_set(b) && is_set_ty(a) {
+                Some((false, a))
+            } else if is_empty_set(a) && is_set_ty(b) {
+                Some((false, b))
+            } else {
+                None
+            }
+        }
+        BinOp::Ne => {
+            if let Some(s) = len_of(a)
+                && is_int(b, 0)
+            {
+                Some((true, s))
+            } else if is_int(a, 0)
+                && let Some(s) = len_of(b)
+            {
+                Some((true, s))
+            } else if is_empty_set(b) && is_set_ty(a) {
+                Some((true, a))
+            } else if is_empty_set(a) && is_set_ty(b) {
+                Some((true, b))
+            } else {
+                None
+            }
+        }
+        BinOp::Gt => {
+            if let Some(s) = len_of(a)
+                && is_int(b, 0)
+            {
+                Some((true, s))
+            } else if is_int(a, 1)
+                && let Some(s) = len_of(b)
+            {
+                Some((false, s))
+            } else {
+                None
+            }
+        }
+        BinOp::Lt => {
+            if is_int(a, 0)
+                && let Some(s) = len_of(b)
+            {
+                Some((true, s))
+            } else if let Some(s) = len_of(a)
+                && is_int(b, 1)
+            {
+                Some((false, s))
+            } else {
+                None
+            }
+        }
+        BinOp::Ge => {
+            if let Some(s) = len_of(a)
+                && is_int(b, 1)
+            {
+                Some((true, s))
+            } else if is_int(a, 0)
+                && let Some(s) = len_of(b)
+            {
+                Some((false, s))
+            } else {
+                None
+            }
+        }
+        BinOp::Le => {
+            if is_int(a, 1)
+                && let Some(s) = len_of(b)
+            {
+                Some((true, s))
+            } else if let Some(s) = len_of(a)
+                && is_int(b, 0)
+            {
+                Some((false, s))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 /// How the next state gets a field.
 #[derive(Clone, Copy)]
 enum Write {
@@ -923,6 +1032,184 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             }
             _ => SetDom::EmptyOnly,
         }
+    }
+
+    /// Whether `ty` is a `Set<T>` unconditionally represented as an unboxed bitset
+    /// (`AlwaysAtom` or `AlwaysCtor`), where `|`, `&`, `-`, `<=`, `in` are 1-4 CPU instructions.
+    fn is_always_bitset(&self, ty: Ty) -> bool {
+        matches!(self.set_dom_of(ty), SetDom::AlwaysAtom(_) | SetDom::AlwaysCtor(_))
+    }
+
+    /// Whether `e` is a lazy/synthesized set expression whose direct evaluation would allocate
+    /// or loop, even on an always-bitset element type.
+    fn is_lazy_set_expr(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::SetOf { .. }
+            | ExprKind::Builtin(
+                Builtin::RangeSet
+                | Builtin::RangeSetExcl
+                | Builtin::Maps
+                | Builtin::Subsets
+                | Builtin::Elements
+                | Builtin::UnionAll
+                | Builtin::Keys,
+                _,
+            ) => true,
+            ExprKind::Set(_) => !self.is_literal(e),
+            ExprKind::Binary(BinOp::Union | BinOp::Intersect | BinOp::Diff, a, b) => {
+                self.is_lazy_set_expr(a) || self.is_lazy_set_expr(b)
+            }
+            _ => false,
+        }
+    }
+
+    /// Compile-time cardinality of a `RangeSet` / `RangeSetExcl` expression if both bounds are
+    /// known constant integers.
+    fn known_range_count(&self, e: &Expr) -> Option<u64> {
+        let (inclusive, args) = match &e.kind {
+            ExprKind::Builtin(Builtin::RangeSet, args) => (true, args),
+            ExprKind::Builtin(Builtin::RangeSetExcl, args) => (false, args),
+            _ => return None,
+        };
+        let lo = self.known_int(&args[0])?;
+        let hi = self.known_int(&args[1])?;
+        let n = i128::from(hi) - i128::from(lo) + i128::from(inclusive);
+        if n <= 0 { Some(0) } else { u64::try_from(n).ok() }
+    }
+
+    /// Whether `e` is a `RangeSet`/`RangeSetExcl` whose bounds are statically known to fit
+    /// within `MAX_ELEMENTS`.
+    fn known_range_fits(&self, e: &Expr) -> bool {
+        self.known_range_count(e).is_some_and(|n| n <= MAX_ELEMENTS as u64)
+    }
+
+    /// Exact cardinality of a finite type `ty`, if statically known without enumerating it.
+    fn known_type_card(&self, ty: Ty, depth: usize) -> Option<u64> {
+        if depth > 8 {
+            return None;
+        }
+        match self.p.ty(ty) {
+            Type::Bool => Some(2),
+            Type::Range { lo, hi } => {
+                let lo_w = *self.consts.get(lo.index())?;
+                let hi_w = *self.consts.get(hi.index())?;
+                let l = int_of(self.heap.store, lo_w);
+                let h = int_of(self.heap.store, hi_w);
+                let n = i128::from(h) - i128::from(l) + 1;
+                if n <= 0 { Some(0) } else { u64::try_from(n).ok() }
+            }
+            Type::Def(id) => match &self.p.def(*id).kind {
+                TypeDefKind::Atoms(atoms) => Some(atoms.len() as u64),
+                TypeDefKind::Variant(ctors) => {
+                    let mut total = 0u64;
+                    for c in ctors {
+                        let mut prod = 1u64;
+                        for f in &c.fields {
+                            prod = prod.checked_mul(self.known_type_card(f.ty, depth + 1)?)?;
+                        }
+                        total = total.checked_add(prod)?;
+                    }
+                    Some(total)
+                }
+                TypeDefKind::Struct(fields) => {
+                    let mut prod = 1u64;
+                    for f in fields {
+                        prod = prod.checked_mul(self.known_type_card(f.ty, depth + 1)?)?;
+                    }
+                    Some(prod)
+                }
+                TypeDefKind::Abstract => None,
+            },
+            Type::Tuple(tys) => {
+                let mut prod = 1u64;
+                for t in tys {
+                    prod = prod.checked_mul(self.known_type_card(*t, depth + 1)?)?;
+                }
+                Some(prod)
+            }
+            _ => None,
+        }
+    }
+
+    /// Upper bound on the number of elements produced by `dom`, when statically known.
+    fn known_domain_max_len(&self, dom: &Domain) -> Option<u64> {
+        match dom {
+            Domain::Type(ty) => self.known_type_card(*ty, 0),
+            Domain::Set(e) => match &e.kind {
+                ExprKind::Builtin(Builtin::RangeSet | Builtin::RangeSetExcl, _) => {
+                    self.known_range_count(e)
+                }
+                ExprKind::Set(items) => Some(items.len() as u64),
+                ExprKind::Const(id) => {
+                    let w = *self.consts.get(id.index())?;
+                    Some(crate::rt::set_len(self.heap.store, w) as u64)
+                }
+                _ => None,
+            },
+        }
+    }
+
+    /// Whether a `SetOf` over `binders` can never exceed `MAX_ELEMENTS` elements (preserving
+    /// `tests/build_limit.rs` without materializing the set).
+    fn setof_bounded(&self, binders: &[(LocalId, Domain)]) -> bool {
+        match binders {
+            [] => true,
+            [(_, dom)] => {
+                !is_streamed(dom)
+                    || self.known_domain_max_len(dom).is_some_and(|n| n <= MAX_ELEMENTS as u64)
+            }
+            many => {
+                let mut prod = 1u64;
+                for (_, dom) in many {
+                    let Some(n) = self.known_domain_max_len(dom) else {
+                        return false;
+                    };
+                    let Some(next) = prod.checked_mul(n) else {
+                        return false;
+                    };
+                    if next > MAX_ELEMENTS as u64 {
+                        return false;
+                    }
+                    prod = next;
+                }
+                true
+            }
+        }
+    }
+
+    /// Whether a `Domain::Set(e)` expression cannot fail at runtime (including range build limits).
+    fn range_or_expr_infallible(&mut self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Builtin(Builtin::RangeSet | Builtin::RangeSetExcl, _) => {
+                self.known_range_fits(e)
+            }
+            _ => !self.hoist.can_fail(e),
+        }
+    }
+
+    /// Whether a `SetOf` cannot fail from build limits, domains, filter, or value expression.
+    fn setof_infallible(
+        &mut self,
+        binders: &[(LocalId, Domain)],
+        filter: Option<&Expr>,
+        value: &Expr,
+    ) -> bool {
+        if !self.setof_bounded(binders) {
+            return false;
+        }
+        for (_, dom) in binders {
+            if let Domain::Set(ds) = dom
+                && !self.range_or_expr_infallible(ds)
+            {
+                return false;
+            }
+        }
+        if let Some(f) = filter
+            && self.hoist.can_fail(f)
+        {
+            return false;
+        }
+        !self.hoist.can_fail(value)
     }
 
     /// Annotates the most recently emitted instruction with a non-`Dynamic` `SetDom` hint.
@@ -2931,6 +3218,13 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 scope.projected(read).unwrap_or_else(|| self.op2(op, b, k))
             }
             ExprKind::Unary(op, a) => {
+                if *op == UnOp::Not
+                    && let ExprKind::Binary(bop, lhs, rhs) = &a.kind
+                    && let Some((negated, target)) = match_emptiness_binary(*bop, lhs, rhs, p)
+                    && let Some(r) = self.try_emptiness(!negated, target, scope)?
+                {
+                    return Ok(r);
+                }
                 let a = self.expr(a, scope)?;
                 self.op1(
                     match op {
@@ -3304,6 +3598,13 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
     }
 
     fn binary(&mut self, op: BinOp, a: &Expr, b: &Expr, scope: &mut Scope) -> R<Reg> {
+        // Fast path 0: unified emptiness / non-emptiness / disjointness checks
+        // (`s.is_empty()`, `s == {}`, `s != {}`, `s.len() == 0`, `s.len() > 0`, etc.).
+        if let Some((negated, target)) = match_emptiness_binary(op, a, b, self.p)
+            && let Some(r) = self.try_emptiness(negated, target, scope)?
+        {
+            return Ok(r);
+        }
         // Fast path 1: tuple/struct literal equality `(a1..ak) == (b1..bk)` (e.g. TLA+'s
         // `UNCHANGED <<...>>`) or `e == (b1..bk)`: compare fields directly without building
         // and interning temporary tuples.
@@ -3352,11 +3653,14 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         // is long, deeper than wasm's stack holds in some engines (RFD0011). So down that side
         // in a loop, while each level compiles its left operand first, and then each level's
         // own code, the deepest's first: the code the recursion would emit, at each level's
-        // span.
+        // span. Stop before a binary node with its own fast path (emptiness / subset) so left
+        // operands of `&&`/`||`/`==>` still hit `try_emptiness`.
         let mut levels = vec![(self.span, then)];
         let mut left = a;
         while let ExprKind::Binary(op, a, b) = &left.kind
             && !self.is_literal(left)
+            && match_emptiness_binary(*op, a, b, self.p).is_none()
+            && *op != BinOp::Subset
             && let Some(then) = after_left(*op, a, b)
         {
             levels.push((left.span, then));
@@ -3524,6 +3828,742 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         }
     }
 
+    /// Updates mutable accumulator `best` (initialized to `Word::ABSENT`) with candidate `cand`,
+    /// keeping the minimum (`!is_max`) or maximum (`is_max`).
+    fn emit_extremum_update(&mut self, is_max: bool, best: Reg, cand: Reg) {
+        let absent = self.konst(Word::ABSENT);
+        let is_first = self.op2(Op2::Eq, best, absent);
+        let take = self.label();
+        let keep = self.label();
+        self.emit(Inst::Test { cond: is_first, when: true, to: take });
+        let cmp = self.op2(if is_max { Op2::Gt } else { Op2::Lt }, cand, best);
+        self.emit(Inst::Test { cond: cmp, when: false, to: keep });
+        self.place(take);
+        self.emit(Inst::Move { dst: best, src: cand });
+        self.place(keep);
+    }
+
+    /// Emits an empty-set check on `best == Word::ABSENT` raising the exact `min`/`max` error.
+    fn emit_extremum_guard(&mut self, is_max: bool, best: Reg) {
+        let absent = self.konst(Word::ABSENT);
+        let is_empty = self.op2(Op2::Eq, best, absent);
+        let ok = self.label();
+        self.emit(Inst::Test { cond: is_empty, when: false, to: ok });
+        self.fail(if is_max { "max of an empty set" } else { "min of an empty set" });
+        self.place(ok);
+    }
+
+    /// Lazy `min()` / `max()` on `Range`, `{e1..ek}`, `elements()`, `union_all()`, and `SetOf`
+    /// without materializing intermediate sets, preserving exact empty-set error strings,
+    /// `MAX_ELEMENTS` checks, and left-to-right / canonical error evaluation order.
+    fn try_extremum(&mut self, is_max: bool, set: &Expr, scope: &mut Scope) -> R<Option<Reg>> {
+        let empty_msg = if is_max { "max of an empty set" } else { "min of an empty set" };
+        let cmp_op = if is_max { Op2::Gt } else { Op2::Lt };
+        match &set.kind {
+            ExprKind::Builtin(range @ (Builtin::RangeSet | Builtin::RangeSetExcl), bounds) => {
+                let inclusive = *range == Builtin::RangeSet;
+                let lo = self.expr(&bounds[0], scope)?;
+                let hi = self.expr(&bounds[1], scope)?;
+                let outer = std::mem::replace(&mut self.span, set.span);
+                let len =
+                    self.op2(if inclusive { Op2::RangeLen } else { Op2::RangeLenExcl }, lo, hi);
+                self.span = outer;
+                let zero = self.konst(Word::int(0));
+                let is_empty = self.op2(Op2::Eq, len, zero);
+                let ok = self.label();
+                self.emit(Inst::Test { cond: is_empty, when: false, to: ok });
+                self.fail(empty_msg);
+                self.place(ok);
+                if !is_max {
+                    return Ok(Some(lo));
+                }
+                if inclusive {
+                    return Ok(Some(hi));
+                }
+                let one = self.konst(Word::int(1));
+                Ok(Some(self.op2(Op2::Sub, hi, one)))
+            }
+            ExprKind::Set(items) => {
+                if items.is_empty() {
+                    self.fail(empty_msg);
+                    return Ok(Some(self.fresh(Word::FALSE)));
+                }
+                if items.len() == 1 {
+                    return Ok(Some(self.expr(&items[0], scope)?));
+                }
+                if self.is_literal(set) {
+                    let w = self.literal(set);
+                    let ext = if is_max { self.heap.max(w) } else { self.heap.min(w) };
+                    if let Ok(v) = ext {
+                        return Ok(Some(self.konst(v)));
+                    }
+                    self.fail(empty_msg);
+                    return Ok(Some(self.fresh(Word::FALSE)));
+                }
+                let first = self.expr(&items[0], scope)?;
+                let best = self.reg();
+                self.emit(Inst::Move { dst: best, src: first });
+                for item in &items[1..] {
+                    let v = self.expr(item, scope)?;
+                    let better = self.op2(cmp_op, v, best);
+                    let keep = self.label();
+                    self.emit(Inst::Test { cond: better, when: false, to: keep });
+                    self.emit(Inst::Move { dst: best, src: v });
+                    self.place(keep);
+                }
+                Ok(Some(best))
+            }
+            ExprKind::Builtin(Builtin::Elements, args) => {
+                let seq_reg = self.expr(&args[0], scope)?;
+                let best = self.fresh(Word::ABSENT);
+                let it = self.code.iters;
+                self.code.iters += 1;
+                self.emit(Inst::IterStart { it, src: seq_reg });
+                self.hint_last(SetDom::NeverBitset);
+                let (top, done) = (self.label(), self.label());
+                let elem = self.reg();
+                self.place(top);
+                self.emit(Inst::IterNext { it, dst: elem, done });
+                self.emit_extremum_update(is_max, best, elem);
+                self.emit(Inst::Jump { to: top });
+                self.place(done);
+                self.emit_extremum_guard(is_max, best);
+                Ok(Some(best))
+            }
+            ExprKind::Builtin(Builtin::UnionAll, args) => {
+                let outer_reg = self.expr(&args[0], scope)?;
+                let best = self.fresh(Word::ABSENT);
+                let empty_set = self.konst(Word::EMPTY_SET);
+                let outer_dom = self.set_dom_of(args[0].ty);
+                let inner_dom = self.set_dom_of(set.ty);
+                let it = self.code.iters;
+                self.code.iters += 1;
+                self.emit(Inst::IterStart { it, src: outer_reg });
+                self.hint_last(outer_dom);
+                let (top, done) = (self.label(), self.label());
+                let inner = self.reg();
+                self.place(top);
+                self.emit(Inst::IterNext { it, dst: inner, done });
+                let is_empty = self.op2(Op2::Eq, inner, empty_set);
+                self.emit(Inst::Test { cond: is_empty, when: true, to: top });
+                let cand =
+                    self.op1_hint(if is_max { Op1::Max } else { Op1::Min }, inner, inner_dom);
+                self.emit_extremum_update(is_max, best, cand);
+                self.emit(Inst::Jump { to: top });
+                self.place(done);
+                self.emit_extremum_guard(is_max, best);
+                Ok(Some(best))
+            }
+            ExprKind::SetOf { binders, filter, value } => {
+                if !self.in_const
+                    && self.arms.is_none()
+                    && self.is_closed_const_root(set)
+                    && let Some(w) = self.eval_const_expr(set, scope.locals.len())
+                {
+                    let ext = if is_max { self.heap.max(w) } else { self.heap.min(w) };
+                    if let Ok(v) = ext {
+                        return Ok(Some(self.konst(v)));
+                    }
+                    self.fail(empty_msg);
+                    return Ok(Some(self.fresh(Word::FALSE)));
+                }
+                let single_id = binders.len() == 1
+                    && matches!(value.kind, ExprKind::Local(l) if l == binders[0].0);
+                let bounded = self.setof_bounded(binders);
+                if !bounded && !single_id {
+                    return Ok(None);
+                }
+                let best = self.fresh(Word::ABSENT);
+                if single_id {
+                    let (local, dom) = &binders[0];
+                    let filter_pure = filter.as_ref().is_none_or(|f| !self.hoist.can_fail(f));
+                    let done_early = self.label();
+                    let count_and_limit = (!bounded).then(|| {
+                        (
+                            self.fresh(Word::int(0)),
+                            self.konst(Word::int(MAX_ELEMENTS as i32)),
+                            self.konst(Word::int(1)),
+                        )
+                    });
+                    self.each(dom, scope, |c, scope, elem| {
+                        scope.set(*local, Bind::Reg(elem));
+                        let skip = c.label();
+                        if let Some(f) = filter {
+                            let t = c.expr(f, scope)?;
+                            c.emit(Inst::Test { cond: t, when: false, to: skip });
+                        }
+                        if let Some((count, max_el, one)) = count_and_limit {
+                            let over = c.op2(Op2::Eq, count, max_el);
+                            let ok_lim = c.label();
+                            c.emit(Inst::Test { cond: over, when: false, to: ok_lim });
+                            let outer_span = std::mem::replace(&mut c.span, set.span);
+                            c.fail("this set has more elements than spock builds");
+                            c.span = outer_span;
+                            c.place(ok_lim);
+                            let next_c = c.op2(Op2::Add, count, one);
+                            c.emit(Inst::Move { dst: count, src: next_c });
+                        }
+                        if !is_max {
+                            if bounded && filter_pure {
+                                c.emit(Inst::Move { dst: best, src: elem });
+                                c.emit(Inst::Jump { to: done_early });
+                            } else {
+                                let absent = c.konst(Word::ABSENT);
+                                let is_first = c.op2(Op2::Eq, best, absent);
+                                c.emit(Inst::Test { cond: is_first, when: false, to: skip });
+                                c.emit(Inst::Move { dst: best, src: elem });
+                            }
+                        } else {
+                            c.emit(Inst::Move { dst: best, src: elem });
+                        }
+                        c.place(skip);
+                        Ok(())
+                    })?;
+                    self.place(done_early);
+                    self.emit_extremum_guard(is_max, best);
+                    return Ok(Some(best));
+                }
+                let pure_body = filter.as_ref().is_none_or(|f| !self.hoist.can_fail(f))
+                    && !self.hoist.can_fail(value);
+                let mut body = |c: &mut Self, scope: &mut Scope| {
+                    let skip = c.label();
+                    if let Some(f) = filter {
+                        let t = c.expr(f, scope)?;
+                        c.emit(Inst::Test { cond: t, when: false, to: skip });
+                    }
+                    let v = c.expr(value, scope)?;
+                    c.emit_extremum_update(is_max, best, v);
+                    c.place(skip);
+                    Ok(())
+                };
+                if pure_body {
+                    self.nest_unordered(binders, &[], scope, &mut body)?;
+                } else {
+                    self.nest(binders, scope, &mut body)?;
+                }
+                self.emit_extremum_guard(is_max, best);
+                Ok(Some(best))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Jumps to `hit` if sets `a_reg` and `b_reg` (of type `s_ty`) share any element.
+    fn emit_reg_overlap_jump(&mut self, a_reg: Reg, b_reg: Reg, s_ty: Ty, hit: Label) {
+        let dom = self.set_dom_of(s_ty);
+        if self.is_always_bitset(s_ty) {
+            let inter = self.op2_hint(Op2::Intersect, a_reg, b_reg, dom);
+            let empty = self.konst(Word::EMPTY_SET);
+            let non_empty = self.op2(Op2::Ne, inter, empty);
+            self.emit(Inst::Test { cond: non_empty, when: true, to: hit });
+            return;
+        }
+        let len_a = self.op1_hint(Op1::Len, a_reg, dom);
+        let len_b = self.op1_hint(Op1::Len, b_reg, dom);
+        let swap = self.op2(Op2::Gt, len_a, len_b);
+        let iter_src = self.reg();
+        let probe_src = self.reg();
+        self.emit(Inst::Move { dst: iter_src, src: a_reg });
+        self.emit(Inst::Move { dst: probe_src, src: b_reg });
+        let no_swap = self.label();
+        self.emit(Inst::Test { cond: swap, when: false, to: no_swap });
+        self.emit(Inst::Move { dst: iter_src, src: b_reg });
+        self.emit(Inst::Move { dst: probe_src, src: a_reg });
+        self.place(no_swap);
+        let it = self.code.iters;
+        self.code.iters += 1;
+        self.emit(Inst::IterStart { it, src: iter_src });
+        self.hint_last(dom);
+        let (top, done) = (self.label(), self.label());
+        let elem = self.reg();
+        self.place(top);
+        self.emit(Inst::IterNext { it, dst: elem, done });
+        let mem = self.op2_hint(Op2::In, elem, probe_src, dom);
+        self.emit(Inst::Test { cond: mem, when: true, to: hit });
+        self.emit(Inst::Jump { to: top });
+        self.place(done);
+    }
+
+    /// Evaluates range bounds and checks `RangeLen`/`RangeLenExcl` at `range_span` (enforcing
+    /// exact `MAX_ELEMENTS` errors without building the range), returning `(lo, hi, len, inclusive)`.
+    fn eval_range_checked(
+        &mut self,
+        range_expr: &Expr,
+        scope: &mut Scope,
+    ) -> R<Option<(Reg, Reg, Reg, bool)>> {
+        let (inclusive, bounds) = match &range_expr.kind {
+            ExprKind::Builtin(Builtin::RangeSet, args) => (true, args),
+            ExprKind::Builtin(Builtin::RangeSetExcl, args) => (false, args),
+            _ => return Ok(None),
+        };
+        let lo = self.expr(&bounds[0], scope)?;
+        let hi = self.expr(&bounds[1], scope)?;
+        let outer = std::mem::replace(&mut self.span, range_expr.span);
+        let len = self.op2(if inclusive { Op2::RangeLen } else { Op2::RangeLenExcl }, lo, hi);
+        self.span = outer;
+        Ok(Some((lo, hi, len, inclusive)))
+    }
+
+    /// Disjointness `(a & b).is_empty()` (`!negated`) or `!(a & b).is_empty()` (`negated`)
+    /// without building the intersection set, skipping plain `AlwaysAtom`/`AlwaysCtor` bitsets.
+    fn try_disjoint(
+        &mut self,
+        negated: bool,
+        a: &Expr,
+        b: &Expr,
+        s_ty: Ty,
+        scope: &mut Scope,
+    ) -> R<Reg> {
+        let dom = self.set_dom_of(s_ty);
+        // Plain AlwaysAtom / AlwaysCtor bitsets: `Op2::Intersect` + `Eq EMPTY_SET` is ~5 CPU insns.
+        if self.is_always_bitset(s_ty) && !self.is_lazy_set_expr(a) && !self.is_lazy_set_expr(b) {
+            let a_reg = self.expr(a, scope)?;
+            let b_reg = self.expr(b, scope)?;
+            let inter = self.op2_hint(Op2::Intersect, a_reg, b_reg, dom);
+            let empty = self.konst(Word::EMPTY_SET);
+            return Ok(self.op2(if negated { Op2::Ne } else { Op2::Eq }, inter, empty));
+        }
+        let dst = self.fresh(Word::bool(!negated));
+        let hit = self.label();
+        let done = self.label();
+        // Small non-literal set literals: `{e1..ek} & b` (and `{e1..ek} & {f1..fm}`).
+        if let ExprKind::Set(items_a) = &a.kind
+            && !self.is_literal(a)
+            && items_a.len() <= 8
+        {
+            let mut a_regs = Vec::with_capacity(items_a.len());
+            for item in items_a {
+                a_regs.push(self.expr(item, scope)?);
+            }
+            if let ExprKind::Set(items_b) = &b.kind
+                && !self.is_literal(b)
+                && items_b.len() <= 8
+            {
+                let mut b_regs = Vec::with_capacity(items_b.len());
+                for item in items_b {
+                    b_regs.push(self.expr(item, scope)?);
+                }
+                for &ar in &a_regs {
+                    for &br in &b_regs {
+                        let eq = self.op2(Op2::Eq, ar, br);
+                        self.emit(Inst::Test { cond: eq, when: true, to: hit });
+                    }
+                }
+            } else {
+                let b_reg = self.expr(b, scope)?;
+                for ar in a_regs {
+                    let mem = self.op2_hint(Op2::In, ar, b_reg, dom);
+                    self.emit(Inst::Test { cond: mem, when: true, to: hit });
+                }
+            }
+            self.emit(Inst::Jump { to: done });
+            self.place(hit);
+            self.emit(Inst::Const { dst, w: Word::bool(negated) });
+            self.place(done);
+            return Ok(dst);
+        }
+        // Range on either or both sides (enforcing exact `RangeLen` build-limit checks).
+        if matches!(a.kind, ExprKind::Builtin(Builtin::RangeSet | Builtin::RangeSetExcl, _)) {
+            let Some((lo1, hi1, len1, incl1)) = self.eval_range_checked(a, scope)? else {
+                unreachable!("matched range");
+            };
+            let zero = self.konst(Word::int(0));
+            if matches!(b.kind, ExprKind::Builtin(Builtin::RangeSet | Builtin::RangeSetExcl, _)) {
+                let Some((lo2, hi2, len2, incl2)) = self.eval_range_checked(b, scope)? else {
+                    unreachable!("matched range");
+                };
+                let e1 = self.op2(Op2::Eq, len1, zero);
+                self.emit(Inst::Test { cond: e1, when: true, to: done });
+                let e2 = self.op2(Op2::Eq, len2, zero);
+                self.emit(Inst::Test { cond: e2, when: true, to: done });
+                let one = self.konst(Word::int(1));
+                let hi1_i = if incl1 { hi1 } else { self.op2(Op2::Sub, hi1, one) };
+                let hi2_i = if incl2 { hi2 } else { self.op2(Op2::Sub, hi2, one) };
+                let c1 = self.op2(Op2::Le, lo1, hi2_i);
+                self.emit(Inst::Test { cond: c1, when: false, to: done });
+                let c2 = self.op2(Op2::Le, lo2, hi1_i);
+                self.emit(Inst::Test { cond: c2, when: true, to: hit });
+            } else {
+                let b_reg = self.expr(b, scope)?;
+                let e1 = self.op2(Op2::Eq, len1, zero);
+                self.emit(Inst::Test { cond: e1, when: true, to: done });
+                let it = self.code.iters;
+                self.code.iters += 1;
+                self.emit(Inst::IterStart { it, src: b_reg });
+                self.hint_last(dom);
+                let (top, ldone) = (self.label(), self.label());
+                let elem = self.reg();
+                self.place(top);
+                self.emit(Inst::IterNext { it, dst: elem, done: ldone });
+                let ge = self.op2(Op2::Le, lo1, elem);
+                self.emit(Inst::Test { cond: ge, when: false, to: top });
+                let hi_ok = self.op2(if incl1 { Op2::Le } else { Op2::Lt }, elem, hi1);
+                self.emit(Inst::Test { cond: hi_ok, when: true, to: hit });
+                self.emit(Inst::Jump { to: top });
+                self.place(ldone);
+            }
+            self.emit(Inst::Jump { to: done });
+            self.place(hit);
+            self.emit(Inst::Const { dst, w: Word::bool(negated) });
+            self.place(done);
+            return Ok(dst);
+        }
+        if matches!(b.kind, ExprKind::Builtin(Builtin::RangeSet | Builtin::RangeSetExcl, _)) {
+            let a_reg = self.expr(a, scope)?;
+            let Some((lo2, hi2, len2, incl2)) = self.eval_range_checked(b, scope)? else {
+                unreachable!("matched range");
+            };
+            let zero = self.konst(Word::int(0));
+            let e2 = self.op2(Op2::Eq, len2, zero);
+            self.emit(Inst::Test { cond: e2, when: true, to: done });
+            let it = self.code.iters;
+            self.code.iters += 1;
+            self.emit(Inst::IterStart { it, src: a_reg });
+            self.hint_last(dom);
+            let (top, ldone) = (self.label(), self.label());
+            let elem = self.reg();
+            self.place(top);
+            self.emit(Inst::IterNext { it, dst: elem, done: ldone });
+            let ge = self.op2(Op2::Le, lo2, elem);
+            self.emit(Inst::Test { cond: ge, when: false, to: top });
+            let hi_ok = self.op2(if incl2 { Op2::Le } else { Op2::Lt }, elem, hi2);
+            self.emit(Inst::Test { cond: hi_ok, when: true, to: hit });
+            self.emit(Inst::Jump { to: top });
+            self.place(ldone);
+            self.emit(Inst::Jump { to: done });
+            self.place(hit);
+            self.emit(Inst::Const { dst, w: Word::bool(negated) });
+            self.place(done);
+            return Ok(dst);
+        }
+        // `seq.elements()` on either side.
+        if let ExprKind::Builtin(Builtin::Elements, args) = &a.kind {
+            let seq_reg = self.expr(&args[0], scope)?;
+            let b_reg = self.expr(b, scope)?;
+            let it = self.code.iters;
+            self.code.iters += 1;
+            self.emit(Inst::IterStart { it, src: seq_reg });
+            self.hint_last(SetDom::NeverBitset);
+            let (top, ldone) = (self.label(), self.label());
+            let elem = self.reg();
+            self.place(top);
+            self.emit(Inst::IterNext { it, dst: elem, done: ldone });
+            let mem = self.op2_hint(Op2::In, elem, b_reg, dom);
+            self.emit(Inst::Test { cond: mem, when: true, to: hit });
+            self.emit(Inst::Jump { to: top });
+            self.place(ldone);
+        } else if let ExprKind::Builtin(Builtin::Elements, args) = &b.kind {
+            let a_reg = self.expr(a, scope)?;
+            let seq_reg = self.expr(&args[0], scope)?;
+            let it = self.code.iters;
+            self.code.iters += 1;
+            self.emit(Inst::IterStart { it, src: seq_reg });
+            self.hint_last(SetDom::NeverBitset);
+            let (top, ldone) = (self.label(), self.label());
+            let elem = self.reg();
+            self.place(top);
+            self.emit(Inst::IterNext { it, dst: elem, done: ldone });
+            let mem = self.op2_hint(Op2::In, elem, a_reg, dom);
+            self.emit(Inst::Test { cond: mem, when: true, to: hit });
+            self.emit(Inst::Jump { to: top });
+            self.place(ldone);
+        } else if let ExprKind::Builtin(Builtin::UnionAll, args) = &a.kind {
+            let outer_reg = self.expr(&args[0], scope)?;
+            let b_reg = self.expr(b, scope)?;
+            let outer_dom = self.set_dom_of(args[0].ty);
+            let it = self.code.iters;
+            self.code.iters += 1;
+            self.emit(Inst::IterStart { it, src: outer_reg });
+            self.hint_last(outer_dom);
+            let (top, ldone) = (self.label(), self.label());
+            let inner = self.reg();
+            self.place(top);
+            self.emit(Inst::IterNext { it, dst: inner, done: ldone });
+            self.emit_reg_overlap_jump(inner, b_reg, s_ty, hit);
+            self.emit(Inst::Jump { to: top });
+            self.place(ldone);
+        } else if let ExprKind::Builtin(Builtin::UnionAll, args) = &b.kind {
+            let a_reg = self.expr(a, scope)?;
+            let outer_dom = Domain::Set(args[0].clone());
+            self.each(&outer_dom, scope, |c, _, inner| {
+                c.emit_reg_overlap_jump(a_reg, inner, s_ty, hit);
+                Ok(())
+            })?;
+        } else if let ExprKind::SetOf { binders, filter, value } = &a.kind
+            && !self.is_closed_const_root(a)
+            && self.setof_infallible(binders, filter.as_deref(), value)
+        {
+            let b_reg = self.expr(b, scope)?;
+            self.nest_unordered(binders, &[], scope, &mut |c, scope| {
+                let skip = c.label();
+                if let Some(f) = filter {
+                    let t = c.expr(f, scope)?;
+                    c.emit(Inst::Test { cond: t, when: false, to: skip });
+                }
+                let v = c.expr(value, scope)?;
+                let mem = c.op2_hint(Op2::In, v, b_reg, dom);
+                c.emit(Inst::Test { cond: mem, when: true, to: hit });
+                c.place(skip);
+                Ok(())
+            })?;
+        } else if let ExprKind::SetOf { binders, filter, value } = &b.kind
+            && !self.is_closed_const_root(b)
+            && self.setof_infallible(binders, filter.as_deref(), value)
+        {
+            let a_reg = self.expr(a, scope)?;
+            self.nest_unordered(binders, &[], scope, &mut |c, scope| {
+                let skip = c.label();
+                if let Some(f) = filter {
+                    let t = c.expr(f, scope)?;
+                    c.emit(Inst::Test { cond: t, when: false, to: skip });
+                }
+                let v = c.expr(value, scope)?;
+                let mem = c.op2_hint(Op2::In, v, a_reg, dom);
+                c.emit(Inst::Test { cond: mem, when: true, to: hit });
+                c.place(skip);
+                Ok(())
+            })?;
+        } else {
+            let a_reg = self.expr(a, scope)?;
+            let b_reg = self.expr(b, scope)?;
+            self.emit_reg_overlap_jump(a_reg, b_reg, s_ty, hit);
+        }
+        self.emit(Inst::Jump { to: done });
+        self.place(hit);
+        self.emit(Inst::Const { dst, w: Word::bool(negated) });
+        self.place(done);
+        Ok(dst)
+    }
+
+    /// Emits emptiness (`!negated`) or non-emptiness (`negated`) of collection `s`,
+    /// always returning a boolean register.
+    fn emit_emptiness(&mut self, negated: bool, s: &Expr, scope: &mut Scope) -> R<Reg> {
+        if let Some(r) = self.try_emptiness(negated, s, scope)? {
+            return Ok(r);
+        }
+        let v = self.expr(s, scope)?;
+        let dom = self.set_dom_of(s.ty);
+        let len = self.op1_hint(Op1::Len, v, dom);
+        let zero = self.konst(Word::int(0));
+        Ok(self.op2(if negated { Op2::Ne } else { Op2::Eq }, len, zero))
+    }
+
+    /// Unified emptiness / non-emptiness lowering for sets (and `elements()`/`keys()`),
+    /// eliminating intermediate set construction while skipping plain `AlwaysAtom`/`AlwaysCtor`
+    /// bitsets and preserving `can_fail` and `tests/build_limit.rs`.
+    fn try_emptiness(&mut self, negated: bool, s: &Expr, scope: &mut Scope) -> R<Option<Reg>> {
+        match &s.kind {
+            ExprKind::Binary(BinOp::Diff, a, b) => {
+                // `(A - B).is_empty() <-> A <= B` (faster on every `SetDom`, including bitsets).
+                let sub = self.binary(BinOp::Subset, a, b, scope)?;
+                Ok(Some(if negated { self.op1(Op1::Not, sub) } else { sub }))
+            }
+            ExprKind::Binary(BinOp::Intersect, a, b) => {
+                Ok(Some(self.try_disjoint(negated, a, b, s.ty, scope)?))
+            }
+            ExprKind::Binary(BinOp::Union, a, b) => {
+                if self.is_always_bitset(s.ty)
+                    && !self.is_lazy_set_expr(a)
+                    && !self.is_lazy_set_expr(b)
+                {
+                    let a_reg = self.expr(a, scope)?;
+                    let b_reg = self.expr(b, scope)?;
+                    let dom = self.set_dom_of(s.ty);
+                    let u = self.op2_hint(Op2::Union, a_reg, b_reg, dom);
+                    let empty = self.konst(Word::EMPTY_SET);
+                    return Ok(Some(self.op2(if negated { Op2::Ne } else { Op2::Eq }, u, empty)));
+                }
+                if !self.hoist.can_fail(b) {
+                    let a_empty = self.emit_emptiness(false, a, scope)?;
+                    let dst = self.fresh(Word::bool(negated));
+                    let done = self.label();
+                    self.emit(Inst::Test { cond: a_empty, when: false, to: done });
+                    let b_res = self.emit_emptiness(negated, b, scope)?;
+                    self.emit(Inst::Move { dst, src: b_res });
+                    self.place(done);
+                    return Ok(Some(dst));
+                }
+                let a_empty = self.emit_emptiness(false, a, scope)?;
+                let b_empty = self.emit_emptiness(false, b, scope)?;
+                let dst = self.fresh(Word::bool(negated));
+                let done = self.label();
+                self.emit(Inst::Test { cond: a_empty, when: false, to: done });
+                self.emit(Inst::Test { cond: b_empty, when: false, to: done });
+                self.emit(Inst::Const { dst, w: Word::bool(!negated) });
+                self.place(done);
+                Ok(Some(dst))
+            }
+            ExprKind::SetOf { binders, filter, value } => {
+                if !self.in_const
+                    && self.arms.is_none()
+                    && self.is_closed_const_root(s)
+                    && let Some(w) = self.eval_const_expr(s, scope.locals.len())
+                {
+                    return Ok(Some(self.konst(Word::bool((w == Word::EMPTY_SET) ^ negated))));
+                }
+                if !self.setof_bounded(binders) {
+                    return Ok(None);
+                }
+                let filter_pure = filter.as_ref().is_none_or(|f| !self.hoist.can_fail(f));
+                let value_pure = !self.hoist.can_fail(value);
+                if filter.is_none() && value_pure && binders.len() == 1 {
+                    match &binders[0].1 {
+                        Domain::Set(ds) => {
+                            return Ok(Some(self.emit_emptiness(negated, ds, scope)?));
+                        }
+                        Domain::Type(ty) => {
+                            let w = self.type_values(*ty)?;
+                            return Ok(Some(
+                                self.konst(Word::bool((w == Word::EMPTY_SET) ^ negated)),
+                            ));
+                        }
+                    }
+                }
+                let dst = self.fresh(Word::bool(!negated));
+                let done = self.label();
+                if filter_pure && value_pure {
+                    self.nest_unordered(binders, &[], scope, &mut |c, scope| {
+                        let skip = c.label();
+                        if let Some(f) = filter {
+                            let t = c.expr(f, scope)?;
+                            c.emit(Inst::Test { cond: t, when: false, to: skip });
+                        }
+                        c.emit(Inst::Const { dst, w: Word::bool(negated) });
+                        c.emit(Inst::Jump { to: done });
+                        c.place(skip);
+                        Ok(())
+                    })?;
+                    self.place(done);
+                    return Ok(Some(dst));
+                }
+                self.nest(binders, scope, &mut |c, scope| {
+                    let skip = c.label();
+                    if let Some(f) = filter {
+                        let t = c.expr(f, scope)?;
+                        c.emit(Inst::Test { cond: t, when: false, to: skip });
+                    }
+                    let _ = c.expr(value, scope)?;
+                    c.emit(Inst::Const { dst, w: Word::bool(negated) });
+                    c.place(skip);
+                    Ok(())
+                })?;
+                Ok(Some(dst))
+            }
+            ExprKind::Builtin(Builtin::UnionAll, args) => {
+                let dst = self.fresh(Word::bool(!negated));
+                let done = self.label();
+                let empty_set = self.konst(Word::EMPTY_SET);
+                let outer_expr = &args[0];
+                if !self.is_closed_const_root(outer_expr)
+                    && let ExprKind::SetOf { binders, filter, value } = &outer_expr.kind
+                    && self.setof_infallible(binders, filter.as_deref(), value)
+                {
+                    let mut inner_scope = scope.clone();
+                    self.nest_unordered(binders, &[], &mut inner_scope, &mut |c, s| {
+                        let skip = c.label();
+                        if let Some(f) = filter {
+                            let t = c.expr(f, s)?;
+                            c.emit(Inst::Test { cond: t, when: false, to: skip });
+                        }
+                        let inner = c.expr(value, s)?;
+                        let is_empty = c.op2(Op2::Eq, inner, empty_set);
+                        c.emit(Inst::Test { cond: is_empty, when: true, to: skip });
+                        c.emit(Inst::Const { dst, w: Word::bool(negated) });
+                        c.emit(Inst::Jump { to: done });
+                        c.place(skip);
+                        Ok(())
+                    })?;
+                } else if let ExprKind::Builtin(Builtin::Elements, seq_args) = &outer_expr.kind {
+                    let seq_reg = self.expr(&seq_args[0], scope)?;
+                    let it = self.code.iters;
+                    self.code.iters += 1;
+                    self.emit(Inst::IterStart { it, src: seq_reg });
+                    self.hint_last(SetDom::NeverBitset);
+                    let (top, ldone) = (self.label(), self.label());
+                    let inner = self.reg();
+                    self.place(top);
+                    self.emit(Inst::IterNext { it, dst: inner, done: ldone });
+                    let is_empty = self.op2(Op2::Eq, inner, empty_set);
+                    self.emit(Inst::Test { cond: is_empty, when: true, to: top });
+                    self.emit(Inst::Const { dst, w: Word::bool(negated) });
+                    self.emit(Inst::Jump { to: done });
+                    self.place(ldone);
+                } else {
+                    let outer_reg = self.expr(outer_expr, scope)?;
+                    let outer_dom = self.set_dom_of(outer_expr.ty);
+                    let it = self.code.iters;
+                    self.code.iters += 1;
+                    self.emit(Inst::IterStart { it, src: outer_reg });
+                    self.hint_last(outer_dom);
+                    let (top, ldone) = (self.label(), self.label());
+                    let inner = self.reg();
+                    self.place(top);
+                    self.emit(Inst::IterNext { it, dst: inner, done: ldone });
+                    let is_empty = self.op2(Op2::Eq, inner, empty_set);
+                    self.emit(Inst::Test { cond: is_empty, when: true, to: top });
+                    self.emit(Inst::Const { dst, w: Word::bool(negated) });
+                    self.emit(Inst::Jump { to: done });
+                    self.place(ldone);
+                }
+                self.place(done);
+                Ok(Some(dst))
+            }
+            ExprKind::Builtin(Builtin::Elements, args) => {
+                let seq_reg = self.expr(&args[0], scope)?;
+                let len = self.op1_hint(Op1::Len, seq_reg, SetDom::NeverBitset);
+                let zero = self.konst(Word::int(0));
+                Ok(Some(self.op2(if negated { Op2::Ne } else { Op2::Eq }, len, zero)))
+            }
+            ExprKind::Builtin(Builtin::Keys, args) => {
+                let map_reg = self.expr(&args[0], scope)?;
+                let len = self.op1_hint(Op1::Len, map_reg, SetDom::NeverBitset);
+                let zero = self.konst(Word::int(0));
+                Ok(Some(self.op2(if negated { Op2::Ne } else { Op2::Eq }, len, zero)))
+            }
+            ExprKind::Builtin(Builtin::RangeSet | Builtin::RangeSetExcl, _) => {
+                if let Some(n) = self.known_range_count(s)
+                    && n <= MAX_ELEMENTS as u64
+                {
+                    return Ok(Some(self.konst(Word::bool((n == 0) ^ negated))));
+                }
+                let Some((_, _, len, _)) = self.eval_range_checked(s, scope)? else {
+                    unreachable!("matched range");
+                };
+                let zero = self.konst(Word::int(0));
+                Ok(Some(self.op2(if negated { Op2::Ne } else { Op2::Eq }, len, zero)))
+            }
+            ExprKind::Builtin(Builtin::Maps, map_args) => {
+                let (keys, vals) =
+                    (self.expr(&map_args[0], scope)?, self.expr(&map_args[1], scope)?);
+                let outer = std::mem::replace(&mut self.span, s.span);
+                let len = self.op2(Op2::MapsLen, keys, vals);
+                self.span = outer;
+                let zero = self.konst(Word::int(0));
+                Ok(Some(self.op2(if negated { Op2::Ne } else { Op2::Eq }, len, zero)))
+            }
+            ExprKind::Builtin(Builtin::Subsets, sub_args) => {
+                let src = self.expr(&sub_args[0], scope)?;
+                let outer = std::mem::replace(&mut self.span, s.span);
+                let len = self.op1(Op1::SubsetsLen, src);
+                self.span = outer;
+                let zero = self.konst(Word::int(0));
+                Ok(Some(self.op2(if negated { Op2::Ne } else { Op2::Eq }, len, zero)))
+            }
+            ExprKind::Set(items) => {
+                for item in items {
+                    let _ = self.expr(item, scope)?;
+                }
+                Ok(Some(self.konst(Word::bool(items.is_empty() ^ negated))))
+            }
+            _ if matches!(self.p.ty(s.ty), Type::Set(_)) => {
+                let v = self.expr(s, scope)?;
+                let empty = self.konst(Word::EMPTY_SET);
+                Ok(Some(self.op2(if negated { Op2::Ne } else { Op2::Eq }, v, empty)))
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// `x in s`, without building `s` when it is a range or the subsets of a set.
     fn membership(&mut self, x: &Expr, s: &Expr, scope: &mut Scope) -> R<Reg> {
         let x_reg = self.expr(x, scope)?;
@@ -3675,8 +4715,17 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                     self.span = outer;
                     return Ok(dst);
                 }
+                ExprKind::Builtin(Builtin::Keys, key_args) => {
+                    let map = self.expr(&key_args[0], scope)?;
+                    return Ok(self.op1_hint(Op1::Len, map, SetDom::NeverBitset));
+                }
                 _ => {}
             }
+        }
+        if let (ext @ (Builtin::Min | Builtin::Max), [set]) = (b, args)
+            && let Some(r) = self.try_extremum(ext == Builtin::Max, set, scope)?
+        {
+            return Ok(r);
         }
         if let Builtin::Contract { owner, post } = b {
             let cond = self.expr(&args[0], scope)?;
