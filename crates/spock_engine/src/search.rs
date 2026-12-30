@@ -328,6 +328,9 @@ impl<'s> Shared<'s> {
     ///
     /// No other thread may use the tables until it returns.
     unsafe fn grow_tables(&self) {
+        // Reclaim any slot tables retired by `Store::grow_live` before checking memory or growing.
+        // SAFETY: the caller guarantees no other thread uses the tables until this returns.
+        unsafe { self.store.reclaim_old_tables() };
         // Every worker waits meanwhile, so the rehashing goes on as many threads.
         while self.seen.len() * 2 > self.seen.capacity() {
             let next_bytes = (self.seen.capacity() as u64).saturating_mul(16);
@@ -1924,6 +1927,8 @@ impl Search<'_, '_> {
             ));
         }
         shared.run_task(Task::Init, self.crew.as_mut());
+        // SAFETY: the workers wait at the start barrier.
+        unsafe { shared.store.reclaim_old_tables() };
         if shared.needs_growth() {
             // SAFETY: the workers wait at the start barrier.
             unsafe { shared.grow_tables() };
@@ -2130,6 +2135,8 @@ impl Search<'_, '_> {
                 shared.run_task(Task::Level(level.clone()), self.crew.as_mut());
                 std::mem::take(&mut *shared.found.lock().expect("found"))
             };
+            // SAFETY: all workers wait at the start barrier.
+            unsafe { shared.store.reclaim_old_tables() };
             if shared.needs_growth() {
                 // SAFETY: all workers wait at the start barrier.
                 unsafe { shared.grow_tables() };
@@ -3324,6 +3331,8 @@ fn run_live<'c, 's>(
 ) -> Option<Error> {
     let task = Arc::new(LiveTask { eval: eval.clone(), job, ids: ids.clone() });
     shared.run_task(Task::Live(task.clone()), crew);
+    // SAFETY: the workers wait at the start barrier.
+    unsafe { shared.store.reclaim_old_tables() };
     if shared.needs_growth() {
         // SAFETY: the workers wait at the start barrier.
         unsafe { shared.grow_tables() };
