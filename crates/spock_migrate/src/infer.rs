@@ -4040,8 +4040,17 @@ fn type_from_set_expr(
             {
                 return ci.ty.clone();
             }
-            // Handle literal records/tuples inside set literals (e.g. `{<<1, "cat", [dog |-> 3]>>}`
-            // inside a RecordSet in TlcMultipleTraceParse) so anonymous structs get registered!
+            fn has_nested_record_lit(e: &Expr) -> bool {
+                match &e.kind {
+                    ExprKind::TupleLit(xs) => xs.iter().any(|x| {
+                        matches!(x.kind, ExprKind::RecordLit(_)) || has_nested_record_lit(x)
+                    }),
+                    _ => false,
+                }
+            }
+            // Handle tuples containing anonymous record literals inside set literals
+            // (e.g. `{<<1, "cat", [dog |-> 3]>>}` inside a RecordSet in TlcMultipleTraceParse)
+            // so the nested anonymous record gets registered as a struct in `env.structs`.
             fn type_from_lit_item(
                 e: &Expr,
                 defs: &HashMap<String, &OpDef>,
@@ -4051,10 +4060,7 @@ fn type_from_set_expr(
                 match &e.kind {
                     ExprKind::Int(_) => Ty::Int,
                     ExprKind::Bool(_) => Ty::Bool,
-                    ExprKind::Str(s) => env
-                        .resolve_enum_lit(s, None)
-                        .map(|(en, _)| Ty::Enum(en))
-                        .unwrap_or(Ty::Str),
+                    ExprKind::Str(_) => Ty::Str,
                     ExprKind::Ident(n) => env
                         .consts
                         .get(n)
@@ -4110,11 +4116,7 @@ fn type_from_set_expr(
                     _ => solver.fresh(),
                 }
             }
-            if !items.is_empty()
-                && items
-                    .iter()
-                    .any(|it| matches!(it.kind, ExprKind::TupleLit(_) | ExprKind::RecordLit(_)))
-            {
+            if !items.is_empty() && items.iter().any(has_nested_record_lit) {
                 let mut acc = solver.fresh();
                 for it in items {
                     let t = type_from_lit_item(it, defs, env, solver);
@@ -4708,21 +4710,13 @@ fn infer_expr(
                 }
                 PrefixOp::Domain => {
                     let r_res = solver.resolve(&rt);
-                    let unwrapped = match &r_res {
-                        Ty::Option(inner) => inner.as_ref(),
-                        other => other,
-                    };
-                    if matches!(unwrapped, Ty::Struct(_)) {
+                    if matches!(r_res, Ty::Struct(_)) {
                         Ty::Set(Box::new(Ty::Str))
-                    } else if matches!(unwrapped, Ty::Seq(_)) {
-                        Ty::Set(Box::new(Ty::Int))
                     } else if let Ty::Tuple(ref ts) = r_res
                         && ts.len() >= 3
                         && ts.iter().all(|x| x == &ts[0])
                     {
                         solver.unify(&rt, &Ty::Seq(Box::new(ts[0].clone())));
-                        Ty::Set(Box::new(Ty::Int))
-                    } else if matches!(unwrapped, Ty::Tuple(_)) {
                         Ty::Set(Box::new(Ty::Int))
                     } else {
                         let k = solver.fresh();
