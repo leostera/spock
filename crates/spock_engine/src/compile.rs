@@ -1704,23 +1704,26 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         fn collect_bounds<'e>(
             cond: &'e Expr,
             target: LocalId,
+            hoist: &mut Hoist<'_>,
             upper: &mut Vec<&'e Expr>,
             lower: &mut Vec<&'e Expr>,
         ) -> bool {
             match &cond.kind {
                 ExprKind::Binary(BinOp::And, a, b) => {
-                    let ok_a = collect_bounds(a, target, upper, lower);
-                    let ok_b = collect_bounds(b, target, upper, lower);
+                    let ok_a = collect_bounds(a, target, hoist, upper, lower);
+                    let ok_b = collect_bounds(b, target, hoist, upper, lower);
                     ok_a && ok_b
                 }
                 ExprKind::Binary(BinOp::Subset, a, b) => {
                     if matches!(a.kind, ExprKind::Local(l) if l == target)
                         && !expr_uses_local(b, target)
+                        && !hoist.can_fail(b)
                     {
                         upper.push(b);
                         true
                     } else if matches!(b.kind, ExprKind::Local(l) if l == target)
                         && !expr_uses_local(a, target)
+                        && !hoist.can_fail(a)
                     {
                         lower.push(a);
                         true
@@ -1739,7 +1742,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         {
             let u0 = upper.len();
             let l0 = lower.len();
-            if collect_bounds(cond, local, &mut upper, &mut lower) {
+            if collect_bounds(cond, local, &mut self.hoist, &mut upper, &mut lower) {
                 cur = next;
             } else {
                 upper.truncate(u0);
@@ -1751,6 +1754,12 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             return Ok(None);
         }
         let mut d = self.expr(dom_expr, scope)?;
+        let it = self.code.iters;
+        self.code.iters += 1;
+        // Preserve `dom_expr.subsets()` cardinality-limit errors before shrinking `d`.
+        let outer = std::mem::replace(&mut self.span, subsets_span);
+        self.emit(Inst::IterSubsets { it, src: d });
+        self.span = outer;
         for hi in upper {
             let hi_r = self.expr(hi, scope)?;
             d = self.op2(Op2::Intersect, d, hi_r);
@@ -1771,8 +1780,6 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         } else {
             d
         };
-        let it = self.code.iters;
-        self.code.iters += 1;
         let outer = std::mem::replace(&mut self.span, subsets_span);
         self.emit(Inst::IterSubsets { it, src: stream_src });
         self.span = outer;
@@ -2685,7 +2692,14 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                     && let Some(op1) = match_choose_extremum(*local, set_expr, body, self.p)
                 {
                     let s = self.expr(set_expr, scope)?;
-                    return Ok(self.op1(op1, s));
+                    let empty = self.konst(Word::EMPTY_SET);
+                    let is_empty = self.op2(Op2::Eq, s, empty);
+                    let nonempty = self.label();
+                    self.emit(Inst::Test { cond: is_empty, when: false, to: nonempty });
+                    self.fail("choose found no element for which its condition holds");
+                    self.place(nonempty);
+                    let dom = self.set_dom_of(set_expr.ty);
+                    return Ok(self.op1_hint(op1, s, dom));
                 }
                 let dst = self.reg();
                 let found = self.label();
@@ -4520,9 +4534,12 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         let mark = self.reg();
         let done = self.label();
         self.emit(Inst::StackMark { dst: mark });
+        let saved_splits = std::mem::replace(&mut self.splits, false);
         self.actions.push(Frame { action, args: Vec::new(), names: false });
-        self.action_body(action, &mut inner, Yield::Flag { reg, mark, done, test: None })?;
+        let res = self.action_body(action, &mut inner, Yield::Flag { reg, mark, done, test: None });
         self.actions.pop();
+        self.splits = saved_splits;
+        res?;
         self.place(done);
         Ok(reg)
     }
