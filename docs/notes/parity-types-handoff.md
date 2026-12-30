@@ -1,0 +1,53 @@
+# Parity Types -> Emit Handoff Notes (`v022/parity-types`)
+
+While clearing type-inference mismatches in `crates/spock_migrate/src/infer.rs` (38 / 113 type-error corpus rows now migrate cleanly with `rc=0` on `v022/parity-types`), the following remaining failures have clean inferred types in `TypeEnv` and only need targeted `emit.rs` fixes. Together, these unblock **~25+ additional real-world corpus rows** cleanly.
+
+## 1. `FuncLit` domain does not propagate `Map` key expected type (~4 rows)
+- **Specs unblocked**: `vanlightly/raft-tlaplus` `Raft.tla` (1/1 errors left), `PullRaft.tla` (2/2 errors left), `PullRaftVariant2.tla` (2/2 errors left), plus `KRaft.tla` (1 of its remaining errors) and `RaftWithReconfigJointConsensus.tla`.
+- **Location**: `crates/spock_migrate/src/emit.rs` (`ExprKind::FuncLit { bounds, body }` around line 7332).
+- **Root cause**: `FuncLit` extracts `v_exp` from `expected == Some(Ty::Map(k, v))` and passes `v_exp` to `body`, but calls `self.emit_binders_into(bounds, scope, &mut inner)` without propagating `Some(Ty::Set(k))` into a single-bound domain (e.g. `messages @@ [msg \in { [mtype |-> RequestVoteRequest, ...] : j \in Server \ {i} } |-> 1]`).
+- **Symptom**: `expected Set<DataMsgVal>, found Set<Rec1>` because `Rec1 { ... }` inside the domain `SetMap` is not wrapped in `DataMsgVal::VRec1 { val: Rec1 { ... } }`.
+- **Fix**: When `expected` is `Some(Ty::Map(k, _))` and `bounds.len() == 1 && bounds[0].pats.len() == 1`, emit `bounds[0].domain` with expected type `Some(&Ty::Set(k.clone()))` (or bind the domain using `k` when `k` is a `Ty::Sum(_)` / `Ty::Option(_)`).
+
+## 2. `guess_expr_ty` missing `"Len"` and `"Cardinality"` -> `Some(Ty::Int)` (5 rows)
+- **Specs unblocked**: `nvidia/stdexec` `StopWhen.tla` (all **5** configs — only 2 errors each, both identical!).
+- **Location**: `crates/spock_migrate/src/emit.rs` (`guess_expr_ty`, `ExprKind::Apply`, around line 12966).
+- **Root cause**: `guess_expr_ty` handles `"Head"`, `"Tail"`, `"Append"`, `"SetToBag"`, etc., but does not return `Some(Ty::Int)` for builtin `"Len"` or `"Cardinality"`. As a result, `ORDER.len()` is not wrapped in `FieldVal::VInt { val: ORDER.len() }` when passed to a `FieldVal` (`Int | String`) parameter or compared with `self.top(t).pc: FieldVal`.
+- **Symptom**: `expected FieldVal, found Int` on `frame("destroy", Some(f), None, ORDER.len())` and `self.top(t).pc == ORDER.len()`.
+- **Fix**: Add `"Len" | "Cardinality" if args.len() == 1 && !self.defs.contains_key(fname.as_str()) => return Some(Ty::Int),` in `guess_expr_ty`.
+
+## 3. `LET x == [i \in 1..N |-> body] IN ...` not lowered to `Seq` when `x` is used as a sequence (7–8 rows)
+- **Specs unblocked**: `microsoft/pilotswarm` `SessionEventWake.tla` (2 configs, 1/1 error each), `pingcap/tla-plus` `FastAddIndexDifferentHandleDML.tla` (1/1 error), `FastAddIndexMergeHistory.tla` (2 configs, 1/1 error each), `mongodb/mongo` `MCPipelinedOplog.tla` (1/1 error), `apalache-mc/apalache` `test18.tla`.
+- **Location**: `crates/spock_migrate/src/emit.rs` (`ExprKind::Let` + `ExprKind::FuncLit` around line 7273).
+- **Root cause**: `FuncLit` already lowers `[i \in 1..N |-> body]` to a sequence (`_seq_from_k` / unrolled `[...]`) when `expected == Some(Ty::Seq(_))`, but `LET` bindings are emitted with `expected = None`, so `LET new_seqs == [i \in 1..batch |-> ...] IN delivered_seqs \o new_seqs` and `LET ops_seq == [j \in 1..size |-> ...] IN [ops |-> ops_seq, ...]` emit `Map<Int, Int>` instead of `Seq<Int>`.
+- **Fix**: When a `LET` binding's RHS is `FuncLit` over `1..hi` and the `LET` body uses the bound name in a sequence position (`\o`, `SelectSeq`, `Len`, `Head`, `Tail`, `SubSeq`, or passed to a `Seq<T>` field/param), emit the `LET` RHS with `expected = Some(&Ty::Seq(elem_ty))` and record `Ty::Seq(elem_ty)` in `inner.local_tys`.
+
+## 4. Missing parentheses around block-headed disjunction in sum-record membership match arm (2 rows)
+- **Specs unblocked**: `pingcap/tla-plus` `CollapseRollbacks/Test1.tla` and `Test2.tla` (1/1 error each; zero type errors remain after `infer.rs` stopped building a closed `TaggedEnum` for dynamic-tag `KeyWrite`).
+- **Location**: `crates/spock_migrate/src/emit.rs` (sum-of-structs record-set membership arm emission).
+- **Symptom**: `expected a pattern, found ||` at:
+  `VKeyWriteRec2 { val: _sv } => { let _record = _sv; false } || ((_sv.kind in {"rollback"}))`
+- **Fix**: Wrap the match arm expression in parentheses `( ... )` when joining multiple arm clauses with `||`, because Spock terminates a match arm after a leading `{ ... }` block.
+
+## 5. `guess_expr_ty` on `Except` with field updates over `Option<Struct>` returns `Option<Struct>` instead of `Struct` (1–2 rows)
+- **Specs unblocked**: `vanlightly/s3-wal-collection` `ObjWAL.tla` (1/1 error left!) and clears the `expected Option<Rec1>, found Rec1` error in `BufferAsWAL.tla`.
+- **Location**: `crates/spock_migrate/src/emit.rs` (`guess_expr_ty` for `ExprKind::Except`, and `LET` local type recording).
+- **Root cause**: `let new_manifest = [r_manifest[r] EXCEPT !.epoch = @ + 1, !.version = @ + 1]` emits a plain `ManifestType { ..(match self.r_manifest[r] { ... }), ... }` (unwrapped `ManifestType`), yet `guess_expr_ty` propagates `Option<ManifestType>` from `base = r_manifest[r]`, causing downstream `manifest: new_manifest` to emit an invalid `match new_manifest { Some(_opt_v) => _opt_v, ... }`.
+- **Fix**: When `emit_expr` / `guess_expr_ty` handles `Except` with field updates on `Option<Struct(sn)>`, unwrap to `Ty::Struct(sn)`.
+
+## 6. Empty-domain `FuncLit` `[x \in {} |-> dummy]` emits dead dummy body instead of empty map `{}` (4–5 rows)
+- **Specs unblocked**: `dfinity/ic` `Abstract_Replicated_SM.tla` & `Abstract_Combined_SM.tla` (3 rows: `expected Rec1, found an empty set`), `Swap.tla` (`expected Rec5, found an empty set`), and helps `neondatabase/neon` `MCProposerAcceptorStatic` / `MCProposerAcceptorReconfig` (`EmptyF == [x \in {} |-> 42]`).
+- **Location**: `crates/spock_migrate/src/emit.rs` (`ExprKind::FuncLit`).
+- **Root cause**: TLA+ has no empty-map literal, so specs write `[x \in {} |-> {}]` or `[x \in {} |-> 42]`. Emitting `{x -> {} for x in {}}` forces the dead body `{}` / `42` to typecheck against the map's actual value type (`Rec1` / `Rec4`).
+- **Fix**: When a `FuncLit` has an empty domain (`SetLit([])`) and `expected` is `Some(Ty::Map(..))`, emit an empty map `{}` (or typed empty map) without emitting the dead body expression.
+
+## 7. Tag-set splitting (`split_vars`) splits `msgs` when unsplit `msgs` is used in `m \in msgs` or `Cardinality(msgs)` (6 rows)
+- **Specs unblocked**: `antithesishq/etcd-raft-formalized` `MCEtcd.tla` (all **6** configs).
+- **Location**: `crates/spock_migrate/src/emit.rs` (`split_vars` eligibility / `msgs` emission).
+- **Symptom**: `expected Set<MsgAck>, found Set<MsgAppend>` on `require m in (self.msgs_ack | self.msgs_append | self.msgs_grant | self.msgs_vote)` and `(self.msgs_ack | self.msgs_append | self.msgs_grant | self.msgs_vote).len() <= MAX_MSGS`.
+- **Fix**: Either rewrite `Cardinality(msgs)` to sum per-bucket `.len()` and reject splitting a variable used in untagged `m \in msgs` / union contexts, or bail out of tag-set splitting when any expression references the full unsplit set across distinct bucket types.
+
+## 8. Small additional `emit.rs` items seen during triage
+- **`Option<Set<T>>` in `<=` (`SubsetEq`)**: `c.next <= {x for x: Acceptors}` (in `MCProposerAcceptorReconfig` / `IsConfig`) emits without unwrapping `Option<Set<T>>`.
+- **Indexing a `Ty::Sum` of tuples** (`MCBoundedCollection.tla`, 3/3 errors): `x[1]` / `x[2]` on `UnionVal = VTuple | VTuple2` needs a `match` dispatch over variants (like field access on a sum of structs).
+- **`ModelVal == Set<Int>`** (`apalache/test34.tla`, 1/1 error) and **`Map<Int, Int> != Tuple`** (`apalache/test2.tla`, 1/1 error): incompatible equality comparisons in TLA+ evaluate to `false` / `true` (extending `scalar_comparison`).

@@ -4712,7 +4712,26 @@ fn infer_expr(
                 }
                 InfixOp::LeadsTo | InfixOp::Guarantees => Ty::Temporal,
                 InfixOp::MapTo => Ty::Map(Box::new(lt), Box::new(rt)),
-                InfixOp::FuncOverride => solver.unify(&lt, &rt),
+                InfixOp::FuncOverride => {
+                    if let (Ty::Map(k1, v1), Ty::Map(k2, v2)) =
+                        (solver.resolve(&lt), solver.resolve(&rt))
+                        && matches!(
+                            (&*v1, &*v2),
+                            (Ty::Str, Ty::Int | Ty::Nat | Ty::Range { .. } | Ty::Atom(_))
+                                | (Ty::Int | Ty::Nat | Ty::Range { .. } | Ty::Atom(_), Ty::Str)
+                        )
+                    {
+                        let mut a = *v1;
+                        let mut b = *v2;
+                        widen_inferred_numbers(&mut a, &env.aliases);
+                        widen_inferred_numbers(&mut b, &env.aliases);
+                        let vsum = find_or_create_sum_type(&a, &b, "Field", env);
+                        solver.record_sum_supersets(&vsum, env);
+                        Ty::Map(Box::new(solver.unify(&k1, &k2)), Box::new(vsum))
+                    } else {
+                        solver.unify(&lt, &rt)
+                    }
+                }
                 _ => solver.fresh(),
             }
         }
@@ -8583,6 +8602,8 @@ fn detect_polymorphic_struct_ops(
                 Ty::Seq(_) => Some("M:Seq".into()),
                 _ => extract_struct_name(v),
             },
+            Ty::Tuple(ts) => Some(format!("Tup:{}", ts.len())),
+            Ty::Int | Ty::Nat | Ty::Range { .. } => Some("Scalar:Int".into()),
             _ => None,
         }
     }
@@ -8737,6 +8758,8 @@ fn detect_polymorphic_struct_ops(
             uniform.insert(fname.clone());
         }
         if used.shapes.len() >= 2
+            && (!used.shapes.contains("Scalar:Int")
+                || used.shapes.iter().any(|s| s.starts_with("Tup:")))
             && let Some(d) = defs_by_name.get(&fname)
             && !crate::action::expr_has_prime(&d.body)
         {
