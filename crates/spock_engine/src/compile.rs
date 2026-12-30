@@ -8195,4 +8195,147 @@ mod tests {
             "enabled() with infallible update must not materialize slotted maps"
         );
     }
+
+    /// Compiles a model with a single invariant body `inv` and returns the invariant's bytecode.
+    fn invariant_insts(inv: &str) -> Vec<Inst> {
+        let source = format!(
+            "type Color = | Red | Green | Blue
+            type AtomT;
+            struct Pair {{ a: Int, b: Int }}
+            type Tagged = | Empty | Wrap(Int)
+            struct State {{
+                n: Int,
+                s: Set<Int>,
+                t: Set<Int>,
+                ps: Set<Pair>,
+                pt: Set<Pair>,
+                cs: Set<Color>,
+                ct: Set<Color>,
+                qs: Seq<Int>,
+                ss: Set<Set<Int>>,
+                m: Map<Int, Int>,
+                ts: Set<Tagged>,
+            }}
+            impl State {{
+                action init() -> State {{
+                    State {{
+                        n: 5,
+                        s: {{1, 2, 3}},
+                        t: {{2, 4}},
+                        ps: {{Pair {{ a: 1, b: 2 }}}},
+                        pt: {{Pair {{ a: 2, b: 3 }}}},
+                        cs: {{Red, Green}},
+                        ct: {{Green, Blue}},
+                        qs: [1, 2, 1],
+                        ss: {{{{1, 2}}, {{3}}}},
+                        m: {{1 -> 10, 2 -> 20}},
+                        ts: {{Wrap(1)}},
+                    }}
+                }}
+                action next(self) -> State {{ self }}
+                fn check_inv(self) -> Bool {{ {inv} }}
+            }}
+            model m {{ type AtomT = {{a1, a2, a3}}; init = State::init; next = State::next; invariants = [State::check_inv]; }}"
+        );
+        let program = spock_types::load("lazy.spock", &source, Some("m")).expect("spec loads");
+        let store = Store::new(12, 1);
+        let mut heap = Heap::new(store.writer(0));
+        let compiled = compile(&program, &[], &[], &mut heap, Backend::Vm).expect("spec compiles");
+        let start = compiled.code.pos(compiled.invariants[0].entry.at);
+        compiled.code.insts[start..].to_vec()
+    }
+
+    #[test]
+    fn lazy_set_lowerings_avoid_intermediate_set_allocations() {
+        let has_set_build = |insts: &[Inst]| {
+            insts.iter().any(|i| {
+                matches!(
+                    i,
+                    Inst::BuildFinish { kind: Build::Set, .. }
+                        | Inst::Op2 {
+                            op: Op2::Range
+                                | Op2::RangeExcl
+                                | Op2::Maps
+                                | Op2::Union
+                                | Op2::Intersect
+                                | Op2::Diff,
+                            ..
+                        }
+                        | Inst::Op1 {
+                            op: Op1::Elements | Op1::UnionAll | Op1::Keys | Op1::Subsets,
+                            ..
+                        }
+                )
+            })
+        };
+        for expr in [
+            // Lazy min / max
+            "{ k for k in self.s if k > self.n }.min() >= 0",
+            "{ k for k in self.s if k < self.n }.max() <= 10",
+            "{ p.a for p in self.ps }.min() >= 0",
+            "(1..=self.n).min() == 1 && (1..self.n).max() == self.n - 1",
+            "{ self.n, self.n + 1, self.n + 2 }.min() == self.n",
+            "self.qs.elements().max() >= 0",
+            "self.ss.flatten().min() >= 0",
+            // Unified emptiness / disjointness
+            "(self.ps & self.pt).is_empty() && !(self.ps - self.pt).is_empty()",
+            "{ k for k in self.s if k > self.n }.is_empty()",
+            "self.ss.flatten().is_empty() && self.qs.elements().is_empty()",
+            "self.m.keys().is_empty() && (1..=self.n) != {}",
+            "maps(self.s, self.t) != {} && self.s.subsets() != {}",
+            // Identity filtered SetOf.len() / count()
+            "{ k for k in self.s if k > self.n }.len() >= 0",
+            "self.s.count(fn(k) { k > self.n }) >= 0",
+            // Membership streaming
+            "self.n in self.qs.elements() && self.n in self.ss.flatten()",
+            "self.n in self.m.keys()",
+            "self.n in { k for k in self.s if k > 0 }",
+            "Pair { a: self.n, b: 1 } in { Pair { a, b } for a in self.s, b in self.t }",
+            "Wrap(self.n) in { Wrap(k) for k in self.s if k > 0 }",
+            "Pair { a: 1, b: 2 } in (self.ps | self.pt)",
+            "Pair { a: 1, b: 2 } in (self.ps & self.pt)",
+            "Pair { a: 1, b: 2 } in (self.ps - self.pt)",
+            // Unordered consumers & lazy subset
+            "all x in self.qs.elements() { x > 0 }",
+            "all x in self.ss.flatten() { x > 0 }",
+            "all x in { k for k in self.s if k > 0 }, y in self.t { x + y > 0 }",
+            "self.qs.elements() <= self.s && self.ss.flatten() <= self.s",
+            "{ k for k in self.s if k > 0 } <= self.t",
+            "self.s <= (0..=self.n) && self.s <= self.m.keys()",
+            // Order-preserving each_bind (choose observes canonical order)
+            "(choose x in { k for k in self.s if k > 0 } { x > 0 }) > 0",
+            "(choose x in (1..=self.n) - self.s - {self.n} { x > 0 }) > 0",
+            "(choose x in self.ps & self.pt { x.a > 0 }).a > 0",
+        ] {
+            let insts = invariant_insts(expr);
+            assert!(
+                !has_set_build(&insts),
+                "unexpected set materialization in `{expr}`: {insts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn plain_always_bitset_ops_stay_branchless_without_loops() {
+        // `(cs & ct).is_empty()` on `AlwaysCtor` must use `Op2::Intersect`, not `IterStart`.
+        let inter_empty = invariant_insts("(self.cs & self.ct).is_empty()");
+        assert!(inter_empty.iter().any(|i| matches!(i, Inst::Op2 { op: Op2::Intersect, .. })));
+        assert!(!inter_empty.iter().any(|i| matches!(i, Inst::IterStart { .. })));
+
+        // `{Red, Blue} <= self.cs` (`is_literal` on `AlwaysCtor`) must emit `Op2::Subset`,
+        // not unrolled `Op2::In` checks.
+        let lit_sub = invariant_insts("{Red, Blue} <= self.cs");
+        assert!(lit_sub.iter().any(|i| matches!(i, Inst::Op2 { op: Op2::Subset, .. })));
+        assert!(!lit_sub.iter().any(|i| matches!(i, Inst::Op2 { op: Op2::In, .. })));
+
+        // `Red in (self.cs | self.ct)` on `AlwaysCtor` keeps `Op2::Union` + `Op2::In`.
+        let union_in = invariant_insts("Red in (self.cs | self.ct)");
+        assert!(union_in.iter().any(|i| matches!(i, Inst::Op2 { op: Op2::Union, .. })));
+
+        // `choose c in self.cs - self.ct { true }` on `AlwaysCtor` uses `Op2::Diff` + `IterStart`,
+        // not a skip-loop calling `Op2::In`.
+        let diff_iter = invariant_insts("(choose c in self.cs - self.ct { true }) == Red");
+        assert!(diff_iter.iter().any(|i| matches!(i, Inst::Op2 { op: Op2::Diff, .. })));
+        assert!(!diff_iter.iter().any(|i| matches!(i, Inst::Op2 { op: Op2::In, .. })));
+    }
 }
