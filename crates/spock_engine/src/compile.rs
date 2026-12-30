@@ -17,7 +17,7 @@ use spock_ir::{
 use crate::{
     Backend,
     code::*,
-    hoist::Hoist,
+    hoist::{Hoist, is_costly},
     layout::Layout,
     order::int_of,
     rt::{Error, Heap, MAX_ELEMENTS},
@@ -359,23 +359,6 @@ fn same_simple_expr(a: &Expr, b: &Expr) -> bool {
         }
         _ => false,
     }
-}
-
-/// Whether `e` loops or calls, so that computing it once is worth a cache.
-fn costly(e: &Expr) -> bool {
-    let mut costly = false;
-    e.visit(&mut |e| {
-        costly |= matches!(
-            e.kind,
-            ExprKind::Quant { .. }
-                | ExprKind::SetOf { .. }
-                | ExprKind::MapOf { .. }
-                | ExprKind::Choose { .. }
-                | ExprKind::Call(..)
-                | ExprKind::Enabled(..)
-        );
-    });
-    costly
 }
 
 /// How the next state gets a field.
@@ -1823,10 +1806,15 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         self.step(&body, scope, y)
     }
 
+    /// Whether `e` is non-literal and expensive enough to memoize.
+    fn costly(&self, e: &Expr) -> bool {
+        !self.is_literal(e) && is_costly(e)
+    }
+
     /// The loop that `e`, of depth `depth`, is computed once in each time it starts, if it is
     /// worth it: the outermost loop around the code whose iterations don't change `e`.
     fn cache_level(&self, e: &Expr, depth: u32) -> Option<usize> {
-        ((depth as usize) < self.loops.len() && costly(e)).then_some(depth as usize)
+        ((depth as usize) < self.loops.len() && self.costly(e)).then_some(depth as usize)
     }
 
     /// Compiles `e` to be computed once each time the loop at `level` starts. Each evaluation
@@ -3947,7 +3935,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             if self.cur_memo.is_some()
                 && !func.recursive
                 && !self.cur_memo_active.contains(&f)
-                && costly(&func.body)
+                && self.costly(&func.body)
             {
                 let existing = self.cur_memo.as_ref().and_then(|m| m.get(&f).copied());
                 let (cache_reg, thunk_lbl) = match existing {
@@ -4001,7 +3989,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             && !func.recursive
             && !self.cur_memo_active.contains(&f)
             && self.state_of(&args[0], scope) == Some(Src::Cur)
-            && costly(&func.body)
+            && self.costly(&func.body)
         {
             let existing = self.cur_memo.as_ref().and_then(|m| m.get(&f).copied());
             let (cache_reg, thunk_lbl) = match existing {

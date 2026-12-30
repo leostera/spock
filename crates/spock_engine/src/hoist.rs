@@ -39,6 +39,7 @@ pub(crate) struct Hoist<'p> {
 }
 
 /// A statement at the head of a loop's body.
+#[derive(Clone, Copy)]
 enum Statement<'s> {
     Let(LocalId, &'s Expr),
     Require(&'s Expr),
@@ -78,7 +79,11 @@ impl<'p> Hoist<'p> {
                     rest = then;
                 }
                 Step::If { cond, then, otherwise } if matches!(**otherwise, Step::Stop) => {
-                    links.push(Link::Require(cond));
+                    let mut conjuncts = Vec::new();
+                    split_and(cond, &mut conjuncts);
+                    for c in conjuncts {
+                        links.push(Link::Require(c));
+                    }
                     rest = then;
                 }
                 Step::If { cond, then, otherwise } => {
@@ -141,37 +146,112 @@ impl<'p> Hoist<'p> {
             Domain::Set(set) => self.can_fail(set),
             Domain::Type(_) => false,
         };
+        let domain_nonempty = self.domain_known_nonempty(domain);
+        let mut stmts = Vec::new();
+        let mut rest = &body;
+        while let Some((stmt, then)) = statement(rest) {
+            stmts.push(stmt);
+            rest = then;
+        }
+        if stmts.is_empty() {
+            return Step::OneOf { local, domain: domain.clone(), then: Box::new(body) };
+        }
+        // Pass 1 (forward): classify which statements are eligible to leave the loop.
+        // Costly `let`s stay in place so `compile.rs` computes them lazily via `Inst::Cached`
+        // only if an iteration actually reaches them. Cheap infallible `let`s are candidates
+        // to leave only if a leaving `require` transitively reads them (Pass 2).
         let mut inner = HashSet::from([local]);
         let mut staying_fails = false;
-        let (mut out, mut stay) = (Vec::new(), Vec::new());
-        let mut rest = &body;
-        while let Some((statement, then)) = statement(rest) {
-            let e = match statement {
-                Statement::Let(_, e) | Statement::Require(e) => e,
-            };
-            let fails = self.can_fail(e);
-            let leaves = !reads(e, &inner)
-                && !fails
-                && match statement {
-                    Statement::Let(..) => true,
-                    Statement::Require(_) => !staying_fails && !domain_fails,
-                };
-            if leaves {
-                out.push(statement);
-            } else {
-                if let Statement::Let(l, _) = statement {
-                    inner.insert(l);
+        let mut staying_require = false;
+        // 0 = stays, 1 = candidate cheap `let`, 2 = leaving `require` (or needed `let`)
+        let mut kind = vec![0u8; stmts.len()];
+        for (i, stmt) in stmts.iter().enumerate() {
+            match *stmt {
+                Statement::Let(l, e) => {
+                    let fails = self.can_fail(e);
+                    if !reads(e, &inner) && !fails && !is_costly(e) {
+                        kind[i] = 1;
+                    } else {
+                        inner.insert(l);
+                        staying_fails |= fails;
+                    }
                 }
-                staying_fails |= fails;
-                stay.push(statement);
+                Statement::Require(cond) => {
+                    let fails = self.can_fail(cond);
+                    let costly_speculative =
+                        is_costly(cond) && (staying_require || !domain_nonempty);
+                    if !reads(cond, &inner)
+                        && !fails
+                        && !staying_fails
+                        && !domain_fails
+                        && !costly_speculative
+                    {
+                        kind[i] = 2;
+                    } else {
+                        staying_fails |= fails;
+                        staying_require = true;
+                    }
+                }
             }
-            rest = then;
+        }
+        // Pass 2 (backward): hoist a candidate `let` only when a leaving `require` (or a
+        // previously marked leaving `let`) reads its local.
+        let mut needed = HashSet::new();
+        for (i, stmt) in stmts.iter().enumerate().rev() {
+            match (*stmt, kind[i]) {
+                (Statement::Require(cond), 2) => collect_reads(cond, &mut needed),
+                (Statement::Let(l, e), 1) => {
+                    if needed.contains(&l) {
+                        kind[i] = 2;
+                        collect_reads(e, &mut needed);
+                    } else {
+                        kind[i] = 0;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (mut out, mut stay) = (Vec::new(), Vec::new());
+        for (stmt, k) in stmts.into_iter().zip(kind) {
+            if k == 2 {
+                out.push(stmt);
+            } else {
+                stay.push(stmt);
+            }
         }
         if out.is_empty() {
             return Step::OneOf { local, domain: domain.clone(), then: Box::new(body) };
         }
         let body = wrap(stay, rest.clone());
         wrap(out, Step::OneOf { local, domain: domain.clone(), then: Box::new(body) })
+    }
+
+    /// Whether `domain` is guaranteed to yield at least one element (when it does not fail).
+    fn domain_known_nonempty(&self, domain: &Domain) -> bool {
+        match domain {
+            Domain::Type(_) => self.program.domain_always_nonempty(domain),
+            Domain::Set(e) => self.expr_known_nonempty(e),
+        }
+    }
+
+    fn expr_known_nonempty(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Set(xs) => !xs.is_empty(),
+            ExprKind::Const(id) => {
+                self.set_lens.get(id.index()).copied().flatten().is_some_and(|n| n > 0)
+            }
+            ExprKind::Builtin(Builtin::Subsets, _) => true,
+            ExprKind::Builtin(Builtin::RangeSet, args) => matches!(
+                (self.known_int(&args[0]), self.known_int(&args[1])),
+                (Some(lo), Some(hi)) if lo <= hi
+            ),
+            ExprKind::Builtin(Builtin::RangeSetExcl, args) => matches!(
+                (self.known_int(&args[0]), self.known_int(&args[1])),
+                (Some(lo), Some(hi)) if lo < hi
+            ),
+            ExprKind::Builtin(Builtin::Maps, args) => self.expr_known_nonempty(&args[1]),
+            _ => false,
+        }
     }
 
     /// Whether evaluating `step` (and any action it binds) can raise a runtime evaluation error.
@@ -579,4 +659,146 @@ fn reads(e: &Expr, locals: &HashSet<LocalId>) -> bool {
     let mut reads = false;
     e.visit(&mut |e| reads |= matches!(e.kind, ExprKind::Local(l) if locals.contains(&l)));
     reads
+}
+
+/// Inserts every local read by `e` into `out`.
+fn collect_reads(e: &Expr, out: &mut HashSet<LocalId>) {
+    e.visit(&mut |e| {
+        if let ExprKind::Local(l) = e.kind {
+            out.insert(l);
+        }
+    });
+}
+
+/// Flattens top-level `&&` conjunctions left-to-right without recursing on deep chains.
+fn split_and<'e>(cond: &'e Expr, out: &mut Vec<&'e Expr>) {
+    let mut stack = vec![cond];
+    while let Some(e) = stack.pop() {
+        if let ExprKind::Binary(BinOp::And, a, b) = &e.kind {
+            stack.push(b);
+            stack.push(a);
+        } else {
+            out.push(e);
+        }
+    }
+}
+
+/// Whether `e` performs looping, calls, allocations, or non-trivial collection construction
+/// worth memoizing in place (`Inst::Cached` / `cur_memo`) rather than recomputing per iteration.
+/// Skips O(1) fused consumers (`x in range/subsets/maps`, `len(range/subsets/maps)`).
+pub(crate) fn is_costly(e: &Expr) -> bool {
+    let mut todo = vec![e];
+    while let Some(cur) = todo.pop() {
+        match &cur.kind {
+            ExprKind::Quant { .. }
+            | ExprKind::SetOf { .. }
+            | ExprKind::MapOf { .. }
+            | ExprKind::Choose { .. }
+            | ExprKind::Call(..)
+            | ExprKind::Enabled(..) => return true,
+            ExprKind::Builtin(b, args) => match b {
+                Builtin::Subsets
+                | Builtin::Maps
+                | Builtin::UnionAll
+                | Builtin::RangeSet
+                | Builtin::RangeSetExcl
+                | Builtin::Keys
+                | Builtin::Elements
+                | Builtin::Slice => return true,
+                Builtin::Len => {
+                    if let [arg] = args.as_slice()
+                        && let ExprKind::Builtin(
+                            Builtin::RangeSet
+                            | Builtin::RangeSetExcl
+                            | Builtin::Maps
+                            | Builtin::Subsets,
+                            inner_args,
+                        ) = &arg.kind
+                    {
+                        todo.extend(inner_args.iter());
+                        continue;
+                    }
+                    todo.extend(args.iter());
+                }
+                _ => todo.extend(args.iter()),
+            },
+            ExprKind::Binary(BinOp::In, a, b) => {
+                todo.push(a);
+                if let ExprKind::Builtin(
+                    Builtin::RangeSet | Builtin::RangeSetExcl | Builtin::Maps | Builtin::Subsets,
+                    inner_args,
+                ) = &b.kind
+                {
+                    todo.extend(inner_args.iter());
+                } else {
+                    todo.push(b);
+                }
+            }
+            ExprKind::Binary(BinOp::Union | BinOp::Intersect | BinOp::Diff, a, b) => {
+                let a_single = matches!(&a.kind, ExprKind::Set(xs) if xs.len() == 1);
+                let b_single = matches!(&b.kind, ExprKind::Set(xs) if xs.len() == 1);
+                if !a_single && !b_single {
+                    return true;
+                }
+                todo.push(a);
+                todo.push(b);
+            }
+            ExprKind::Binary(BinOp::Concat, _, _) => return true,
+            ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
+                todo.push(a);
+                todo.push(b);
+            }
+            ExprKind::Field(a, _) | ExprKind::Component(a, _) | ExprKind::Unary(_, a) => {
+                todo.push(a);
+            }
+            ExprKind::If { cond, then, otherwise } => {
+                todo.push(cond);
+                todo.push(then);
+                todo.push(otherwise);
+            }
+            ExprKind::Let { value, body, .. } => {
+                todo.push(value);
+                todo.push(body);
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                todo.push(scrutinee);
+                for (_, arm) in arms {
+                    todo.push(arm);
+                }
+            }
+            ExprKind::Struct(_, xs)
+            | ExprKind::Tuple(xs)
+            | ExprKind::Ctor(_, _, xs)
+            | ExprKind::Set(xs)
+            | ExprKind::Seq(xs) => todo.extend(xs.iter()),
+            ExprKind::Map(pairs) => {
+                for (k, v) in pairs {
+                    todo.push(k);
+                    todo.push(v);
+                }
+            }
+            ExprKind::Update { base, updates } => {
+                todo.push(base);
+                for (path, val) in updates {
+                    for step in path {
+                        if let PathStep::Index(k) = step {
+                            todo.push(k);
+                        }
+                    }
+                    todo.push(val);
+                }
+            }
+            ExprKind::Bool(_)
+            | ExprKind::Int(_)
+            | ExprKind::BitVec(_)
+            | ExprKind::Float(_)
+            | ExprKind::Rational(_)
+            | ExprKind::Char(_)
+            | ExprKind::Str(_)
+            | ExprKind::Atom(..)
+            | ExprKind::Const(_)
+            | ExprKind::Local(_) => {}
+        }
+    }
+    false
 }
