@@ -1528,6 +1528,13 @@ fn infer_layout(
     //    `Message == [type: ...] \cup ...`, `Ballot == Nat` overridden by `0..MCMaxBallot`).
     discover_named_types(module, &defs_by_name, &mut env, &mut solver);
 
+    // 4b. Widen narrowed numeric range fields on declared RecordSet structs whenever a
+    //     RecordLit in the spec constructs an out-of-range sentinel/initial literal (e.g.
+    //     `NoPendingBatch == [batch |-> 0, maxOpTime |-> 0]` vs `InflightElt == [batch: 1..NumOps, ...]`),
+    //     and demote the named RecordSet out of `set_def_types` so membership/binders still
+    //     enforce the exact declared range.
+    widen_structs_for_out_of_range_record_lits(module, &mut env);
+
     // 5. Initialize state variables with fresh type variables.
     for v in &module.variables {
         env.vars.insert(v.clone(), solver.fresh());
@@ -1880,10 +1887,25 @@ fn infer_layout(
                     continue;
                 }
                 let fkeys: BTreeSet<&str> = fields_map.keys().map(String::as_str).collect();
-                let existing = env.structs.iter().find_map(|(sn, sd)| {
-                    let sk: BTreeSet<&str> = sd.fields.iter().map(|(k, _)| k.as_str()).collect();
-                    (sk == fkeys).then(|| sn.clone())
-                });
+                let existing = env
+                    .structs
+                    .iter()
+                    .find_map(|(sn, sd)| {
+                        let sk: BTreeSet<&str> = sd.fields.iter().map(|(k, _)| k.as_str()).collect();
+                        (sk == fkeys).then(|| sn.clone())
+                    })
+                    .or_else(|| {
+                        let sup: Vec<String> = env
+                            .structs
+                            .iter()
+                            .filter_map(|(sn, sd)| {
+                                let sk: BTreeSet<&str> =
+                                    sd.fields.iter().map(|(k, _)| k.as_str()).collect();
+                                fkeys.is_subset(&sk).then(|| sn.clone())
+                            })
+                            .collect();
+                        (sup.len() == 1).then(|| sup.into_iter().next().unwrap())
+                    });
                 let sname = if let Some(sn) = existing {
                     if let Some(sd) = env.structs.get(&sn) {
                         let pairs: Vec<(Ty, Ty)> = sd
@@ -2444,6 +2466,19 @@ fn classify_constants(
             AssignKind::Value(val) => {
                 // Skip bare `a1 = a1` if it will be absorbed as an atom member of an MC set.
                 if matches!(val, CfgVal::ModelValue(mv) if mv == &a.name) {
+                    continue;
+                }
+                // If `C = Op` (with `C != Op`) references an operator defined in the module
+                // (e.g. stale `ALL_CONFIGS = AllConfigs` in trust_quorum), never shadow `Op`
+                // with an atom! Self-assignments like `global = global` stay model values.
+                if let CfgVal::ModelValue(mv) = val
+                    && mv != &a.name
+                    && defs_by_name.contains_key(mv.as_str())
+                {
+                    if module.constants.iter().any(|c| c.name == a.name) {
+                        env.cfg_overrides.insert(a.name.clone(), mv.clone());
+                    }
+                    handled.insert(a.name.clone());
                     continue;
                 }
                 let ty = ty_of_cfg_val(val, env, solver);
@@ -3035,6 +3070,153 @@ fn discover_named_types(
             env.structs.insert(sname.clone(), StructDef { name: sname.clone(), fields: sfields });
             env.set_def_types.insert(def.name.clone(), Ty::Struct(sname));
         }
+    }
+}
+
+fn widen_structs_for_out_of_range_record_lits(module: &TlaModule, env: &mut TypeEnv) {
+    fn lit_int(e: &Expr) -> Option<i64> {
+        match &e.kind {
+            ExprKind::Int(n) => Some(*n),
+            ExprKind::Prefix(PrefixOp::Neg, inner) => match inner.kind {
+                ExprKind::Int(n) => Some(-n),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    fn out_of_range(n: i64, ty: &Ty, aliases: &BTreeMap<String, Ty>) -> bool {
+        match ty {
+            Ty::Option(inner) => out_of_range(n, inner, aliases),
+            Ty::Alias(a) => aliases.get(a).is_some_and(|t| out_of_range(n, t, aliases)),
+            Ty::Nat => n < 0,
+            Ty::Range { lo, hi, inclusive } => {
+                lo.parse::<i64>().is_ok_and(|l| n < l)
+                    || hi.parse::<i64>().is_ok_and(|h| if *inclusive { n > h } else { n >= h })
+            }
+            _ => false,
+        }
+    }
+    fn collect_record_lits<'a>(e: &'a Expr, out: &mut Vec<&'a [(String, Expr)]>) {
+        match &e.kind {
+            ExprKind::RecordLit(fs) => {
+                out.push(fs);
+                for (_, v) in fs {
+                    collect_record_lits(v, out);
+                }
+            }
+            ExprKind::RecordSet(fs) => {
+                for (_, v) in fs {
+                    collect_record_lits(v, out);
+                }
+            }
+            ExprKind::Infix(_, a, b) => {
+                collect_record_lits(a, out);
+                collect_record_lits(b, out);
+            }
+            ExprKind::Prefix(_, x) | ExprKind::Postfix(_, x) | ExprKind::FieldAccess(x, _) => {
+                collect_record_lits(x, out);
+            }
+            ExprKind::ConjList(xs)
+            | ExprKind::DisjList(xs)
+            | ExprKind::SetLit(xs)
+            | ExprKind::TupleLit(xs) => {
+                for x in xs {
+                    collect_record_lits(x, out);
+                }
+            }
+            ExprKind::Apply { callee, args } | ExprKind::FuncApply { base: callee, args } => {
+                collect_record_lits(callee, out);
+                for a in args {
+                    collect_record_lits(a, out);
+                }
+            }
+            ExprKind::Quant { bounds, body, .. }
+            | ExprKind::SetMap { bounds, expr: body }
+            | ExprKind::FuncLit { bounds, body } => {
+                for b in bounds {
+                    collect_record_lits(&b.domain, out);
+                }
+                collect_record_lits(body, out);
+            }
+            ExprKind::UnboundedQuant { body, .. } | ExprKind::TemporalQuant { body, .. } => {
+                collect_record_lits(body, out);
+            }
+            ExprKind::SetFilter { bound, filter } => {
+                collect_record_lits(&bound.domain, out);
+                collect_record_lits(filter, out);
+            }
+            ExprKind::Choose { domain, body, .. } => {
+                if let Some(d) = domain {
+                    collect_record_lits(d, out);
+                }
+                collect_record_lits(body, out);
+            }
+            ExprKind::If { cond, then_br, else_br } => {
+                collect_record_lits(cond, out);
+                collect_record_lits(then_br, out);
+                collect_record_lits(else_br, out);
+            }
+            ExprKind::Case { arms, other } => {
+                for (g, v) in arms {
+                    collect_record_lits(g, out);
+                    collect_record_lits(v, out);
+                }
+                if let Some(o) = other {
+                    collect_record_lits(o, out);
+                }
+            }
+            ExprKind::Let { defs, body } => {
+                for d in defs {
+                    collect_record_lits(&d.body, out);
+                }
+                collect_record_lits(body, out);
+            }
+            ExprKind::FuncSet { domain, codomain } => {
+                collect_record_lits(domain, out);
+                collect_record_lits(codomain, out);
+            }
+            ExprKind::Except { base, updates } => {
+                collect_record_lits(base, out);
+                for u in updates {
+                    collect_record_lits(&u.value, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut lits = Vec::new();
+    for d in &module.defs {
+        collect_record_lits(&d.body, &mut lits);
+    }
+    for a in &module.assumes {
+        collect_record_lits(&a.expr, &mut lits);
+    }
+    let mut widened_structs: HashSet<String> = HashSet::new();
+    let aliases = env.aliases.clone();
+    for fields in lits {
+        let Some(sname) = env.match_struct(fields).map(|sd| sd.name.clone()) else {
+            continue;
+        };
+        let Some(sd) = env.structs.get_mut(&sname) else {
+            continue;
+        };
+        for (fk, ft) in &mut sd.fields {
+            if let Some((_, fexpr)) = fields.iter().find(|(k, _)| k == fk)
+                && let Some(n) = lit_int(fexpr)
+                && out_of_range(n, ft, &aliases)
+            {
+                *ft = if matches!(ft, Ty::Option(_)) {
+                    Ty::Option(Box::new(Ty::Int))
+                } else {
+                    Ty::Int
+                };
+                widened_structs.insert(sname.clone());
+            }
+        }
+    }
+    if !widened_structs.is_empty() {
+        env.set_def_types
+            .retain(|_, ty| !matches!(ty, Ty::Struct(sn) if widened_structs.contains(sn)));
     }
 }
 
@@ -3889,6 +4071,8 @@ fn type_from_set_expr(
             fn row_matches(a: &Ty, b: &Ty) -> bool {
                 match (a, b) {
                     (Ty::Var(_), _) | (_, Ty::Var(_)) => true,
+                    (Ty::Int, Ty::Range { .. } | Ty::Nat | Ty::Alias(_)) => true,
+                    (Ty::Option(x), Ty::Option(y)) => row_matches(x, y),
                     (Ty::Seq(x), Ty::Seq(y)) => row_matches(x, y),
                     (Ty::Tuple(xs), Ty::Tuple(ys)) if xs.len() == ys.len() => {
                         xs.iter().zip(ys).all(|(x, y)| row_matches(x, y))
@@ -3928,7 +4112,28 @@ fn type_from_set_expr(
                         .fields
                         .iter()
                         .zip(&sfields)
-                        .map(|((k, t1), (_, t2))| (k.clone(), solver.unify(t1, t2)))
+                        .map(|((k, t1), (_, t2))| {
+                            let r1 = solver.resolve(t1);
+                            let r2 = solver.resolve(t2);
+                            // Keep widened `Int` / `Option<Int>` fields from narrowing back
+                            // to a RecordSet's sub-range (e.g. `InflightElt` + `NoPendingBatch`).
+                            let merged = if matches!(
+                                (&r1, &r2),
+                                (Ty::Int, Ty::Range { .. } | Ty::Nat | Ty::Alias(_))
+                            ) || matches!(
+                                (&r1, &r2),
+                                (Ty::Option(x), Ty::Option(y))
+                                    if matches!(
+                                        (x.as_ref(), y.as_ref()),
+                                        (Ty::Int, Ty::Range { .. } | Ty::Nat | Ty::Alias(_))
+                                    )
+                            ) {
+                                r1
+                            } else {
+                                solver.unify(t1, t2)
+                            };
+                            (k.clone(), merged)
+                        })
                         .collect();
                     if let Some(ed_mut) = env.structs.get_mut(&existing_name) {
                         ed_mut.fields = unified_fields;
@@ -3978,9 +4183,20 @@ fn type_from_set_expr(
                     let ts: Vec<Ty> = items
                         .iter()
                         .map(|it| match &it.kind {
-                            ExprKind::Ident(n) => {
-                                bmap.get(n).cloned().unwrap_or_else(|| solver.fresh())
-                            }
+                            ExprKind::Ident(n) => bmap
+                                .get(n)
+                                .cloned()
+                                .or_else(|| env.consts.get(n).map(|ci| ci.ty.clone()))
+                                .or_else(|| {
+                                    env.atom_members.get(n).map(|at| Ty::Atom(at.clone()))
+                                })
+                                .unwrap_or_else(|| solver.fresh()),
+                            ExprKind::Str(s) => env
+                                .resolve_enum_lit(s, None)
+                                .map(|(en, _)| Ty::Enum(en))
+                                .unwrap_or(Ty::Str),
+                            ExprKind::Int(_) => Ty::Int,
+                            ExprKind::Bool(_) => Ty::Bool,
                             _ => solver.fresh(),
                         })
                         .collect();
@@ -4715,19 +4931,31 @@ fn infer_expr(
                 InfixOp::FuncOverride => {
                     if let (Ty::Map(k1, v1), Ty::Map(k2, v2)) =
                         (solver.resolve(&lt), solver.resolve(&rt))
-                        && matches!(
+                    {
+                        if matches!(
                             (&*v1, &*v2),
                             (Ty::Str, Ty::Int | Ty::Nat | Ty::Range { .. } | Ty::Atom(_))
                                 | (Ty::Int | Ty::Nat | Ty::Range { .. } | Ty::Atom(_), Ty::Str)
-                        )
-                    {
-                        let mut a = *v1;
-                        let mut b = *v2;
-                        widen_inferred_numbers(&mut a, &env.aliases);
-                        widen_inferred_numbers(&mut b, &env.aliases);
-                        let vsum = find_or_create_sum_type(&a, &b, "Field", env);
-                        solver.record_sum_supersets(&vsum, env);
-                        Ty::Map(Box::new(solver.unify(&k1, &k2)), Box::new(vsum))
+                        ) {
+                            let mut a = *v1;
+                            let mut b = *v2;
+                            widen_inferred_numbers(&mut a, &env.aliases);
+                            widen_inferred_numbers(&mut b, &env.aliases);
+                            let vsum = find_or_create_sum_type(&a, &b, "Field", env);
+                            solver.record_sum_supersets(&vsum, env);
+                            Ty::Map(Box::new(solver.unify(&k1, &k2)), Box::new(vsum))
+                        } else if let (Ty::Option(inner), other) | (other, Ty::Option(inner)) =
+                            (&*v1, &*v2)
+                            && !matches!(other, Ty::Option(_) | Ty::Unknown(_))
+                        {
+                            // Keep non-Option map value (e.g. `(a :> hcp.lsn) @@ nextSendLsn`)
+                            // unwrapped while the override result itself is Option-valued.
+                            let k = solver.unify(&k1, &k2);
+                            let v_inner = solver.unify(other, inner);
+                            Ty::Map(Box::new(k), Box::new(solver.wrap_option(v_inner)))
+                        } else {
+                            solver.unify(&lt, &rt)
+                        }
                     } else {
                         solver.unify(&lt, &rt)
                     }
@@ -5446,7 +5674,15 @@ fn infer_expr(
             ) {
                 Ty::Range { lo: "0".into(), hi: "__zseq__".into(), inclusive: true }
             } else {
-                type_from_set_expr(domain, "key", defs, env, solver)
+                let kr = type_from_set_expr(domain, "key", defs, env, solver);
+                if matches!(kr, Ty::Var(_)) {
+                    let dt = infer_expr(domain, locals, defs, op_sigs, var_set, env, solver);
+                    let elem = solver.fresh();
+                    solver.unify(&dt, &Ty::Set(Box::new(elem.clone())));
+                    solver.resolve(&elem)
+                } else {
+                    kr
+                }
             };
             let v = if let ExprKind::Ident(p) = &codomain.kind
                 && let Some(lt) = locals.get(p)
@@ -5455,7 +5691,15 @@ fn infer_expr(
                 solver.unify(lt, &Ty::Set(Box::new(elem.clone())));
                 solver.resolve(&elem)
             } else {
-                type_from_set_expr(codomain, "val", defs, env, solver)
+                let vr = type_from_set_expr(codomain, "val", defs, env, solver);
+                if matches!(vr, Ty::Var(_)) {
+                    let ct = infer_expr(codomain, locals, defs, op_sigs, var_set, env, solver);
+                    let elem = solver.fresh();
+                    solver.unify(&ct, &Ty::Set(Box::new(elem.clone())));
+                    solver.resolve(&elem)
+                } else {
+                    vr
+                }
             };
             // `[1..Cardinality(S) -> S]` / `[1..Len(s) -> S]` is a TLA+ sequence set!
             if matches!(
@@ -6019,20 +6263,43 @@ fn bind_one_bound(
     env: &mut TypeEnv,
     solver: &mut Solver,
 ) -> Ty {
-    let rich = type_from_set_expr(&b.domain, "elem", defs, env, solver);
-    let elem_ty = if !matches!(rich, Ty::Var(_)) {
-        // Still infer domain expression when it calls an operator (e.g. `Seq <- LimitedSeq`
-        // or `Array(SymbolOrArbitrary, len)`) or uses parameters as range endpoints.
-        if matches!(&b.domain.kind, ExprKind::Apply { .. } | ExprKind::Infix(InfixOp::Range, _, _))
-        {
-            let _ = infer_expr(&b.domain, locals, defs, op_sigs, var_set, env, solver);
+    fn ty_has_var(ty: &Ty, solver: &Solver) -> bool {
+        match solver.resolve(ty) {
+            Ty::Var(_) => true,
+            Ty::Set(t) | Ty::Seq(t) | Ty::Option(t) => ty_has_var(&t, solver),
+            Ty::Map(k, v) => ty_has_var(&k, solver) || ty_has_var(&v, solver),
+            Ty::Tuple(ts) => ts.iter().any(|t| ty_has_var(t, solver)),
+            _ => false,
         }
-        rich
-    } else {
+    }
+    let elem_ty = if matches!(b.domain.kind, ExprKind::FuncSet { .. }) {
         let dt = infer_expr(&b.domain, locals, defs, op_sigs, var_set, env, solver);
         let e = solver.fresh();
         solver.unify(&dt, &Ty::Set(Box::new(e.clone())));
         solver.resolve(&e)
+    } else {
+        let rich = type_from_set_expr(&b.domain, "elem", defs, env, solver);
+        if !matches!(rich, Ty::Var(_)) && !ty_has_var(&rich, solver) {
+            // Still infer domain expression when it calls an operator (e.g. `Seq <- LimitedSeq`
+            // or `Array(SymbolOrArbitrary, len)`) or uses parameters as range endpoints.
+            if matches!(
+                &b.domain.kind,
+                ExprKind::Apply { .. } | ExprKind::Infix(InfixOp::Range, _, _)
+            ) {
+                let _ = infer_expr(&b.domain, locals, defs, op_sigs, var_set, env, solver);
+            }
+            rich
+        } else {
+            let dt = infer_expr(&b.domain, locals, defs, op_sigs, var_set, env, solver);
+            let e = solver.fresh();
+            solver.unify(&dt, &Ty::Set(Box::new(e.clone())));
+            let resolved = solver.resolve(&e);
+            if !matches!(rich, Ty::Var(_)) && matches!(resolved, Ty::Var(_)) {
+                rich
+            } else {
+                resolved
+            }
+        }
     };
     for p in &b.pats {
         bind_pat(p, &elem_ty, locals, solver);
@@ -6867,6 +7134,7 @@ fn collect_bare_model_value_atoms(
                 && t != "true"
                 && t != "false"
                 && !env.atom_members.contains_key(t)
+                && !(t != a.name && module.defs.iter().any(|d| d.name == t))
             {
                 bare_mvs.insert(a.name.clone(), t.to_string());
             }
@@ -8757,9 +9025,14 @@ fn detect_polymorphic_struct_ops(
         if used.shapes.len() == 1 && !used.differs_from_parameter {
             uniform.insert(fname.clone());
         }
-        if used.shapes.len() >= 2
-            && (!used.shapes.contains("Scalar:Int")
-                || used.shapes.iter().any(|s| s.starts_with("Tup:")))
+        let has_scalar_int = used.shapes.contains("Scalar:Int");
+        let has_tup = used.shapes.iter().any(|s| s.starts_with("Tup:"));
+        let non_tup_scalar_count = used
+            .shapes
+            .iter()
+            .filter(|s| *s != "Scalar:Int" && !s.starts_with("Tup:"))
+            .count();
+        if (non_tup_scalar_count >= 2 || (has_scalar_int && has_tup))
             && let Some(d) = defs_by_name.get(&fname)
             && !crate::action::expr_has_prime(&d.body)
         {

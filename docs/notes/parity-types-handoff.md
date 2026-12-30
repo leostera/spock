@@ -51,3 +51,28 @@ While clearing type-inference mismatches in `crates/spock_migrate/src/infer.rs` 
 - **`Option<Set<T>>` in `<=` (`SubsetEq`)**: `c.next <= {x for x: Acceptors}` (in `MCProposerAcceptorReconfig` / `IsConfig`) emits without unwrapping `Option<Set<T>>`.
 - **Indexing a `Ty::Sum` of tuples** (`MCBoundedCollection.tla`, 3/3 errors): `x[1]` / `x[2]` on `UnionVal = VTuple | VTuple2` needs a `match` dispatch over variants (like field access on a sum of structs).
 - **`ModelVal == Set<Int>`** (`apalache/test34.tla`, 1/1 error) and **`Map<Int, Int> != Tuple`** (`apalache/test2.tla`, 1/1 error): incompatible equality comparisons in TLA+ evaluate to `false` / `true` (extending `scalar_comparison`).
+
+---
+
+## Combined-Sweep Regression Triage (`5dd7cac6` vs `e23f24f6`)
+
+Verified on `v022/parity-types`: **1,135 / 1,135** previously `migrate_ok` rows in `diff-realworld-results.jsonl` pass with **0 regressions** after fixing `MCPipelinedOplog` (`InflightElt` out-of-range record-literal widening) and `17x FastAddIndex*` (`detect_polymorphic_struct_ops` `Tup:` guard).
+
+The remaining combined-sweep regressions belong to `v022/parity-emit` (`emit.rs`/`parse.rs`):
+
+### A. `14x microsoft/duroxide` `DurableHandles.tla` (`11x expected Kinds, found Kind`; `3x expected ConditionalVal, found WorkersAtom`)
+- **Status on `v022/parity-types` alone**: **44 / 44** `DurableHandles.tla` rows in `diff-realworld-results.jsonl` (all 24 previously-`identical` + all 14 previously-`migrate_error` + 5 `error` + 1 `unknown`) migrate with `rc=0`.
+- **Root cause in `v022/parity-emit`**: `DurableHandles.tla` relies on `emit_configured`'s `configured_records::slice` retry (`retry.typecheck_errors.is_empty() && retry.diagnostics.is_empty()`). When an `emit.rs`/`parse.rs` change causes any single error or diagnostic on the sliced retry, `emit_configured` discards the retry and falls back to the raw pass-1 string-enum result — which produces the exact errors `expected Kinds, found Kind` (when `Kinds = {"spawned"}`) and `expected ConditionalVal, found WorkersAtom` (when `Kinds = {"legacy", "spawned"}`).
+
+### B. `5x nvidia/stdexec` `Associate.tla` (`State::rd1 is an action`)
+- **Status on `v022/parity-types` alone**: **5 / 5** `Associate.tla` rows (`Associate`, `AssociateDestroyAfterJoin`, `AssociateReleaseFirst`, `Spawn`, `SpawnReleaseFirst`) migrate with `rc=0`.
+- **Root cause in `v022/parity-emit`**: `emit.rs` action/subaction handling changes (`inline_subactions` / transitive primed-ref logic in `d77884ba`).
+
+### C. `7x github/gh-aw` `LedgerProtocol.tla` (`verdict_mismatch`: `no_early_durability` violated)
+- **Root cause in `emit.rs` (`ToString` stub)**: Once `infer.rs` fixed `LedgerProtocol.tla` migration, `emit.rs` emits `TLC!ToString(n)` as `{ let _shown = (n, ""); _shown.1 }` (always `""`). As a result, `Id(n) == "agent-" \o ToString(n)` collapses every request ID to `"agent-"`, causing spurious request-ID collisions.
+
+### D. `4x migrate_error -> error` runtime failures
+1. **`apalache/test29.tla` (`choose found no element`)**: `emit.rs` does not substitute `x_next` into `\E i \in 1..x' : i < x'`, and `d77884ba` lowered `/* TODO: prime self.x */` to a demanded `choose` error (no `infer.rs` involvement; single `x: Int` var).
+2. **`vanlightly/raft-tlaplus` `PullRaftVariant2.tla` (`choose found no element`)**: `emit.rs` evaluates `let log_ok = m.mlast_log_term ...` eagerly **before** `require m.mtype == REQUEST_VOTE_REQUEST` in `HandleRequestVoteRequest`, triggering the missing-field `choose` arm when `m` is an `AppendEntries` message (`VRec4`).
+3. **`vanlightly/bookkeeper-tlaplus` `LedgerChaining.tla` (`index 1 out of range for seq length 0`)**: unblocked to clean migration by `v022/parity-emit` (`d77884ba` `Last` desugaring + `93cc28d4` structural membership); runtime indexing of an empty sequence in emitted code.
+4. **`vanlightly/s3-wal-collection` `BufferAsWAL.tla` (`key isn't in the map`)**: unblocked to clean migration by `v022/parity-emit` (`d77884ba` `Quantify` + `e7bfefdf` `Option<Struct>` EXCEPT); runtime map lookup before domain guard in emitted code.

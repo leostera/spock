@@ -1,0 +1,155 @@
+use spock_engine::{Options, Outcome, check};
+use spock_migrate::{MigrateOptions, migrate_str};
+
+fn run_check(tla: &str, cfg: &str) -> Outcome {
+    let m = migrate_str(tla, Some(cfg), &MigrateOptions::default())
+        .expect("migration should succeed");
+    assert!(
+        m.typecheck_errors.is_empty(),
+        "expected clean typecheck, got {:?}\n--- spock ---\n{}",
+        m.typecheck_errors,
+        m.code
+    );
+    let p = spock_types::load("test.spock", &m.code, None).expect("program should load");
+    let r = check(&p, &Options { workers: 1, ..Options::exact() });
+    assert!(r.unchecked.is_empty(), "unchecked: {:?}", r.unchecked);
+    r.outcome
+}
+
+#[test]
+fn out_of_range_sentinel_record_literal_widens_struct_without_weakening_typeok() {
+    // Regression for mongodb/mongo MCPipelinedOplog: `NoPendingBatch` uses 0
+    // for fields declared as `1..NumOps` in `InflightElt`. Storage must widen
+    // to `Int` so `pendingBatch = NoPendingBatch` is valid, while `TypeOK`
+    // must still reject an out-of-range element inside `inflight`.
+    let tla = r#"
+---- MODULE OutOfRangeRecord ----
+EXTENDS Naturals, Sequences
+CONSTANT NumOps
+VARIABLES pending, inflight
+
+NoPending == [batch |-> 0, maxOp |-> 0]
+InflightElt == [batch: 1..NumOps, maxOp: 1..NumOps]
+
+Init == pending = NoPending /\ inflight = <<>>
+Next ==
+    \/ /\ pending = NoPending
+       /\ pending' = [batch |-> 1, maxOp |-> 1]
+       /\ UNCHANGED inflight
+    \/ /\ pending # NoPending
+       /\ Len(inflight) < 2
+       /\ inflight' = Append(inflight, pending)
+       /\ pending' = NoPending
+
+TypeOK ==
+    /\ pending \in InflightElt \cup {NoPending}
+    /\ inflight \in Seq(InflightElt)
+====
+"#;
+    let cfg = r#"
+CONSTANT NumOps = 2
+INIT Init
+NEXT Next
+INVARIANT TypeOK
+CHECK_DEADLOCK FALSE
+"#;
+    assert_eq!(run_check(tla, cfg), Outcome::Ok);
+
+    // Pushing NoPending into inflight must still violate TypeOK!
+    let bad_tla = tla.replace("inflight' = Append(inflight, pending)", "inflight' = Append(inflight, NoPending)");
+    assert!(matches!(run_check(&bad_tla, cfg), Outcome::InvariantViolated { .. }));
+}
+
+#[test]
+fn mixed_arity_int_tuples_unify_to_seq_without_polymorphic_split() {
+    // Regression for pingcap/tla-plus FastAddIndex*: 2-tuples from `Clients`
+    // and 3-tuple sentinel `NoClient` must unify cleanly to `Seq<Int>` even
+    // when passed through a helper operator.
+    let tla = r#"
+---- MODULE MixedArityClient ----
+EXTENDS Integers
+VARIABLES lock
+
+Nodes == {1, 2}
+Sessions == {1}
+Clients == Nodes \X Sessions
+NoClient == <<-1, -1, -1>>
+
+Keep(c) == c
+
+Init == lock = [r \in {1} |-> Keep(NoClient)]
+Next == \E c \in Clients :
+    /\ (lock[1] = Keep(NoClient) \/ lock[1] = Keep(c))
+    /\ lock' = [lock EXCEPT ![1] = Keep(c)]
+TypeOK == lock \in [{1} -> Clients \cup {NoClient}]
+====
+"#;
+    let cfg = r#"
+INIT Init
+NEXT Next
+INVARIANT TypeOK
+CHECK_DEADLOCK FALSE
+"#;
+    assert_eq!(run_check(tla, cfg), Outcome::Ok);
+}
+
+#[test]
+fn func_override_with_option_map_does_not_pollute_plain_struct_field() {
+    // Regression for neondatabase/neon ProposerAcceptorStatic:
+    // `(a :> hcp.lsn) @@ nextSendLsn` must keep `hcp.lsn: Int` unwrapped.
+    let tla = r#"
+---- MODULE OverrideOption ----
+EXTENDS Naturals
+CONSTANTS A, NIL
+VARIABLES nextLsn, hcp
+
+Init ==
+    /\ nextLsn = [a \in A |-> NIL]
+    /\ hcp = [term |-> 0, lsn |-> 1]
+
+Next ==
+    \E a \in A :
+        /\ nextLsn' = (a :> hcp.lsn) @@ nextLsn
+        /\ UNCHANGED hcp
+
+Inv == hcp.lsn >= 0
+====
+"#;
+    let cfg = r#"
+CONSTANTS
+    A = {a1, a2}
+    NIL = NIL
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+"#;
+    assert_eq!(run_check(tla, cfg), Outcome::Ok);
+}
+
+#[test]
+fn funcset_comprehension_domain_infers_set_parameter_type() {
+    // Regression for antithesishq/etcd-raft-formalized MCEtcd `Seqs(N)`:
+    // `[1..n -> N]` inside a comprehension domain must unify `N` with `Set<Elem>`.
+    let tla = r#"
+---- MODULE FuncSetParam ----
+EXTENDS Naturals, FiniteSets
+CONSTANT S
+VARIABLE cur
+
+FuncDomain(N) == { f \in [1..1 -> N] : TRUE }
+
+Init == \E f \in FuncDomain(S) : cur = f[1]
+Next == UNCHANGED cur
+Inv == cur \in S
+====
+"#;
+    let cfg = r#"
+CONSTANT S = {s1, s2}
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+"#;
+    assert_eq!(run_check(tla, cfg), Outcome::Ok);
+}
