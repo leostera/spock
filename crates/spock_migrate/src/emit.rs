@@ -2728,10 +2728,13 @@ impl<'a> Emitter<'a> {
 
         // 7. `Sum(sn)`: decompose heterogeneous `Cup` / `SetLit` / single-variant sets per sum variant.
         if let Some(Ty::Sum(sn)) = eff_ty
-            && !matches!(
+            && (!matches!(
                 self.guess_expr_ty(rhs, scope),
                 Some(Ty::Set(et)) if matches!(et.as_ref(), Ty::Sum(s) if s == sn)
-            )
+            ) || (matches!(rhs.kind, ExprKind::Infix(InfixOp::Cup, _, _))
+                && flatten_cup(rhs)
+                    .iter()
+                    .any(|arm| self.is_structural_set_rhs(arm, None, depth + 1))))
             && let Some(sd) = self.env.sums.get(sn).cloned()
         {
             let mut set_arms: Vec<&Expr> = Vec::new();
@@ -2810,7 +2813,25 @@ impl<'a> Emitter<'a> {
             return format!("(match {} {{ {} }})", match_scrutinee(lhs_str), match_arms.join(", "));
         }
 
-        // 8. `RecordSet` for `Struct(sn)`: check each field directly instead of materializing all records.
+        // 8. `RecordSet` for non-record scalar: statically false (while still demanding `lhs`).
+        if matches!(rhs.kind, ExprKind::RecordSet(_))
+            && matches!(
+                eff_ty,
+                Some(
+                    Ty::Int
+                        | Ty::Nat
+                        | Ty::Bool
+                        | Ty::Str
+                        | Ty::Enum(_)
+                        | Ty::Atom(_)
+                        | Ty::Range { .. }
+                )
+            )
+        {
+            return format!("({{ let _non_rec = {lhs_str}; false }})");
+        }
+
+        // 8b. `RecordSet` for `Struct(sn)`: check each field directly instead of materializing all records.
         if let ExprKind::RecordSet(fields) = &rhs.kind
             && let Some(Ty::Struct(sn)) = eff_ty
             && let Some(sd) = self.env.structs.get(sn).cloned()
@@ -7369,11 +7390,24 @@ impl<'a> Emitter<'a> {
                     }
                 }
                 PrefixOp::Domain => {
-                    let s = self.emit_expr(rhs, scope, None);
-                    match self.guess_expr_ty(rhs, scope) {
+                    let raw_ty = self.guess_expr_ty(rhs, scope);
+                    let unwrapped = match &raw_ty {
+                        Some(Ty::Option(inner))
+                            if matches!(
+                                inner.as_ref(),
+                                Ty::Map(_, _) | Ty::Seq(_) | Ty::Tuple(_) | Ty::Struct(_)
+                            ) =>
+                        {
+                            Some(inner.as_ref())
+                        }
+                        _ => None,
+                    };
+                    let eff_ty = unwrapped.or(raw_ty.as_ref());
+                    let s = self.emit_expr(rhs, scope, unwrapped);
+                    match eff_ty {
                         Some(Ty::Seq(_)) => format!("1..={}.len()", wrap_recv(&s, rhs)),
                         Some(Ty::Tuple(ts)) => format!("1..={}", ts.len()),
-                        Some(Ty::Struct(sn)) if let Some(rec) = self.env.structs.get(&sn) => {
+                        Some(Ty::Struct(sn)) if let Some(rec) = self.env.structs.get(sn) => {
                             // DOMAIN returns TLA+ keys with their original case.
                             // Bind the record first to preserve evaluation errors.
                             let keys = rec
@@ -7963,6 +7997,60 @@ impl<'a> Emitter<'a> {
                         || matches!(base.kind, ExprKind::RecordLit(_)))
                 {
                     return format!("{b_str}.{}", to_snake(field));
+                }
+                if let Some(Ty::Sum(sn)) = &b_ty
+                    && let [arg] = args.as_slice()
+                    && let ExprKind::Int(k) = arg.kind
+                    && k >= 1
+                    && let Some(sd) = self.env.sums.get(sn).cloned()
+                    && sd.variants.iter().any(|(_, vt)| matches!(vt, Ty::Tuple(_)))
+                {
+                    let idx = (k - 1) as usize;
+                    let candidate_tys: Vec<&Ty> = sd
+                        .variants
+                        .iter()
+                        .filter_map(|(_, vt)| match vt {
+                            Ty::Tuple(ts) => ts.get(idx),
+                            Ty::Seq(et) => Some(et.as_ref()),
+                            _ => None,
+                        })
+                        .collect();
+                    let target_ty = expected
+                        .filter(|t| !matches!(t, Ty::Unknown(_) | Ty::Var(_)))
+                        .cloned()
+                        .or_else(|| candidate_tys.first().copied().cloned());
+                    if let Some(res_ty) = target_ty {
+                        let mut arms = Vec::new();
+                        let mut has_mismatch = false;
+                        for (ctor, vt) in &sd.variants {
+                            let fq = self.env.format_ctor(sn, ctor);
+                            match vt {
+                                Ty::Tuple(ts)
+                                    if ts.get(idx).is_some_and(|et| {
+                                        self.same_value_family(et, &res_ty)
+                                    }) =>
+                                {
+                                    arms.push(format!("{fq} {{ val }} => val.{idx}"));
+                                }
+                                Ty::Seq(et) if self.same_value_family(et, &res_ty) => {
+                                    arms.push(format!("{fq} {{ val }} => val[{idx}]"));
+                                }
+                                _ => {
+                                    has_mismatch = true;
+                                }
+                            }
+                        }
+                        if !arms.is_empty() {
+                            if has_mismatch {
+                                arms.push(format!("_ => ({})", missing_field_value(&res_ty)));
+                            }
+                            return format!(
+                                "(match {} {{ {} }})",
+                                match_scrutinee(&b_raw),
+                                arms.join(", ")
+                            );
+                        }
+                    }
                 }
                 if let Some(Ty::Struct(name)) = &b_ty
                     && let [arg] = args.as_slice()
@@ -12472,6 +12560,26 @@ impl<'a> Emitter<'a> {
                         return format!(
                             "({{ let _f = {f}; choose _n in {{_f.len()}} {{ {domain} }} }})"
                         );
+                    }
+                    if let Some(Ty::Sum(sn)) = &ty
+                        && let Some(sd) = self.env.sums.get(sn).cloned()
+                        && !sd.variants.is_empty()
+                        && sd.variants.iter().all(|(_, vt)| matches!(vt, Ty::Tuple(_) | Ty::Seq(_)))
+                    {
+                        let s = self.emit_expr(&args[0], scope, None);
+                        let arms: Vec<String> = sd
+                            .variants
+                            .iter()
+                            .map(|(ctor, vt)| {
+                                let fq = self.env.format_ctor(sn, ctor);
+                                match vt {
+                                    Ty::Tuple(ts) => format!("{fq} {{ .. }} => {}", ts.len()),
+                                    Ty::Seq(_) => format!("{fq} {{ val }} => val.len()"),
+                                    _ => unreachable!(),
+                                }
+                            })
+                            .collect();
+                        return format!("(match {} {{ {} }})", match_scrutinee(&s), arms.join(", "));
                     }
                     let seq_hint = Ty::Seq(Box::new(Ty::Unknown("seq_elem".into())));
                     let exp = match (&ty, &args[0].kind) {

@@ -118,3 +118,69 @@ CONSTANT Values = {v1, v2}
     let spock = check_migrates(tla, cfg);
     assert!(spock.contains("match self.seg[1]"), "expected Option unwrap match:\n{spock}");
 }
+
+#[test]
+fn scalar_membership_in_record_set_folds_to_false() {
+    let tla = r#"
+---- MODULE ScalarInRecordSet ----
+EXTENDS Naturals
+CONSTANTS VALUE, Nil
+VARIABLE logs
+
+ConfChange == [kind : {"Add", "Remove"}, id : Nat]
+Entry == [index : Nat, data : VALUE \cup ConfChange \cup {Nil}]
+Init == logs = {[index |-> 1, data |-> Nil], [index |-> 2, data |-> 1]}
+Next == logs' = logs
+TypeOK == logs \in SUBSET Entry
+====
+"#;
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT TypeOK\nCONSTANT VALUE = {1, 2}\nCONSTANT Nil = Nil\n";
+    let spock = check_migrates(tla, cfg);
+    assert!(!spock.contains("TODO: set of Nat"), "unexpected TODO:\n{spock}");
+}
+
+#[test]
+fn sum_of_heterogeneous_tuples_supports_indexing_and_len() {
+    let tla = r#"
+---- MODULE TupleSumIndex ----
+EXTENDS Sequences, Naturals
+VARIABLE ops, ts
+
+WRITES == {<<1, 2, "+">>}
+SETS == {<<<<1>>, 3>>}
+
+Init == ops = WRITES \cup SETS /\ ts = 0
+Next ==
+    \E x \in ops :
+        IF x[2] > ts
+        THEN IF Len(x) = 2
+             THEN ts' = x[2] /\ ops' = ops \ {x}
+             ELSE IF x[3] = "+"
+                  THEN ts' = ts /\ ops' = ops \ {x}
+                  ELSE ts' = ts /\ ops' = ops \ {x}
+        ELSE ts' = ts /\ ops' = ops \ {x}
+====
+"#;
+    let cfg = "INIT Init\nNEXT Next\n";
+    let spock = check_migrates(tla, cfg);
+    assert!(spock.contains("match "), "expected sum match projection:\n{spock}");
+}
+
+#[test]
+fn domain_unwraps_option_map() {
+    let tla = r#"
+---- MODULE OptMapDomain ----
+EXTENDS Naturals
+CONSTANT Nil
+VARIABLE m
+
+Init == m = Nil
+Next == m' = [k \in {1, 2} |-> k]
+Inv == m # Nil => 1 \in DOMAIN m
+====
+"#;
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\nCONSTANT Nil = Nil\n";
+    let spock = check_migrates(tla, cfg);
+    assert!(spock.contains(".keys()"), "expected keys() call on unwrapped map:\n{spock}");
+}
+
