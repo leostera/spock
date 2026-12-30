@@ -196,3 +196,82 @@ CHECK_DEADLOCK FALSE
 "#;
     assert_eq!(run_check(tla, cfg), Outcome::Ok);
 }
+
+#[test]
+fn tagged_set_and_nested_seq_records_upgrade_to_sums() {
+    // Regression for pingcap/tla-plus RaftMerge:
+    // Model-value-tagged heterogeneous records in `Set<Struct>` (`msgs`) and in a
+    // struct field `Seq<Struct>` (`node.logs`) must upgrade to sums and persist
+    // across pass resets.
+    let tla = r#"
+---- MODULE TaggedSetAndNestedSeq ----
+EXTENDS Naturals, Sequences
+CONSTANTS MSG_REQ, MSG_REP, LOG_NORMAL, LOG_ROLLBACK
+VARIABLES msgs, node
+
+Init ==
+    /\ msgs = {}
+    /\ node = [logs |-> <<>>]
+
+Step ==
+    \/ /\ msgs' = msgs \cup {[kind |-> MSG_REQ, val |-> 1]}
+       /\ node' = [node EXCEPT !.logs = Append(@, [kind |-> LOG_NORMAL, idx |-> 1])]
+    \/ /\ msgs' = msgs \cup {[kind |-> MSG_REP, ok |-> TRUE]}
+       /\ node' = [node EXCEPT !.logs = Append(@, [kind |-> LOG_ROLLBACK])]
+    \/ /\ \E m \in msgs : m.kind = MSG_REQ /\ m.val = 1
+       /\ UNCHANGED <<msgs, node>>
+
+Inv == Len(node.logs) <= 3
+Bound == Len(node.logs) <= 2
+====
+"#;
+    let cfg = r#"
+CONSTANTS
+    MSG_REQ = MSG_REQ
+    MSG_REP = MSG_REP
+    LOG_NORMAL = LOG_NORMAL
+    LOG_ROLLBACK = LOG_ROLLBACK
+INIT Init
+NEXT Step
+INVARIANT Inv
+CONSTRAINT Bound
+CHECK_DEADLOCK FALSE
+"#;
+    assert_eq!(run_check(tla, cfg), Outcome::Ok);
+}
+
+#[test]
+fn sum_field_access_resolves_unresolved_variant_field_type() {
+    // Regression for vanlightly/bookkeeper-tlaplus BookKeeperProtocol:
+    // Accessing `.peer` on a sum of tagged structs must propagate the concrete field
+    // type (`Peers`) to a variant whose `.peer` field was still an unresolved type var.
+    let tla = r#"
+---- MODULE SumFieldUnify ----
+EXTENDS Naturals
+CONSTANTS Peers, REQ, REP
+VARIABLE msgs
+
+MakeEmpty(s) == { [type |-> REP, peer |-> p, ok |-> TRUE] : p \in s }
+
+Init == msgs = [m \in {} |-> 0]
+
+Step ==
+    \/ \E p \in Peers :
+        msgs' = [m \in DOMAIN msgs \cup {[type |-> REQ, peer |-> p]} |-> 1]
+    \/ /\ msgs' = [m \in DOMAIN msgs \cup MakeEmpty({}) |-> 1]
+
+Inv == \A m \in DOMAIN msgs : m.peer \in Peers
+====
+"#;
+    let cfg = r#"
+CONSTANTS
+    Peers = {p1, p2}
+    REQ = REQ
+    REP = REP
+INIT Init
+NEXT Step
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+"#;
+    assert_eq!(run_check(tla, cfg), Outcome::Ok);
+}

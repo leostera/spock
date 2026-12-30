@@ -1619,7 +1619,7 @@ fn infer_layout(
         }
     }
 
-    let saved_vars = env.vars.clone();
+    let mut saved_vars = env.vars.clone();
     let saved_subst = solver.subst.clone();
     // A widened field can reach an enclosing record and its consumers
     // several passes after the pass-1 reset. Keep the ordinary bound when
@@ -1738,10 +1738,13 @@ fn infer_layout(
                     struct_sum_upgrades.insert(vname, union);
                     reset_needed = true;
                 }
-                // Also handle message bags (`Map<Struct, Int>`) whose key structs clashed
-                // in `unify` with pairwise distinct field sets (e.g. Raft's `messages` bag
-                // with model-value-tagged message records that cannot form a string TaggedEnum).
-                if struct_sum_upgrades.is_empty() {
+                // Also handle heterogeneous tagged-record containers (`Map<Struct, Int>` bags,
+                // `Set<Struct>` message sets, `Seq<Struct>` logs, and struct fields containing
+                // them) whose structs clashed in `unify` with pairwise distinct field sets (e.g.
+                // Raft's `messages` bag, RaftMerge's `messages` & `RaftType.logs`, BookKeeper's
+                // `messages` bag, kafka_transactions's messages) when they cannot form a string
+                // `TaggedEnum` (for instance because their tag field is a model value).
+                {
                     let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
                     for (sa, sb) in &clashes {
                         adj.entry(sa.clone()).or_default().insert(sb.clone());
@@ -1781,16 +1784,91 @@ fn infer_layout(
                             }
                         }
                     }
+                    let has_shared_tag_field = |comp: &BTreeSet<String>, env: &TypeEnv| -> bool {
+                        const TAGS: &[&str] = &["type", "kind", "tag", "mtype"];
+                        TAGS.iter().any(|tag| {
+                            comp.iter().all(|sn| {
+                                env.structs.get(sn).is_some_and(|sd| {
+                                    sd.fields.iter().any(|(fk, _)| fk == tag)
+                                })
+                            })
+                        })
+                    };
+                    // 1. Upgrade state variables (`Map<Struct, _>`, and for tagged components
+                    //    also `Set<Struct>` / `Seq<Struct>`).
                     for vname in &module.variables {
+                        if struct_sum_upgrades.contains_key(vname) {
+                            continue;
+                        }
                         let resolved = solver.resolve(&env.vars[vname]);
-                        if let Ty::Map(k, _) = &resolved
-                            && let Ty::Struct(sn) = k.as_ref()
+                        let target_sn = match &resolved {
+                            Ty::Map(k, _) => match k.as_ref() {
+                                Ty::Struct(sn) => Some((sn.as_str(), false)),
+                                _ => None,
+                            },
+                            Ty::Set(el) | Ty::Seq(el) => match el.as_ref() {
+                                Ty::Struct(sn) => Some((sn.as_str(), true)),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if let Some((sn, require_tag)) = target_sn
                             && let Some(comp) = components.iter().find(|c| c.contains(sn))
+                            && (!require_tag || has_shared_tag_field(comp, &env))
                         {
                             let parts = comp.iter().cloned().map(Ty::Struct).collect();
                             let union = find_or_create_sum_from_parts(parts, "DataMsg", &mut env);
                             struct_sum_upgrades.insert(vname.clone(), union);
                             reset_needed = true;
+                        }
+                    }
+                    // 2. Upgrade struct fields holding a tagged clashing component (`Struct`,
+                    //    `Seq<Struct>`, `Set<Struct>`), e.g. `RaftType.logs: Seq<Rec3>` and
+                    //    `Rec1.entry: Rec3` in RaftMerge.
+                    for comp in &components {
+                        if !has_shared_tag_field(comp, &env) {
+                            continue;
+                        }
+                        let touches_field = env.structs.values().any(|sd| {
+                            sd.fields.iter().any(|(_, ft)| {
+                                let rf = solver.resolve(ft);
+                                match &rf {
+                                    Ty::Struct(sn) => comp.contains(sn),
+                                    Ty::Seq(el) | Ty::Set(el) => {
+                                        matches!(el.as_ref(), Ty::Struct(sn) if comp.contains(sn))
+                                    }
+                                    _ => false,
+                                }
+                            })
+                        });
+                        if !touches_field {
+                            continue;
+                        }
+                        let parts = comp.iter().cloned().map(Ty::Struct).collect();
+                        let union = find_or_create_sum_from_parts(parts, "EntryVal", &mut env);
+                        for sd in env.structs.values_mut() {
+                            for (_, ft) in &mut sd.fields {
+                                let rf = solver.resolve(ft);
+                                match rf {
+                                    Ty::Struct(sn) if comp.contains(&sn) => {
+                                        *ft = union.clone();
+                                        reset_needed = true;
+                                    }
+                                    Ty::Seq(el)
+                                        if matches!(el.as_ref(), Ty::Struct(sn) if comp.contains(sn)) =>
+                                    {
+                                        *ft = Ty::Seq(Box::new(union.clone()));
+                                        reset_needed = true;
+                                    }
+                                    Ty::Set(el)
+                                        if matches!(el.as_ref(), Ty::Struct(sn) if comp.contains(sn)) =>
+                                    {
+                                        *ft = Ty::Set(Box::new(union.clone()));
+                                        reset_needed = true;
+                                    }
+                                    _ => {}
+                                }
+                            }
                         }
                     }
                 }
@@ -1865,6 +1943,7 @@ fn infer_layout(
                         Some(Ty::Seq(_)) => Ty::Seq(Box::new(ty.clone())),
                         _ => Ty::Set(Box::new(ty.clone())),
                     };
+                    saved_vars.insert(vname.clone(), vty.clone());
                 }
             }
             solver.var_field_accesses.clear();
@@ -6035,6 +6114,7 @@ fn infer_expr(
                 }
                 Ty::Sum(sname) => {
                     if let Some(sd) = env.sums.get(&sname) {
+                        let mut found: Vec<Ty> = Vec::new();
                         for (_, vt) in &sd.variants {
                             match vt {
                                 Ty::TaggedEnum(tname) => {
@@ -6046,7 +6126,7 @@ fn infer_expr(
                                             if let Some((_, fty)) =
                                                 v.fields.iter().find(|(k, _)| k == field)
                                             {
-                                                return fty.clone();
+                                                found.push(fty.clone());
                                             }
                                         }
                                     }
@@ -6056,11 +6136,26 @@ fn infer_expr(
                                         && let Some((_, fty)) =
                                             stdef.fields.iter().find(|(k, _)| k == field)
                                     {
-                                        return fty.clone();
+                                        found.push(fty.clone());
                                     }
                                 }
                                 _ => {}
                             }
+                        }
+                        if !found.is_empty() {
+                            if let Some(concrete) = found
+                                .iter()
+                                .find(|t| !matches!(solver.resolve(t), Ty::Var(_)))
+                                .cloned()
+                            {
+                                for t in &found {
+                                    if matches!(solver.resolve(t), Ty::Var(_)) {
+                                        solver.unify(t, &concrete);
+                                    }
+                                }
+                                return concrete;
+                            }
+                            return found.into_iter().next().unwrap();
                         }
                     }
                 }
