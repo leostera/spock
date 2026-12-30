@@ -322,3 +322,56 @@ Inv == x \in Pos \cup High
     let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
     check_exact_ok(tla, cfg, 3);
 }
+
+#[test]
+fn chained_multi_use_let_does_not_exponentially_inline() {
+    // Regression for HandleReplay.tla: chained LET bindings referencing a FuncApply
+    // or IF and used twice each must stay eager `let` bindings rather than inlining
+    // exponentially past the engine's instruction cap.
+    let tla = r#"
+---- MODULE ChainedLet ----
+EXTENDS Naturals
+VARIABLE arr, out
+
+Step(a) ==
+    LET b0 == IF a[1] > 0 THEN a[1] ELSE 1
+        b1 == IF b0 > 10 THEN b0 ELSE b0 + 1
+        b2 == IF b1 > 10 THEN b1 ELSE b1 + 1
+        b3 == IF b2 > 10 THEN b2 ELSE b2 + 1
+        b4 == IF b3 > 10 THEN b3 ELSE b3 + 1
+        b5 == IF b4 > 10 THEN b4 ELSE b4 + 1
+        b6 == IF b5 > 10 THEN b5 ELSE b5 + 1
+        b7 == IF b6 > 10 THEN b6 ELSE b6 + 1
+        b8 == IF b7 > 10 THEN b7 ELSE b7 + 1
+        b9 == IF b8 > 10 THEN b8 ELSE b8 + 1
+        b10 == IF b9 > 10 THEN b9 ELSE b9 + 1
+        b11 == IF b10 > 10 THEN b10 ELSE b10 + 1
+        b12 == IF b11 > 10 THEN b11 ELSE b11 + 1
+        b13 == IF b12 > 10 THEN b12 ELSE b12 + 1
+        b14 == IF b13 > 10 THEN b13 ELSE b13 + 1
+        b15 == IF b14 > 10 THEN b14 ELSE b14 + 1
+        b16 == IF b15 > 10 THEN b15 ELSE b15 + 1
+        b17 == IF b16 > 10 THEN b16 ELSE b16 + 1
+        b18 == IF b17 > 10 THEN b17 ELSE b17 + 1
+        b19 == IF b18 > 10 THEN b18 ELSE b18 + 1
+        b20 == IF b19 > 10 THEN b19 ELSE b19 + 1
+    IN IF b20 > 0 THEN b20 ELSE 0
+
+Init == arr = [i \in {1} |-> 1] /\ out = 0
+Next ==
+    \/ /\ out = 0
+       /\ out' = Step(arr)
+       /\ UNCHANGED arr
+    \/ /\ out > 0
+       /\ UNCHANGED <<arr, out>>
+Inv == out \in {0, 11}
+====
+"#;
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+    let spock = check_exact_ok(tla, cfg, 2);
+    assert!(
+        spock.len() < 16_000,
+        "chained multi-use LET unexpectedly expanded to {} bytes",
+        spock.len()
+    );
+}

@@ -7757,8 +7757,7 @@ fn _tla_int_to_string(n: Int) -> String {
                             || depends_on_lazy
                             || (body_has_if
                                 && (self.expr_may_choose(&ld.body, 0)
-                                    || (self.expr_may_partial_fail(&ld.body, 0)
-                                        && count_ident_uses_in_let(&ld.name, defs, body) <= 2)))
+                                    || is_single_use_direct_partial_let(ld, defs, body)))
                             || self.expr_has_unbounded_infinite_set(&ld.body)
                         {
                             let subst_rhs = if lazy_map.is_empty() {
@@ -15284,9 +15283,7 @@ fn _tla_int_to_string(n: Int) -> String {
             }
             let mut refs = HashSet::new();
             free_idents(&def.body, &mut refs);
-            let partial_lazy = conditional
-                && self.expr_may_partial_fail(&def.body, 0)
-                && count_ident_uses_in_let(&def.name, defs, body) <= 2;
+            let partial_lazy = conditional && is_single_use_direct_partial_let(def, defs, body);
             if conditional
                 && (self.expr_may_choose(&def.body, 0)
                     || partial_lazy
@@ -15299,53 +15296,6 @@ fn _tla_int_to_string(n: Int) -> String {
             }
         }
         (eager, lazy)
-    }
-
-    fn expr_may_partial_fail(&self, expr: &Expr, depth: usize) -> bool {
-        if depth > 4 {
-            return false;
-        }
-        match &expr.kind {
-            ExprKind::FuncApply { .. } | ExprKind::Choose { .. } => true,
-            ExprKind::Infix(InfixOp::Div | InfixOp::Mod, _, _) => true,
-            ExprKind::Apply { callee, args } => {
-                if let ExprKind::Ident(n) = &callee.kind {
-                    if matches!(n.as_str(), "Head" | "Tail" | "SubSeq" | "Min" | "Max")
-                        && !self.defs.contains_key(n.as_str())
-                    {
-                        return true;
-                    }
-                    if self
-                        .defs
-                        .get(n.as_str())
-                        .is_some_and(|d| self.expr_may_partial_fail(&d.body, depth + 1))
-                    {
-                        return true;
-                    }
-                }
-                args.iter().any(|a| self.expr_may_partial_fail(a, depth))
-            }
-            ExprKind::Prefix(_, e) | ExprKind::Postfix(_, e) | ExprKind::FieldAccess(e, _) => {
-                self.expr_may_partial_fail(e, depth)
-            }
-            ExprKind::Infix(_, a, b) => {
-                self.expr_may_partial_fail(a, depth) || self.expr_may_partial_fail(b, depth)
-            }
-            ExprKind::If { cond, then_br, else_br } => {
-                self.expr_may_partial_fail(cond, depth)
-                    || self.expr_may_partial_fail(then_br, depth)
-                    || self.expr_may_partial_fail(else_br, depth)
-            }
-            ExprKind::Let { defs, body } => {
-                defs.iter().any(|d| self.expr_may_partial_fail(&d.body, depth))
-                    || self.expr_may_partial_fail(body, depth)
-            }
-            ExprKind::TupleLit(xs)
-            | ExprKind::SetLit(xs)
-            | ExprKind::ConjList(xs)
-            | ExprKind::DisjList(xs) => xs.iter().any(|x| self.expr_may_partial_fail(x, depth)),
-            _ => false,
-        }
     }
 
     fn expr_may_choose(&self, expr: &Expr, depth: usize) -> bool {
@@ -15930,85 +15880,151 @@ fn collect_assigned_or_unchanged_transitive(
     visit(expr, var_set, defs, out, &mut visited);
 }
 
-fn count_ident_uses_in_let(name: &str, defs: &[OpDef], body: &Expr) -> usize {
-    fn count(expr: &Expr, name: &str) -> usize {
+fn is_direct_partial_expr(expr: &Expr) -> bool {
+    fn has_branch_or_binder(expr: &Expr) -> bool {
         match &expr.kind {
-            ExprKind::Ident(n) => usize::from(n == name),
+            ExprKind::If { .. }
+            | ExprKind::Case { .. }
+            | ExprKind::Let { .. }
+            | ExprKind::Quant { .. }
+            | ExprKind::UnboundedQuant { .. }
+            | ExprKind::SetFilter { .. }
+            | ExprKind::SetMap { .. }
+            | ExprKind::FuncLit { .. }
+            | ExprKind::Choose { .. } => true,
             ExprKind::Prefix(_, e) | ExprKind::Postfix(_, e) | ExprKind::FieldAccess(e, _) => {
-                count(e, name)
+                has_branch_or_binder(e)
             }
-            ExprKind::Infix(_, a, b) => count(a, name) + count(b, name),
-            ExprKind::ConjList(xs)
-            | ExprKind::DisjList(xs)
-            | ExprKind::SetLit(xs)
-            | ExprKind::TupleLit(xs) => xs.iter().map(|x| count(x, name)).sum(),
-            ExprKind::If { cond, then_br, else_br } => {
-                count(cond, name) + count(then_br, name) + count(else_br, name)
-            }
-            ExprKind::Case { arms, other } => {
-                arms.iter().map(|(g, v)| count(g, name) + count(v, name)).sum::<usize>()
-                    + other.as_ref().map_or(0, |o| count(o, name))
-            }
-            ExprKind::Let { defs, body } => {
-                if defs.iter().any(|d| d.name == name) {
-                    return 0;
-                }
-                defs.iter().map(|d| count(&d.body, name)).sum::<usize>() + count(body, name)
-            }
+            ExprKind::Infix(_, a, b) => has_branch_or_binder(a) || has_branch_or_binder(b),
             ExprKind::Apply { callee, args } => {
-                count(callee, name) + args.iter().map(|a| count(a, name)).sum::<usize>()
+                has_branch_or_binder(callee) || args.iter().any(has_branch_or_binder)
             }
             ExprKind::FuncApply { base, args } => {
-                count(base, name) + args.iter().map(|a| count(a, name)).sum::<usize>()
+                has_branch_or_binder(base) || args.iter().any(has_branch_or_binder)
             }
-            ExprKind::RecordLit(fs) | ExprKind::RecordSet(fs) => {
-                fs.iter().map(|(_, v)| count(v, name)).sum()
-            }
-            ExprKind::FuncSet { domain, codomain } => count(domain, name) + count(codomain, name),
-            ExprKind::Except { base, updates } => {
-                count(base, name)
-                    + updates
-                        .iter()
-                        .map(|u| {
-                            count(&u.value, name)
-                                + u.path
-                                    .iter()
-                                    .map(|s| match s {
-                                        ExceptStep::Index(xs) => {
-                                            xs.iter().map(|x| count(x, name)).sum()
-                                        }
-                                        ExceptStep::Field(_) => 0,
-                                    })
-                                    .sum::<usize>()
-                        })
-                        .sum::<usize>()
-            }
-            ExprKind::SetFilter { bound, filter } => {
-                let shadowed = bound.pats.iter().any(|p| p.names().contains(&name));
-                count(&bound.domain, name) + if shadowed { 0 } else { count(filter, name) }
-            }
-            ExprKind::Quant { bounds, body, .. }
-            | ExprKind::SetMap { bounds, expr: body }
-            | ExprKind::FuncLit { bounds, body } => {
-                let dom_uses: usize = bounds.iter().map(|b| count(&b.domain, name)).sum();
-                let shadowed =
-                    bounds.iter().any(|b| b.pats.iter().any(|p| p.names().contains(&name)));
-                dom_uses + if shadowed { 0 } else { count(body, name) }
-            }
-            ExprKind::Choose { pat, domain, body } => {
-                let dom_uses = domain.as_ref().map_or(0, |d| count(d, name));
-                let shadowed = pat.names().contains(&name);
-                dom_uses + if shadowed { 0 } else { count(body, name) }
-            }
-            ExprKind::Fairness { vars, action, .. } | ExprKind::Stutter { vars, action, .. } => {
-                count(vars, name) + count(action, name)
-            }
-            _ => 0,
+            ExprKind::TupleLit(xs)
+            | ExprKind::SetLit(xs)
+            | ExprKind::ConjList(xs)
+            | ExprKind::DisjList(xs) => xs.iter().any(has_branch_or_binder),
+            ExprKind::RecordLit(fs) => fs.iter().any(|(_, v)| has_branch_or_binder(v)),
+            _ => false,
         }
     }
-    let def_uses: usize =
-        defs.iter().filter(|d| d.name != name).map(|d| count(&d.body, name)).sum();
-    def_uses + count(body, name)
+    fn has_partial_op(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::FuncApply { .. } | ExprKind::Infix(InfixOp::Div | InfixOp::Mod, _, _) => true,
+            ExprKind::Apply { callee, args } => {
+                matches!(&callee.kind, ExprKind::Ident(n) if matches!(n.as_str(), "Head" | "Tail" | "SubSeq"))
+                    || args.iter().any(has_partial_op)
+            }
+            ExprKind::Prefix(_, e) | ExprKind::Postfix(_, e) | ExprKind::FieldAccess(e, _) => {
+                has_partial_op(e)
+            }
+            ExprKind::Infix(_, a, b) => has_partial_op(a) || has_partial_op(b),
+            ExprKind::TupleLit(xs)
+            | ExprKind::SetLit(xs)
+            | ExprKind::ConjList(xs)
+            | ExprKind::DisjList(xs) => xs.iter().any(has_partial_op),
+            ExprKind::RecordLit(fs) => fs.iter().any(|(_, v)| has_partial_op(v)),
+            _ => false,
+        }
+    }
+    !has_branch_or_binder(expr) && has_partial_op(expr)
+}
+
+fn is_single_use_direct_partial_let(def: &OpDef, defs: &[OpDef], body: &Expr) -> bool {
+    if !is_direct_partial_expr(&def.body) {
+        return false;
+    }
+    let in_later_defs = defs
+        .iter()
+        .any(|d| d.name != def.name && count_ident_uses(&d.body, &def.name) > 0);
+    !in_later_defs && count_ident_uses(body, &def.name) == 1
+}
+
+fn count_ident_uses(expr: &Expr, name: &str) -> usize {
+    match &expr.kind {
+        ExprKind::Ident(n) => usize::from(n == name),
+        ExprKind::Prefix(_, e) | ExprKind::Postfix(_, e) | ExprKind::FieldAccess(e, _) => {
+            count_ident_uses(e, name)
+        }
+        ExprKind::Infix(_, a, b) => count_ident_uses(a, name) + count_ident_uses(b, name),
+        ExprKind::ConjList(xs)
+        | ExprKind::DisjList(xs)
+        | ExprKind::SetLit(xs)
+        | ExprKind::TupleLit(xs) => xs.iter().map(|x| count_ident_uses(x, name)).sum(),
+        ExprKind::If { cond, then_br, else_br } => {
+            count_ident_uses(cond, name)
+                + count_ident_uses(then_br, name)
+                + count_ident_uses(else_br, name)
+        }
+        ExprKind::Case { arms, other } => {
+            arms.iter()
+                .map(|(g, v)| count_ident_uses(g, name) + count_ident_uses(v, name))
+                .sum::<usize>()
+                + other.as_ref().map_or(0, |o| count_ident_uses(o, name))
+        }
+        ExprKind::Let { defs, body } => {
+            if defs.iter().any(|d| d.name == name) {
+                return 0;
+            }
+            defs.iter().map(|d| count_ident_uses(&d.body, name)).sum::<usize>()
+                + count_ident_uses(body, name)
+        }
+        ExprKind::Apply { callee, args } => {
+            count_ident_uses(callee, name)
+                + args.iter().map(|a| count_ident_uses(a, name)).sum::<usize>()
+        }
+        ExprKind::FuncApply { base, args } => {
+            count_ident_uses(base, name)
+                + args.iter().map(|a| count_ident_uses(a, name)).sum::<usize>()
+        }
+        ExprKind::RecordLit(fs) | ExprKind::RecordSet(fs) => {
+            fs.iter().map(|(_, v)| count_ident_uses(v, name)).sum()
+        }
+        ExprKind::FuncSet { domain, codomain } => {
+            count_ident_uses(domain, name) + count_ident_uses(codomain, name)
+        }
+        ExprKind::Except { base, updates } => {
+            count_ident_uses(base, name)
+                + updates
+                    .iter()
+                    .map(|u| {
+                        count_ident_uses(&u.value, name)
+                            + u.path
+                                .iter()
+                                .map(|s| match s {
+                                    ExceptStep::Index(xs) => {
+                                        xs.iter().map(|x| count_ident_uses(x, name)).sum()
+                                    }
+                                    ExceptStep::Field(_) => 0,
+                                })
+                                .sum::<usize>()
+                    })
+                    .sum::<usize>()
+        }
+        ExprKind::SetFilter { bound, filter } => {
+            let shadowed = bound.pats.iter().any(|p| p.names().contains(&name));
+            count_ident_uses(&bound.domain, name)
+                + if shadowed { 0 } else { count_ident_uses(filter, name) }
+        }
+        ExprKind::Quant { bounds, body, .. }
+        | ExprKind::SetMap { bounds, expr: body }
+        | ExprKind::FuncLit { bounds, body } => {
+            let dom_uses: usize = bounds.iter().map(|b| count_ident_uses(&b.domain, name)).sum();
+            let shadowed = bounds.iter().any(|b| b.pats.iter().any(|p| p.names().contains(&name)));
+            dom_uses + if shadowed { 0 } else { count_ident_uses(body, name) }
+        }
+        ExprKind::Choose { pat, domain, body } => {
+            let dom_uses = domain.as_ref().map_or(0, |d| count_ident_uses(d, name));
+            let shadowed = pat.names().contains(&name);
+            dom_uses + if shadowed { 0 } else { count_ident_uses(body, name) }
+        }
+        ExprKind::Fairness { vars, action, .. } | ExprKind::Stutter { vars, action, .. } => {
+            count_ident_uses(vars, name) + count_ident_uses(action, name)
+        }
+        _ => 0,
+    }
 }
 
 fn collect_primed_refs_transitive(
