@@ -3,8 +3,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::quint::ast::*;
-use crate::quint::parse::parse_quint;
+use crate::{
+    observe::MigrateObserver,
+    quint::{ast::*, parse::parse_quint},
+};
 
 /// A flattened, self-contained Quint module ready for type inference and Spock emission.
 #[derive(Clone, Debug)]
@@ -36,7 +38,18 @@ pub fn resolve_str(src: &str, target_module: Option<&str>) -> Result<ResolvedMod
 
 /// Resolve a `.qnt` file on disk, following `from "..."` imports relative to its directory.
 pub fn resolve_file(path: &Path, target_module: Option<&str>) -> Result<ResolvedModule, String> {
+    resolve_file_with_observer(path, target_module, &mut None)
+}
+
+pub(crate) fn resolve_file_with_observer(
+    path: &Path,
+    target_module: Option<&str>,
+    observer: &mut Option<&mut dyn MigrateObserver>,
+) -> Result<ResolvedModule, String> {
     let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(obs) = observer.as_deref_mut() {
+        obs.on_file_read(path, &src);
+    }
     let entry_file = parse_quint(&src)?;
     if entry_file.modules.is_empty() {
         return Err(format!("{}: contains no `module` declarations", path.display()));
@@ -68,17 +81,32 @@ pub fn resolve_file(path: &Path, target_module: Option<&str>) -> Result<Resolved
         }
         visited_files.insert(canon);
         match std::fs::read_to_string(&candidate) {
-            Ok(dep_src) => match parse_quint(&dep_src) {
-                Ok(dep_file) => {
-                    let dep_dir = candidate.parent().unwrap_or(&dir).to_path_buf();
-                    for m in dep_file.modules {
-                        collect_from_paths(&m, &dep_dir, &mut pending_files);
-                        modules.entry(m.name.clone()).or_insert(m);
-                    }
+            Ok(dep_src) => {
+                if let Some(obs) = observer.as_deref_mut() {
+                    obs.on_file_read(&candidate, &dep_src);
                 }
-                Err(e) => missing_diags.push(format!("failed to parse `{rel}`: {e}")),
-            },
-            Err(_) => {
+                match parse_quint(&dep_src) {
+                    Ok(dep_file) => {
+                        let dep_dir = candidate.parent().unwrap_or(&dir).to_path_buf();
+                        for m in dep_file.modules {
+                            collect_from_paths(&m, &dep_dir, &mut pending_files);
+                            modules.entry(m.name.clone()).or_insert(m);
+                        }
+                    }
+                    Err(e) => missing_diags.push(format!("failed to parse `{rel}`: {e}")),
+                }
+            }
+            Err(e) => {
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) {
+                    if let Some(obs) = observer.as_deref_mut() {
+                        obs.on_missing_probe(&candidate);
+                    }
+                } else if let Some(obs) = observer.as_deref_mut() {
+                    obs.on_incomplete_observation();
+                }
                 missing_diags.push(format!("could not load imported file `{rel}`"));
             }
         }

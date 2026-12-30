@@ -5,7 +5,7 @@ use std::path::Path;
 
 use tree_sitter::{Node, Parser};
 
-use crate::ast::*;
+use crate::{ast::*, observe::MigrateObserver};
 
 /// Standard TLA+ library modules recognized as built-in (not loaded from disk).
 pub const STDLIB_MODULES: &[&str] = &[
@@ -248,11 +248,12 @@ struct ModuleLoader {
     let_imports: HashMap<String, Vec<String>>,
 }
 
-pub(crate) fn load_resolved_module(
+pub(crate) fn load_resolved_module_with_observer(
     path: &Path,
     cfg: &mut crate::cfg::TlcConfig,
+    observer: &mut Option<&mut dyn MigrateObserver>,
 ) -> Result<TlaModule, String> {
-    let (modules, root) = ModuleLoader::from_path(path)?;
+    let (modules, root) = ModuleLoader::from_path_with_observer(path, observer)?;
     modules.expanded(&root, cfg)
 }
 
@@ -281,16 +282,48 @@ pub(crate) use collections::collection_owner;
 
 impl ModuleLoader {
     fn from_path(entry: &Path) -> Result<(Self, String), String> {
+        Self::from_path_with_observer(entry, &mut None)
+    }
+
+    fn from_path_with_observer(
+        entry: &Path,
+        observer: &mut Option<&mut dyn MigrateObserver>,
+    ) -> Result<(Self, String), String> {
         let mut loader = Self::default();
         // The entry file, like a dependency, must declare its own module.
         let expected = entry.file_stem().and_then(|name| name.to_str());
-        let root = loader.read(entry, expected)?;
-        loader.discover(&root, entry.parent())?;
+        let root = loader.read(entry, expected, observer)?;
+        loader.discover_with_observer(&root, entry.parent(), observer)?;
         Ok((loader, root))
     }
 
-    fn read(&mut self, path: &Path, expected: Option<&str>) -> Result<String, String> {
-        let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    fn read(
+        &mut self,
+        path: &Path,
+        expected: Option<&str>,
+        observer: &mut Option<&mut dyn MigrateObserver>,
+    ) -> Result<String, String> {
+        let src = match std::fs::read_to_string(path) {
+            Ok(src) => {
+                if let Some(obs) = observer.as_deref_mut() {
+                    obs.on_file_read(path, &src);
+                }
+                src
+            }
+            Err(e) => {
+                if let Some(obs) = observer.as_deref_mut() {
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) {
+                        obs.on_missing_probe(path);
+                    } else {
+                        obs.on_incomplete_observation();
+                    }
+                }
+                return Err(format!("{}: {e}", path.display()));
+            }
+        };
         self.register(&src, expected).map_err(|e| format!("{}: {e}", path.display()))
     }
 
@@ -378,6 +411,15 @@ impl ModuleLoader {
     }
 
     fn discover(&mut self, root: &str, dir: Option<&Path>) -> Result<(), String> {
+        self.discover_with_observer(root, dir, &mut None)
+    }
+
+    fn discover_with_observer(
+        &mut self,
+        root: &str,
+        dir: Option<&Path>,
+        observer: &mut Option<&mut dyn MigrateObserver>,
+    ) -> Result<(), String> {
         let mut todo = vec![root.to_owned()];
         let mut seen = HashSet::new();
         while let Some(name) = todo.pop() {
@@ -399,7 +441,7 @@ impl ModuleLoader {
                 if !self.modules.contains_key(&dep) {
                     let dir = dir.ok_or_else(|| format!("{name} imports missing module {dep}"))?;
                     let external = dep.split_once('!').map_or(dep.as_str(), |(root, _)| root);
-                    self.read(&dir.join(format!("{external}.tla")), Some(external))
+                    self.read(&dir.join(format!("{external}.tla")), Some(external), observer)
                         .map_err(|e| format!("{name} imports {dep}: {e}"))?;
                 }
                 todo.push(dep);
