@@ -38,6 +38,7 @@ import TypedTLA.TemporalContracts
 import TypedTLA.TemporalAdequacy
 import TypedTLA.LiveProjection
 import TypedTLA.HoistCaching
+import TypedTLA.LazySets
 
 /-!
 # Typed Temporal Logic of Actions — Lean 4 Mechanization
@@ -481,3 +482,30 @@ the dependencies of selected results. `Audit.lean` checks every declaration.
 #print axioms TypedTLA.mapUpdate_infallible
 #print axioms TypedTLA.matchSum_infallible
 #print axioms TypedTLA.vm_memo_sound
+-- Lazy set consumer, emptiness, count, membership, and each_bind lowerings
+#print axioms TypedTLA.lazyMin_comp_eq
+#print axioms TypedTLA.lazyMax_comp_eq
+#print axioms TypedTLA.lazyMin_id_earlyExit_eq
+#print axioms TypedTLA.lazyMin_range_eq
+#print axioms TypedTLA.lazyMax_range_eq
+#print axioms TypedTLA.subset_range_iff_min_max
+#print axioms TypedTLA.eval_inter_isEmpty_eq
+#print axioms TypedTLA.eval_diff_isEmpty_iff_subset
+#print axioms TypedTLA.eval_comp_isEmpty_shortCircuit_eq
+#print axioms TypedTLA.comp_isEmpty_shortCircuit_unsound_counterexample
+#print axioms TypedTLA.countFiltered_eq_comp_card
+#print axioms TypedTLA.eval_comp_id_card_eq
+#print axioms TypedTLA.mem_elements_iff
+#print axioms TypedTLA.mem_unionAll_iff
+#print axioms TypedTLA.eval_mem_comp_id_eq
+#print axioms TypedTLA.eval_mem_setUnion_eq
+#print axioms TypedTLA.eval_mem_setInter_eq
+#print axioms TypedTLA.eval_mem_setDiff_eq
+#print axioms TypedTLA.eval_mem_mapDom_iff_lookup
+#print axioms TypedTLA.mem_cartesian_pair_iff
+#print axioms TypedTLA.mem_cartesian_inl_iff
+#print axioms TypedTLA.canonSet_filter_eq_of_strict
+#print axioms TypedTLA.each_bind_comp_id_canonical
+#print axioms TypedTLA.each_bind_diff_canonical
+#print axioms TypedTLA.each_bind_inter_canonical
+#print axioms TypedTLA.each_bind_inter_symm
