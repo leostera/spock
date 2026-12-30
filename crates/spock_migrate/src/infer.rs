@@ -493,6 +493,14 @@ impl Solver {
         self.resolve_depth(ty, 0)
     }
 
+    fn wrap_option(&self, ty: Ty) -> Ty {
+        if matches!(self.resolve_head(&ty), Ty::Option(_)) {
+            ty
+        } else {
+            Ty::Option(Box::new(ty))
+        }
+    }
+
     fn resolve_depth(&self, ty: &Ty, depth: usize) -> Ty {
         let ty = self.head(ty);
         if depth > 48 {
@@ -505,7 +513,14 @@ impl Solver {
                 Box::new(self.resolve_depth(k, depth + 1)),
                 Box::new(self.resolve_depth(v, depth + 1)),
             ),
-            Ty::Option(t) => Ty::Option(Box::new(self.resolve_depth(t, depth + 1))),
+            Ty::Option(t) => {
+                let inner = self.resolve_depth(t, depth + 1);
+                if matches!(inner, Ty::Option(_)) {
+                    inner
+                } else {
+                    Ty::Option(Box::new(inner))
+                }
+            }
             Ty::Tuple(ts) => {
                 Ty::Tuple(ts.iter().map(|t| self.resolve_depth(t, depth + 1)).collect())
             }
@@ -735,11 +750,26 @@ impl Solver {
             (Ty::Range { .. } | Ty::Alias(_) | Ty::Nat, Ty::Int) => a.clone(),
             (Ty::Str, Ty::Enum(_)) => b.clone(),
             (Ty::Enum(_), Ty::Str) => a.clone(),
-            (Ty::Option(x), Ty::Option(y)) => Ty::Option(Box::new(self.unify(x, y))),
-            (Ty::Option(inner), other) if **inner == *other => a.clone(),
-            (other, Ty::Option(inner)) if **inner == *other => b.clone(),
-            (Ty::Option(inner), other) => Ty::Option(Box::new(self.unify(inner, other))),
-            (other, Ty::Option(inner)) => Ty::Option(Box::new(self.unify(other, inner))),
+            (Ty::Option(x), Ty::Option(y)) => {
+                let inner = self.unify(x, y);
+                self.wrap_option(inner)
+            }
+            (Ty::Option(inner), other) => {
+                if self.resolve_head(inner) == *other {
+                    a.clone()
+                } else {
+                    let u = self.unify(inner, other);
+                    self.wrap_option(u)
+                }
+            }
+            (other, Ty::Option(inner)) => {
+                if self.resolve_head(inner) == *other {
+                    b.clone()
+                } else {
+                    let u = self.unify(other, inner);
+                    self.wrap_option(u)
+                }
+            }
             (Ty::TaggedEnum(_), Ty::Struct(_)) => a.clone(),
             (Ty::Struct(a), Ty::Struct(b)) if a != b => {
                 self.struct_clashes.push((a.clone(), b.clone()));
@@ -910,7 +940,10 @@ impl Solver {
                 | (Ty::Set(o), Ty::Set(n))
                 | (Ty::Seq(o), Ty::Seq(n)) => is_type_upgrade(solver, o, n),
                 (Ty::Map(k1, v1), Ty::Map(k2, v2)) => {
-                    is_type_upgrade(solver, k1, k2) || is_type_upgrade(solver, v1, v2)
+                    let key_unwrapped = matches!(solver.resolve_head(k1), Ty::Option(ref inn) if solver.resolve(inn) == solver.resolve(k2));
+                    key_unwrapped
+                        || is_type_upgrade(solver, k1, k2)
+                        || is_type_upgrade(solver, v1, v2)
                 }
                 (Ty::Tuple(ts1), Ty::Tuple(ts2)) if ts1.len() == ts2.len() => {
                     ts1.iter().zip(ts2).any(|(a, b)| is_type_upgrade(solver, a, b))
@@ -934,12 +967,14 @@ impl Solver {
             );
         if let Some(id) = a_var
             && (is_type_upgrade(self, &a, &res) || a_seq_up)
+            && !(matches!(res, Ty::Option(_)) && self.occurs_in(id, &b))
         {
             let target = if a_seq_up { self.resolve(&res) } else { res.clone() };
             self.bind(id, target);
         }
         if let Some(id) = b_var
             && (is_type_upgrade(self, &b, &res) || b_seq_up)
+            && !(matches!(res, Ty::Option(_)) && self.occurs_in(id, &a))
         {
             let target = if b_seq_up { self.resolve(&res) } else { res.clone() };
             self.bind(id, target);
@@ -3397,7 +3432,7 @@ fn try_option_cup(
                     sinfo.base_ty = solver.resolve(&inner);
                 }
             }
-            return Some(Ty::Option(Box::new(inner)));
+            return Some(solver.wrap_option(inner));
         }
     }
     None
@@ -3815,7 +3850,14 @@ fn infer_expr(
                             if matches!(&lhs.kind, ExprKind::Postfix(PostfixOp::Prime, _))
                                 || matches!(&lhs.kind, ExprKind::Ident(v) if var_set.contains(v))
                             {
-                                solver.unify(&lt, &rt);
+                                if let Ty::Option(lt_in) = solver.resolve_head(&lt)
+                                    && !matches!(solver.resolve_head(&rt), Ty::Option(_))
+                                    && !matches!(&rhs.kind, ExprKind::Ident(n) if env.sentinels.contains_key(n))
+                                {
+                                    solver.unify(&lt_in, &rt);
+                                } else {
+                                    solver.unify(&lt, &rt);
+                                }
                             } else {
                                 solver.unify(&lr, &rr);
                             }
@@ -3878,11 +3920,21 @@ fn infer_expr(
                             return Ty::Bool;
                         }
                     }
-                    // Testing an optional value for membership in a set
-                    // of its payloads does not make that set optional.
-                    if let (Ty::Option(inner), Ty::Set(element)) =
-                        (solver.resolve_head(&lt), solver.resolve_head(&rt))
-                        && solver.resolve(&inner) == solver.resolve(&element)
+                    // Testing an optional value (or set of optional values) for
+                    // membership in a set of its payloads does not make that set optional.
+                    fn option_subsumes(opt_side: &Ty, plain_side: &Ty) -> bool {
+                        match (opt_side, plain_side) {
+                            (Ty::Option(inner), other) if !matches!(other, Ty::Option(_)) => {
+                                inner.as_ref() == other || option_subsumes(inner, other)
+                            }
+                            (Ty::Set(a), Ty::Set(b)) | (Ty::Seq(a), Ty::Seq(b)) => {
+                                option_subsumes(a, b)
+                            }
+                            _ => false,
+                        }
+                    }
+                    if let Ty::Set(element) = solver.resolve(&rt)
+                        && option_subsumes(&solver.resolve(&lt), &element)
                     {
                         return Ty::Bool;
                     }
@@ -4347,7 +4399,15 @@ fn infer_expr(
                                 {
                                     continue;
                                 }
-                                let unified = solver.unify(pt, at);
+                                let unified = if let Ty::Option(pt_in) = solver.resolve_head(pt)
+                                    && !matches!(solver.resolve_head(at), Ty::Option(_))
+                                    && !matches!(args.get(i).map(|e| &e.kind), Some(ExprKind::Ident(n)) if env.sentinels.contains_key(n))
+                                {
+                                    solver.unify(&pt_in, at);
+                                    solver.resolve(pt)
+                                } else {
+                                    solver.unify(pt, at)
+                                };
                                 // A lookup like m[slot.owner] can infer an
                                 // optional key before a call supplies m. Keep
                                 // the caller's concrete domain and unwrap at
@@ -4588,11 +4648,19 @@ fn infer_expr(
         }
         ExprKind::SetLit(items) => {
             let mut elem = solver.fresh();
+            let mut has_option = false;
             for it in items {
                 let t = infer_expr(it, locals, defs, op_sigs, var_set, env, solver);
-                elem = solver.unify(&elem, &t);
+                if let Ty::Option(inner) = solver.resolve_head(&t) {
+                    has_option = true;
+                    elem = solver.unify(&elem, &inner);
+                } else {
+                    elem = solver.unify(&elem, &t);
+                }
             }
-            Ty::Set(Box::new(solver.resolve(&elem)))
+            let resolved = solver.resolve(&elem);
+            let final_elem = if has_option { solver.wrap_option(resolved) } else { resolved };
+            Ty::Set(Box::new(final_elem))
         }
         ExprKind::SetFilter { bound, filter } => {
             let mut inner = locals.clone();
@@ -4786,12 +4854,22 @@ fn infer_expr(
                         _ => false,
                     };
                     if !has_sum_over_non_sum {
-                        solver.unify(&mk, &kty);
+                        if let Ty::Option(k_in) = &rk
+                            && !matches!(rmk, Ty::Option(_))
+                        {
+                            solver.unify(&mk, k_in);
+                        } else {
+                            solver.unify(&mk, &kty);
+                        }
                     }
                     *mv
                 }
                 _ => {
                     let kty = if ats.len() == 1 { ats[0].clone() } else { Ty::Tuple(ats) };
+                    let kty = match solver.resolve_head(&kty) {
+                        Ty::Option(inner) => *inner,
+                        _ => kty,
+                    };
                     let vty = solver.fresh();
                     solver.unify(&bt, &Ty::Map(Box::new(kty), Box::new(vty.clone())));
                     solver.resolve(&vty)
@@ -4813,7 +4891,15 @@ fn infer_expr(
                 let sfields = sd.fields.clone();
                 for (fk, ft) in &sfields {
                     if let Some((_, et)) = field_tys.iter().find(|(k, _)| k == fk) {
-                        solver.unify_field(ft, et, env);
+                        let fexpr = fields.iter().find(|(k, _)| k == fk).map(|(_, e)| e);
+                        if let Ty::Option(ft_in) = solver.resolve_head(ft)
+                            && !matches!(solver.resolve_head(et), Ty::Option(_))
+                            && !matches!(fexpr.map(|e| &e.kind), Some(ExprKind::Ident(n)) if env.sentinels.contains_key(n))
+                        {
+                            solver.unify_field(&ft_in, et, env);
+                        } else {
+                            solver.unify_field(ft, et, env);
+                        }
                     }
                 }
                 return Ty::Struct(sname);
@@ -4991,7 +5077,20 @@ fn infer_expr(
                                 && fields.iter().all(|ty| ty == &fields[0])
                             {
                                 cur = fields[0].clone();
+                            } else if let Ty::Map(mk, mv) = cur {
+                                if let Ty::Option(k_in) = solver.resolve_head(&k)
+                                    && !matches!(solver.resolve_head(&mk), Ty::Option(_))
+                                {
+                                    solver.unify(&mk, &k_in);
+                                } else {
+                                    solver.unify(&mk, &k);
+                                }
+                                cur = *mv;
                             } else {
+                                let k = match solver.resolve_head(&k) {
+                                    Ty::Option(inner) => *inner,
+                                    _ => k,
+                                };
                                 solver.unify(&cur, &Ty::Map(Box::new(k), Box::new(v.clone())));
                                 cur = solver.resolve(&v);
                             }
@@ -5037,7 +5136,17 @@ fn infer_expr(
                     }
                 }
                 let vt = infer_expr(&upd.value, locals, defs, op_sigs, var_set, env, solver);
-                let unified_v = if matches!(upd.path.last(), Some(ExceptStep::Field(_))) {
+                let unified_v = if let Ty::Option(cur_in) = solver.resolve_head(&cur)
+                    && !matches!(solver.resolve_head(&vt), Ty::Option(_))
+                    && !matches!(&upd.value.kind, ExprKind::Ident(n) if env.sentinels.contains_key(n))
+                {
+                    if matches!(upd.path.last(), Some(ExceptStep::Field(_))) {
+                        solver.unify_field(&cur_in, &vt, env);
+                    } else {
+                        solver.unify(&cur_in, &vt);
+                    }
+                    solver.resolve(&cur)
+                } else if matches!(upd.path.last(), Some(ExceptStep::Field(_))) {
                     solver.unify_field(&cur, &vt, env)
                 } else {
                     solver.unify(&cur, &vt)
