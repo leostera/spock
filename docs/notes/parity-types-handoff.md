@@ -76,3 +76,21 @@ The remaining combined-sweep regressions belong to `v022/parity-emit` (`emit.rs`
 2. **`vanlightly/raft-tlaplus` `PullRaftVariant2.tla` (`choose found no element`)**: `emit.rs` evaluates `let log_ok = m.mlast_log_term ...` eagerly **before** `require m.mtype == REQUEST_VOTE_REQUEST` in `HandleRequestVoteRequest`, triggering the missing-field `choose` arm when `m` is an `AppendEntries` message (`VRec4`).
 3. **`vanlightly/bookkeeper-tlaplus` `LedgerChaining.tla` (`index 1 out of range for seq length 0`)**: unblocked to clean migration by `v022/parity-emit` (`d77884ba` `Last` desugaring + `93cc28d4` structural membership); runtime indexing of an empty sequence in emitted code.
 4. **`vanlightly/s3-wal-collection` `BufferAsWAL.tla` (`key isn't in the map`)**: unblocked to clean migration by `v022/parity-emit` (`d77884ba` `Quantify` + `e7bfefdf` `Option<Struct>` EXCEPT); runtime map lookup before domain guard in emitted code.
+
+---
+
+## Follow-Up After Clearing `parity-emit-handoff.md` `infer.rs` Items
+
+All high-impact `infer.rs` items from `docs/notes/parity-emit-handoff.md` have now been addressed on `v022/parity-types` (verified **1,135 / 1,135** previously `migrate_ok` rows pass with **0 regressions**):
+- **`TlcMultipleTraceParse.tla`**: Fixed (`rc=0`) — nested record literals inside tuples inside `SetLit` now register anonymous structs.
+- **`pingcap/tla-plus` `RaftMerge.tla` (2 rows)**: Cleared to **0 `infer.rs` errors** (persisted `struct_sum_upgrades` across pass resets; upgraded tagged `Set<Struct>` and nested struct-field `Seq<Struct>`).
+- **`microsoft/ccf` `consistency/MC*.tla` (7 rows)**: Cleared **all 20+ record-sum errors and all 6 `*EventIndexes` diagnostics** (`history: Seq<DataMsgVal>`, `DOMAIN` of concrete `Seq` -> `Set<Int>`). Remaining 1 type error in `InvalidNotObservedByCommittedInv` is a genuine cross-type TLA+ equality `(Int, Int) == DataMsgVal` (`history[k].tx_id = history[l]` -> `false` in TLA+; needs `emit.rs` cross-type `==` lowering for `Tuple` vs `Sum`).
+- **`vanlightly/vsr-tlaplus` `VR_STATE_TRANSFER.tla` / `VR_APP_STATE.tla` (2 rows)**: Cleared `None needs a type here`, all 11 `expected Int, found ModelVal3`, and `NewStateMsgType.log` (`Map<Nat, LogEntryType>` vs `Seq<LogEntryType>`). Two small `emit.rs` items remain:
+  1. `Some(VInt { val: (Some(1 + ...)) })` double-`Some` wrap when inlining a state-reading pure op (`Primary(m.view_number)`) into an `Option<Sum>` struct field (`dest`).
+  2. Non-1-based slice comprehension `[on \in (m.op_number + 1)..rep_op_number[r] |-> rep_log[r][on]]` assigned to `Seq<LogEntryType>`.
+- **`vanlightly/bookkeeper-tlaplus` `BookKeeperProtocol.tla`**: Cleared `Rec1`/`Rec2` bag errors, `Rec3.bookie` (`Bookies` vs `Int`), and `ClientState.fragments` (`Map<Nat, Fragment>` vs `Seq<Fragment>`).
+- **`vanlightly/kafka-tlaplus` `kafka_transactions.tla` (2 rows)**: Cleared `InitPidRequestType`/`InitPidResponseType` sum and `CASE`-guard/arm-set bare model-value clustering (`ModelVal1` vs `ModelVal2`/`ModelVal4`).
+- **Two additional `emit.rs` items exposed on other handoff specs**:
+  1. **`microsoft/ccf` `MCabs.tla`**: `PrefixOp::Union` (`emit.rs:6900`) lowers `UNION { [1..n -> S] : n \in lo..hi }` and `n \in Nat` to `_seqs_upto`, but does not yet match `n \in SetLit([0, 2, 4])` (`expected Set<Seq<2..=4>>, found Set<Map<Int, 2..=4>>`).
+  2. **`neondatabase/neon` `MCProposerAcceptorStatic.tla`**: `EmptyF == [x \in {} |-> 42]` is a 0-arg polymorphic empty-map op used at both `Map<Acceptors, Vote>` (`votes`) and `Map<Terms, ...>` (`elected_history`); needs 0-arg `polymorphic_ops` inlining in `emit_ident` (like `EmptyBag` -> `{}`).
+

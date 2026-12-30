@@ -275,3 +275,113 @@ CHECK_DEADLOCK FALSE
 "#;
     assert_eq!(run_check(tla, cfg), Outcome::Ok);
 }
+
+#[test]
+fn concrete_record_set_field_widens_for_sentinel_and_seq() {
+    // Regression for vanlightly/vsr-tlaplus VR_STATE_TRANSFER & bookkeeper BookKeeperProtocol:
+    // Declared RecordSet fields (`dest: Nat`, `log: [Nat -> Entry]`) widen to `Option<Nat>`,
+    // `Sum(Nat | Atom)`, or `Seq<Entry>` when record literals/EXCEPTs supply a sentinel,
+    // model value, or sequence, and sibling struct variants in a sum align their shared fields.
+    let tla = r#"
+---- MODULE ConcreteRecordWidening ----
+EXTENDS Naturals, Sequences
+CONSTANTS Nil, AnyDest, M1, M2
+VARIABLE msgs
+
+Entry == [v: 1..2]
+Msg1 == [type: {M1}, dest: Nat, log: [Nat -> Entry]]
+Msg2 == [type: {M2}, dest: Nat, extra: 1..2]
+
+Init == msgs = {}
+
+Step ==
+    \/ msgs' = msgs \cup {[type |-> M1, dest |-> Nil, log |-> <<[v |-> 1]>>]}
+    \/ msgs' = msgs \cup {[type |-> M2, dest |-> AnyDest, extra |-> 1]}
+    \/ /\ \E m \in msgs : m.dest = AnyDest \/ m.dest = 1
+       /\ UNCHANGED msgs
+
+Inv == \A m \in msgs : m.type \in {M1, M2}
+====
+"#;
+    let cfg = r#"
+CONSTANTS
+    Nil = Nil
+    AnyDest = AnyDest
+    M1 = M1
+    M2 = M2
+INIT Init
+NEXT Step
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+"#;
+    assert_eq!(run_check(tla, cfg), Outcome::Ok);
+}
+
+#[test]
+fn domain_of_concrete_seq_resolves_helper_return_without_diagnostic() {
+    // Regression for microsoft/ccf consistency specs (`CommittedEventIndexes`):
+    // `DOMAIN seq` on a concrete `Seq<T>` must infer `Set<Int>` without leaving an
+    // unresolved `Ty::Var` diagnostic on helper return types.
+    let tla = r#"
+---- MODULE ConcreteSeqDomain ----
+EXTENDS Naturals, Sequences
+VARIABLE hist
+
+Indexes == { i \in DOMAIN hist : hist[i] > 0 }
+
+Init == hist = <<1, 2>>
+Next == UNCHANGED hist
+Inv == 1 \in Indexes
+====
+"#;
+    let cfg = r#"
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+"#;
+    let out = migrate_str(tla, Some(cfg), &MigrateOptions::default())
+        .expect("migration should succeed");
+    assert!(out.diagnostics.is_empty(), "unexpected diagnostics: {:?}", out.diagnostics);
+    assert_eq!(run_check(tla, cfg), Outcome::Ok);
+}
+
+#[test]
+fn case_guards_and_arm_sets_cluster_bare_model_values() {
+    // Regression for vanlightly/kafka-tlaplus kafka_transactions (`ValidPrevTxnStates`):
+    // Bare model values compared to the same scrutinee across CASE guards and returned
+    // across CASE arm sets must share one model-value carrier type.
+    let tla = r#"
+---- MODULE CaseMvClustering ----
+CONSTANTS Empty, Ongoing, PrepareCommit, PrepareAbort, Dead, IllegalState
+VARIABLE st
+
+ValidPrev(s) ==
+    CASE s = Empty         -> {Empty}
+      [] s = Ongoing       -> {Empty, Ongoing}
+      [] s = PrepareCommit -> {Ongoing}
+      [] s = PrepareAbort  -> {Ongoing}
+      [] s = Dead          -> {PrepareCommit, PrepareAbort}
+      [] OTHER             -> {IllegalState}
+
+Init == st = Empty
+Next == \E nxt \in {Empty, Ongoing, PrepareCommit, PrepareAbort, Dead} :
+            st \in ValidPrev(nxt) /\ st' = nxt
+Inv == st \in {Empty, Ongoing, PrepareCommit, PrepareAbort, Dead}
+====
+"#;
+    let cfg = r#"
+CONSTANTS
+    Empty = Empty
+    Ongoing = Ongoing
+    PrepareCommit = PrepareCommit
+    PrepareAbort = PrepareAbort
+    Dead = Dead
+    IllegalState = IllegalState
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+"#;
+    assert_eq!(run_check(tla, cfg), Outcome::Ok);
+}

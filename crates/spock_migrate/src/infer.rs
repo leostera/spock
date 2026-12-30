@@ -4236,6 +4236,8 @@ fn type_from_set_expr(
                     (Ty::Var(_), _) | (_, Ty::Var(_)) => true,
                     (Ty::Int, Ty::Range { .. } | Ty::Nat | Ty::Alias(_)) => true,
                     (Ty::Option(x), Ty::Option(y)) => row_matches(x, y),
+                    (Ty::Option(x), y) => row_matches(x, y),
+                    (Ty::Sum(_), _) => true,
                     (Ty::Seq(x), Ty::Seq(y)) => row_matches(x, y),
                     (Ty::Tuple(xs), Ty::Tuple(ys)) if xs.len() == ys.len() => {
                         xs.iter().zip(ys).all(|(x, y)| row_matches(x, y))
@@ -4801,7 +4803,12 @@ fn infer_expr(
                         let k = solver.fresh();
                         let v = solver.fresh();
                         solver.unify(&rt, &Ty::Map(Box::new(k.clone()), Box::new(v)));
-                        Ty::Set(Box::new(solver.resolve(&k)))
+                        let rk = solver.resolve(&k);
+                        if matches!(solver.resolve(&rt), Ty::Seq(_)) && matches!(rk, Ty::Var(_)) {
+                            Ty::Set(Box::new(Ty::Int))
+                        } else {
+                            Ty::Set(Box::new(rk))
+                        }
                     }
                 }
                 PrefixOp::Powerset => Ty::Set(Box::new(rt)),
@@ -6048,18 +6055,59 @@ fn infer_expr(
             if let Some(sd) = env.match_struct(fields) {
                 let sname = sd.name.clone();
                 let sfields = sd.fields.clone();
+                let mut field_upgrades: Vec<(String, Ty)> = Vec::new();
                 for (fk, ft) in &sfields {
                     if let Some((_, et)) = field_tys.iter().find(|(k, _)| k == fk) {
                         let fexpr = fields.iter().find(|(k, _)| k == fk).map(|(_, e)| e);
-                        if let Ty::Option(ft_in) = solver.resolve_head(ft)
+                        let ft_res = solver.resolve(ft);
+                        let et_res = solver.resolve(et);
+                        let is_sentinel_lit = matches!(
+                            fexpr.map(|e| &e.kind),
+                            Some(ExprKind::Ident(n)) if env.sentinels.contains_key(n)
+                        );
+                        if !matches!(ft, Ty::Var(_))
+                            && !matches!(ft_res, Ty::Option(_))
+                            && is_sentinel_lit
+                        {
+                            field_upgrades.push((fk.clone(), solver.wrap_option(ft_res)));
+                        } else if !matches!(ft, Ty::Var(_))
+                            && let Ty::Map(mk, mv) = &ft_res
+                            && matches!(mk.as_ref(), Ty::Nat | Ty::Int)
+                            && let Ty::Seq(sv) = &et_res
+                            && !matches!(solver.resolve(sv), Ty::Var(_))
+                            && solver.resolve(mv) == solver.resolve(sv)
+                        {
+                            field_upgrades.push((fk.clone(), et_res));
+                        } else if !matches!(ft, Ty::Var(_))
+                            && solver.pass > 0
+                            && ((matches!(ft_res, Ty::Nat | Ty::Int | Ty::Range { .. })
+                                && matches!(et_res, Ty::Atom(_)))
+                                || (matches!(ft_res, Ty::Atom(_))
+                                    && matches!(et_res, Ty::Nat | Ty::Int | Ty::Range { .. })))
+                        {
+                            let sum = find_or_create_sum_type(&ft_res, &et_res, fk, env);
+                            field_upgrades.push((fk.clone(), sum));
+                        } else if let Ty::Option(ft_in) = solver.resolve_head(ft)
                             && !matches!(solver.resolve_head(et), Ty::Option(_))
-                            && !matches!(fexpr.map(|e| &e.kind), Some(ExprKind::Ident(n)) if env.sentinels.contains_key(n))
+                            && !is_sentinel_lit
                         {
                             solver.unify_field(&ft_in, et, env);
                         } else {
                             solver.unify_field(ft, et, env);
                         }
                     }
+                }
+                if !field_upgrades.is_empty() {
+                    if let Some(sd_mut) = env.structs.get_mut(&sname) {
+                        for (fk, new_ty) in field_upgrades {
+                            if let Some((_, slot)) = sd_mut.fields.iter_mut().find(|(k, _)| k == &fk)
+                            {
+                                *slot = new_ty;
+                            }
+                        }
+                    }
+                    env.set_def_types
+                        .retain(|_, ty| !matches!(ty, Ty::Struct(sn) if sn == &sname));
                 }
                 return Ty::Struct(sname);
             }
@@ -6113,8 +6161,8 @@ fn infer_expr(
                     }
                 }
                 Ty::Sum(sname) => {
-                    if let Some(sd) = env.sums.get(&sname) {
-                        let mut found: Vec<Ty> = Vec::new();
+                    if let Some(sd) = env.sums.get(&sname).cloned() {
+                        let mut found: Vec<(Option<String>, Ty)> = Vec::new();
                         for (_, vt) in &sd.variants {
                             match vt {
                                 Ty::TaggedEnum(tname) => {
@@ -6126,7 +6174,7 @@ fn infer_expr(
                                             if let Some((_, fty)) =
                                                 v.fields.iter().find(|(k, _)| k == field)
                                             {
-                                                found.push(fty.clone());
+                                                found.push((None, fty.clone()));
                                             }
                                         }
                                     }
@@ -6136,26 +6184,111 @@ fn infer_expr(
                                         && let Some((_, fty)) =
                                             stdef.fields.iter().find(|(k, _)| k == field)
                                     {
-                                        found.push(fty.clone());
+                                        found.push((Some(st.clone()), fty.clone()));
                                     }
                                 }
                                 _ => {}
                             }
                         }
                         if !found.is_empty() {
+                            // Propagate concrete field types into unresolved `Ty::Var` sibling fields.
                             if let Some(concrete) = found
                                 .iter()
-                                .find(|t| !matches!(solver.resolve(t), Ty::Var(_)))
-                                .cloned()
+                                .find(|(_, t)| !matches!(solver.resolve(t), Ty::Var(_)))
+                                .map(|(_, t)| t.clone())
                             {
-                                for t in &found {
+                                for (_, t) in &found {
                                     if matches!(solver.resolve(t), Ty::Var(_)) {
                                         solver.unify(t, &concrete);
                                     }
                                 }
-                                return concrete;
                             }
-                            return found.into_iter().next().unwrap();
+                            // If sibling struct variants in the sum have a shared field where one
+                            // was widened to `Option<T>` or `Sum(T | ...)` while others still hold
+                            // `T` (e.g. `PrepareMsgType.dest: Option<Nat>`, `PrepareOkMsgType.dest:
+                            // DestVal`, `GetStateMsgType.dest: Nat` in VR_STATE_TRANSFER), align
+                            // all struct variants' field types to their common widened type so
+                            // `match m { V1 => val.dest, V2 => val.dest, ... }` typechecks cleanly.
+                            let resolved_tys: Vec<Ty> =
+                                found.iter().map(|(_, t)| solver.resolve(t)).collect();
+                            let any_opt = resolved_tys.iter().any(|t| matches!(t, Ty::Option(_)));
+                            let sum_ty = resolved_tys.iter().find_map(|t| match t {
+                                Ty::Sum(_) => Some(t.clone()),
+                                Ty::Option(inn) if matches!(inn.as_ref(), Ty::Sum(_)) => {
+                                    Some((**inn).clone())
+                                }
+                                _ => None,
+                            });
+                            if let Some(ref core_sum @ Ty::Sum(ref sn)) = sum_ty
+                                && resolved_tys.windows(2).any(|w| w[0] != w[1])
+                            {
+                                let base_unwrapped = |t: &Ty| -> Ty {
+                                    match t {
+                                        Ty::Option(inn) => (**inn).clone(),
+                                        other => other.clone(),
+                                    }
+                                };
+                                let compatible = resolved_tys.iter().all(|t| {
+                                    let b = base_unwrapped(t);
+                                    b == *core_sum || env.find_sum_variant(sn, &b).is_some()
+                                });
+                                if compatible {
+                                    let joined = if any_opt {
+                                        solver.wrap_option(core_sum.clone())
+                                    } else {
+                                        core_sum.clone()
+                                    };
+                                    for (st_opt, _) in &found {
+                                        if let Some(st) = st_opt
+                                            && let Some(stdef) = env.structs.get_mut(st)
+                                            && let Some((_, slot)) =
+                                                stdef.fields.iter_mut().find(|(k, _)| k == field)
+                                        {
+                                            *slot = joined.clone();
+                                            env.set_def_types.retain(|_, ty| {
+                                                !matches!(ty, Ty::Struct(s) if s == st)
+                                            });
+                                        }
+                                    }
+                                    return joined;
+                                }
+                            }
+                            // Also align `Seq<T>` vs `Map<Nat|Int, T>` across sibling struct
+                            // variants in the same sum (e.g. `NewStateMsgType.log: Map<Nat, E>`
+                            // alongside `DoViewChangeMsgType.log: Seq<E>` in VR_STATE_TRANSFER).
+                            if let Some(ref seq_ty @ Ty::Seq(ref sv)) = resolved_tys
+                                .iter()
+                                .find(|t| {
+                                    matches!(t, Ty::Seq(el) if !matches!(solver.resolve(el), Ty::Var(_)))
+                                })
+                                .cloned()
+                                && resolved_tys.iter().any(|t| {
+                                    matches!(
+                                        t,
+                                        Ty::Map(mk, mv)
+                                            if matches!(mk.as_ref(), Ty::Nat | Ty::Int)
+                                                && solver.resolve(mv) == solver.resolve(sv)
+                                    )
+                                })
+                            {
+                                for (st_opt, fty) in &found {
+                                    let rf = solver.resolve(fty);
+                                    if matches!(
+                                        &rf,
+                                        Ty::Map(mk, mv)
+                                            if matches!(mk.as_ref(), Ty::Nat | Ty::Int)
+                                                && solver.resolve(mv) == solver.resolve(sv)
+                                    ) && let Some(st) = st_opt
+                                        && let Some(stdef) = env.structs.get_mut(st)
+                                        && let Some((_, slot)) =
+                                            stdef.fields.iter_mut().find(|(k, _)| k == field)
+                                    {
+                                        *slot = seq_ty.clone();
+                                    }
+                                }
+                                return seq_ty.clone();
+                            }
+                            return found.into_iter().next().unwrap().1;
                         }
                     }
                 }
@@ -6281,6 +6414,7 @@ fn infer_expr(
             for upd in updates {
                 let mut cur = solver.resolve(&bt);
                 let mut last_was_field = false;
+                let mut last_field_owner: Option<(String, String)> = None;
                 for (index, step) in upd.path.iter().enumerate() {
                     // A record field can itself be a type variable bound
                     // to a record. Follow that binding on the next path step.
@@ -6372,6 +6506,7 @@ fn infer_expr(
                                         .entry(sn.clone())
                                         .or_default()
                                         .insert(f.clone());
+                                    last_field_owner = Some((sn.clone(), f.clone()));
                                 }
                                 cur = ft.clone();
                             } else {
@@ -6381,9 +6516,40 @@ fn infer_expr(
                     }
                 }
                 let vt = infer_expr(&upd.value, locals, defs, op_sigs, var_set, env, solver);
+                let cur_res = solver.resolve(&cur);
+                let vt_res = solver.resolve(&vt);
+                let is_sentinel_val =
+                    matches!(&upd.value.kind, ExprKind::Ident(n) if env.sentinels.contains_key(n));
+                if let Some((owner_sn, owner_fk)) = last_field_owner
+                    && !matches!(cur, Ty::Var(_))
+                {
+                    let upgrade = if !matches!(cur_res, Ty::Option(_)) && is_sentinel_val {
+                        Some(solver.wrap_option(cur_res.clone()))
+                    } else if let Ty::Map(mk, mv) = &cur_res
+                        && matches!(mk.as_ref(), Ty::Nat | Ty::Int)
+                        && let Ty::Seq(sv) = &vt_res
+                        && !matches!(solver.resolve(sv), Ty::Var(_))
+                        && solver.resolve(mv) == solver.resolve(sv)
+                    {
+                        Some(vt_res.clone())
+                    } else {
+                        None
+                    };
+                    if let Some(new_ty) = upgrade {
+                        if let Some(sd_mut) = env.structs.get_mut(&owner_sn)
+                            && let Some((_, slot)) =
+                                sd_mut.fields.iter_mut().find(|(k, _)| k == &owner_fk)
+                        {
+                            *slot = new_ty;
+                        }
+                        env.set_def_types
+                            .retain(|_, ty| !matches!(ty, Ty::Struct(sn) if sn == &owner_sn));
+                        continue;
+                    }
+                }
                 let unified_v = if let Ty::Option(cur_in) = solver.resolve_head(&cur)
                     && !matches!(solver.resolve_head(&vt), Ty::Option(_))
-                    && !matches!(&upd.value.kind, ExprKind::Ident(n) if env.sentinels.contains_key(n))
+                    && !is_sentinel_val
                 {
                     if last_was_field {
                         solver.unify_field(&cur_in, &vt, env);
@@ -7439,12 +7605,64 @@ fn collect_bare_model_value_atoms(
                 walk_mv(else_br, bare_mvs, env, mv_sets, atom_attachments);
             }
             ExprKind::Case { arms, other } => {
+                // Cluster bare model values compared against the same scrutinee across
+                // CASE guards (`CASE s = A -> ... [] s = B -> ...`) as well as bare model
+                // values (or sets of them) returned across CASE arms (`kafka_transactions`).
+                let mut guard_groups: HashMap<String, BTreeSet<String>> = HashMap::new();
+                let mut arm_mvs: BTreeSet<String> = BTreeSet::new();
+                let mut arm_set_mvs: BTreeSet<String> = BTreeSet::new();
+                let mut collect_arm_ret = |v: &Expr| match &v.kind {
+                    ExprKind::Ident(n) if bare_mvs.contains_key(n) => {
+                        arm_mvs.insert(n.clone());
+                    }
+                    ExprKind::SetLit(items)
+                        if !items.is_empty()
+                            && items.iter().all(|it| {
+                                matches!(&it.kind, ExprKind::Ident(n) if bare_mvs.contains_key(n) || env.sentinels.contains_key(n))
+                            }) =>
+                    {
+                        for it in items {
+                            if let ExprKind::Ident(n) = &it.kind
+                                && bare_mvs.contains_key(n)
+                            {
+                                arm_set_mvs.insert(n.clone());
+                            }
+                        }
+                    }
+                    _ => {}
+                };
                 for (g, v) in arms {
+                    if let ExprKind::Infix(InfixOp::Eq, a, b) = &g.kind {
+                        if let (ExprKind::Ident(x), ExprKind::Ident(mv)) = (&a.kind, &b.kind)
+                            && bare_mvs.contains_key(mv)
+                            && !bare_mvs.contains_key(x)
+                        {
+                            guard_groups.entry(x.clone()).or_default().insert(mv.clone());
+                        } else if let (ExprKind::Ident(mv), ExprKind::Ident(x)) = (&a.kind, &b.kind)
+                            && bare_mvs.contains_key(mv)
+                            && !bare_mvs.contains_key(x)
+                        {
+                            guard_groups.entry(x.clone()).or_default().insert(mv.clone());
+                        }
+                    }
+                    collect_arm_ret(v);
                     walk_mv(g, bare_mvs, env, mv_sets, atom_attachments);
                     walk_mv(v, bare_mvs, env, mv_sets, atom_attachments);
                 }
                 if let Some(o) = other {
+                    collect_arm_ret(o);
                     walk_mv(o, bare_mvs, env, mv_sets, atom_attachments);
+                }
+                for grp in guard_groups.into_values() {
+                    if grp.len() >= 2 {
+                        mv_sets.push(grp);
+                    }
+                }
+                if arm_mvs.len() >= 2 {
+                    mv_sets.push(arm_mvs);
+                }
+                if arm_set_mvs.len() >= 2 {
+                    mv_sets.push(arm_set_mvs);
                 }
             }
             ExprKind::Let { defs, body } => {
