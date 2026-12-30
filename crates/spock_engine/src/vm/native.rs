@@ -3054,7 +3054,7 @@ extern "C" fn h_op1_union_all(ctx: *mut Ctx, a: i64) -> i64 {
     heap_of(ctx).union_all(Word::from_bits(a as u64)).raw() as i64
 }
 
-const OP2S: [Op2; 34] = [
+const OP2S: [Op2; 36] = [
     Op2::Eq,
     Op2::Ne,
     Op2::Lt,
@@ -3089,6 +3089,8 @@ const OP2S: [Op2; 34] = [
     Op2::RelReachable,
     Op2::RelJoin,
     Op2::Ctor1,
+    Op2::AddMag,
+    Op2::MulMag,
 ];
 
 extern "C" fn h_op2(ctx: *mut Ctx, op: i64, dst: i64, a: i64, b: i64, at: i64) -> i64 {

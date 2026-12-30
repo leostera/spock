@@ -3941,3 +3941,39 @@ fn native_liveness_recurrence_respects_fairness_demand() {
         assert_eq!(replayed_on_cpu, bad == "0");
     }
 }
+
+/// A non-tail action bind evaluates its yielded state before the caller's
+/// next guard, even when the caller drops the state. A disabled callee still
+/// skips the update. Cover both top-level and nested symbolic binds.
+#[test]
+fn parity_dropped_action_result_preserves_errors_before_later_guards() {
+    let source = r#"
+struct State { i: 0..=1, s: Seq<0..=1> }
+impl State {
+    action init() -> State { State { i: 1, s: [0] } }
+    action bad(self) -> State { Self { ..self, s: self.s.update(self.i, 1) } }
+    action direct(self) -> State { let _ = self.bad(); require false; self }
+    action nested(self) -> State { let _ = self.direct(); self }
+    action disabled(self) -> State { require self.i == 0; self.bad() }
+    action safe(self) -> State { let _ = self.disabled(); self }
+}
+model direct { init = State::init; next = State::direct; deadlock = false; }
+model nested { init = State::init; next = State::nested; deadlock = false; }
+model safe { init = State::init; next = State::safe; deadlock = false; }
+"#;
+    for m in ["direct", "nested", "safe"] {
+        let prog = load_src(source, m);
+        let cpu = cpu_check(&prog, &Options::exact());
+        if m == "safe" {
+            assert_eq!(cpu.outcome, Outcome::Ok);
+        } else {
+            assert!(
+                matches!(&cpu.outcome, Outcome::Error { message, .. }
+                    if message.contains("index 1 is out of range for a sequence of length 1")),
+                "{m}: {:?}",
+                cpu.outcome
+            );
+        }
+        assert_parity(m, &prog);
+    }
+}

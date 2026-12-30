@@ -6,11 +6,98 @@
 pub mod quint;
 pub mod tla;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use spock_ir::Program;
+use spock_ir::{Domain, Expr, ExprKind, FnId, Program, Temporal};
 use spock_syntax::{Files, SourceRoot, parse};
 use spock_types::{Constants, Entry, load_entry, lower};
+
+/// Model clauses supply the current state (and sometimes its successor) implicitly.
+/// An ordinary call supplies its own arguments, even when it calls a model predicate.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Predicate {
+    State,
+    Step,
+}
+
+fn predicates(program: &Program) -> BTreeMap<FnId, Predicate> {
+    let m = &program.model;
+    let mut roles = BTreeMap::new();
+    for &id in m
+        .invariants
+        .iter()
+        .chain(&m.constraints)
+        .chain(&m.view)
+        .chain(&m.terminal)
+        .chain(m.fairness.iter().filter_map(|f| f.changes.as_ref()))
+    {
+        roles.insert(id, Predicate::State);
+    }
+    for &id in m.step_properties.iter().chain(&m.step_constraints) {
+        roles.insert(id, Predicate::Step);
+    }
+    for p in &m.properties {
+        for t in p.formula.subformulas() {
+            match t {
+                Temporal::State(id, _) => {
+                    roles.insert(*id, Predicate::State);
+                }
+                Temporal::Step(id, _) => {
+                    roles.insert(*id, Predicate::Step);
+                }
+                _ => {}
+            }
+        }
+    }
+    roles
+}
+
+/// Only predicates that also appear in expressions need both a named model
+/// entry point and a function accepting explicit records.
+fn called_predicates(program: &Program, roles: &BTreeMap<FnId, Predicate>) -> BTreeSet<FnId> {
+    let mut called = BTreeSet::new();
+    let mut call = |e: &Expr| {
+        if let ExprKind::Call(fid, _) = e.kind
+            && roles.contains_key(&fid)
+        {
+            called.insert(fid);
+        }
+    };
+    for f in &program.fns {
+        f.body.visit(&mut call);
+    }
+    for a in &program.actions {
+        a.body.visit(&mut call, &mut |_| {});
+    }
+    for p in &program.model.properties {
+        for t in p.formula.subformulas() {
+            match t {
+                Temporal::State(_, args) | Temporal::Step(_, args) => {
+                    for arg in args {
+                        arg.visit(&mut call);
+                    }
+                }
+                Temporal::All(_, Domain::Set(e), _)
+                | Temporal::Any(_, Domain::Set(e), _)
+                | Temporal::ExistsVar { domain: Domain::Set(e), .. }
+                | Temporal::ForallVar { domain: Domain::Set(e), .. } => e.visit(&mut call),
+                _ => {}
+            }
+        }
+    }
+    for f in &program.model.fairness {
+        for arg in &f.args {
+            arg.visit(&mut call);
+        }
+        for (_, d) in &f.binders {
+            if let Domain::Set(e) = d {
+                e.visit(&mut call);
+            }
+        }
+    }
+    called
+}
 
 struct DiskFiles;
 

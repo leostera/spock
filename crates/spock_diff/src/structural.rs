@@ -170,16 +170,11 @@ fn diff_actions(a: &Program, b: &Program) -> ActionsDiff {
     ActionsDiff { added, removed, changed }
 }
 
-fn diff_string_maps(
-    a: &BTreeMap<String, String>,
-    b: &BTreeMap<String, String>,
-) -> NameChangeDiff {
+fn diff_string_maps(a: &BTreeMap<String, String>, b: &BTreeMap<String, String>) -> NameChangeDiff {
     let added = b.keys().filter(|k| !a.contains_key(*k)).cloned().collect();
     let removed = a.keys().filter(|k| !b.contains_key(*k)).cloned().collect();
-    let changed = a
-        .iter()
-        .filter_map(|(k, va)| b.get(k).filter(|vb| *vb != va).map(|_| k.clone()))
-        .collect();
+    let changed =
+        a.iter().filter_map(|(k, va)| b.get(k).filter(|vb| *vb != va).map(|_| k.clone())).collect();
     NameChangeDiff { added, removed, changed }
 }
 
@@ -290,11 +285,7 @@ fn show_ty(p: &Program, ty: Ty) -> String {
 
 fn const_summary(p: &Program, id: spock_ir::ConstId) -> String {
     let c = &p.consts[id.index()];
-    if let Some(expr) = &c.value {
-        show_expr(p, &c.locals, expr)
-    } else {
-        c.name.clone()
-    }
+    if let Some(expr) = &c.value { show_expr(p, &c.locals, expr) } else { c.name.clone() }
 }
 
 fn show_step(p: &Program, locals: &[Local], step: &Step) -> String {
@@ -319,11 +310,7 @@ fn show_step(p: &Program, locals: &[Local], step: &Step) -> String {
         }
         Step::If { cond, then, otherwise } => {
             if matches!(otherwise.as_ref(), Step::Stop) {
-                format!(
-                    "require {}; {}",
-                    show_expr(p, locals, cond),
-                    show_step(p, locals, then)
-                )
+                format!("require {}; {}", show_expr(p, locals, cond), show_step(p, locals, then))
             } else {
                 format!(
                     "if {} {{ {} }} else {{ {} }}",
@@ -392,8 +379,7 @@ fn show_pattern(p: &Program, locals: &[Local], pat: &Pattern) -> String {
             if args.is_empty() {
                 name
             } else {
-                let parts: Vec<String> =
-                    args.iter().map(|a| show_pattern(p, locals, a)).collect();
+                let parts: Vec<String> = args.iter().map(|a| show_pattern(p, locals, a)).collect();
                 format!("{name}({})", parts.join(", "))
             }
         }
@@ -430,11 +416,7 @@ fn show_expr(p: &Program, locals: &[Local], expr: &Expr) -> String {
         },
         ExprKind::Const(id) => {
             let c = &p.consts[id.index()];
-            if is_synthetic_const(&c.name) {
-                const_summary(p, *id)
-            } else {
-                c.name.clone()
-            }
+            if is_synthetic_const(&c.name) { const_summary(p, *id) } else { c.name.clone() }
         }
         ExprKind::Local(id) => local_name(locals, *id),
         ExprKind::Field(base, idx) => {
@@ -582,7 +564,9 @@ fn show_expr(p: &Program, locals: &[Local], expr: &Expr) -> String {
             let kw = if *exists { "any" } else { "all" };
             let bs: Vec<String> = binders
                 .iter()
-                .map(|(id, dom)| format!("{} in {}", local_name(locals, *id), show_domain(p, locals, dom)))
+                .map(|(id, dom)| {
+                    format!("{} in {}", local_name(locals, *id), show_domain(p, locals, dom))
+                })
                 .collect();
             format!("{kw} {} {{ {} }}", bs.join(", "), show_expr(p, locals, body))
         }
@@ -595,7 +579,9 @@ fn show_expr(p: &Program, locals: &[Local], expr: &Expr) -> String {
         ExprKind::SetOf { binders, filter, value } => {
             let bs: Vec<String> = binders
                 .iter()
-                .map(|(id, dom)| format!("{} in {}", local_name(locals, *id), show_domain(p, locals, dom)))
+                .map(|(id, dom)| {
+                    format!("{} in {}", local_name(locals, *id), show_domain(p, locals, dom))
+                })
                 .collect();
             match filter {
                 Some(f) => format!(

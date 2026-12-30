@@ -487,7 +487,7 @@ pub fn initial_seq_caps(
                     }
                 }
             }
-            ty if ty_contains_seq(program, ty) => {
+            _ if layout_has_seq(program, f.ty).unwrap_or(true) => {
                 // Map/nested sequences multiply slot width; keep conservative starting cap 3.
                 return default;
             }
@@ -512,29 +512,78 @@ pub fn initial_seq_caps(
     default
 }
 
-fn ty_contains_seq(program: &Program, ty: &Type) -> bool {
-    match ty {
-        Type::Seq(_) => true,
-        Type::Set(inner) => ty_contains_seq(program, program.ty(*inner)),
-        Type::Map(k, v) => {
-            ty_contains_seq(program, program.ty(*k)) || ty_contains_seq(program, program.ty(*v))
-        }
-        Type::Tuple(ts) => ts.iter().any(|t| ty_contains_seq(program, program.ty(*t))),
-        Type::Def(id) => match &program.def(*id).kind {
-            TypeDefKind::Struct(fs) => {
-                fs.iter().any(|f| ty_contains_seq(program, program.ty(f.ty)))
-            }
-            TypeDefKind::Variant(cs) => cs
-                .iter()
-                .any(|c| c.fields.iter().any(|f| ty_contains_seq(program, program.ty(f.ty)))),
-            _ => false,
-        },
-        _ => false,
+/// A packed type needs a finite expansion. Walk the graph before either
+/// domain enumeration or layout planning recurses into it. Only a back edge
+/// to the current path is a cycle. Sibling fields can share a type.
+fn layout_has_seq(program: &Program, root: Ty) -> Result<bool, Ineligible> {
+    if !matches!(
+        program.ty(root),
+        Type::Def(_) | Type::Map(..) | Type::Tuple(_) | Type::Set(_) | Type::Seq(_)
+    ) {
+        return Ok(false);
     }
+    #[derive(Clone, Copy, PartialEq)]
+    enum Visit {
+        Unseen,
+        Active,
+        Done,
+    }
+    let mut visits = vec![Visit::Unseen; program.tys.len()];
+    let mut work = vec![(root, false)];
+    let mut has_seq = false;
+    while let Some((ty, leaving)) = work.pop() {
+        let visit = &mut visits[ty.index()];
+        if leaving {
+            *visit = Visit::Done;
+            continue;
+        }
+        match visit {
+            Visit::Done => continue,
+            Visit::Active => return Err(Ineligible::new("recursive types require CPU checking")),
+            Visit::Unseen => *visit = Visit::Active,
+        }
+        work.push((ty, true));
+        let mut push = |child| work.push((child, false));
+        match program.ty(ty) {
+            Type::Set(elem) => push(*elem),
+            Type::Seq(elem) => {
+                has_seq = true;
+                push(*elem);
+            }
+            Type::Map(key, value) => {
+                push(*key);
+                push(*value);
+            }
+            Type::Tuple(fields) => fields.iter().copied().for_each(push),
+            Type::Def(id) => match &program.def(*id).kind {
+                TypeDefKind::Struct(fields) => fields.iter().for_each(|f| push(f.ty)),
+                TypeDefKind::Variant(ctors) => {
+                    for ctor in ctors {
+                        for f in &ctor.fields {
+                            push(f.ty);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    Ok(has_seq)
 }
 
 /// Evaluates the finite domain of `ty` in canonical value order, if `ty` is small and finite.
 pub fn finite_domain(
+    program: &Program,
+    consts: &[Value],
+    ty: Ty,
+    limit: usize,
+) -> Result<Vec<Value>, Ineligible> {
+    layout_has_seq(program, ty)?;
+    finite_domain_acyclic(program, consts, ty, limit)
+}
+
+fn finite_domain_acyclic(
     program: &Program,
     consts: &[Value],
     ty: Ty,
@@ -586,7 +635,7 @@ pub fn finite_domain(
                 for (ci, ctor) in ctors.iter().enumerate() {
                     let mut combos = vec![Vec::new()];
                     for f in &ctor.fields {
-                        let dom = finite_domain(program, consts, f.ty, limit)?;
+                        let dom = finite_domain_acyclic(program, consts, f.ty, limit)?;
                         let mut next = Vec::new();
                         for prefix in &combos {
                             for v in &dom {
@@ -612,7 +661,7 @@ pub fn finite_domain(
             TypeDefKind::Struct(fields) => {
                 let mut combos = vec![Vec::new()];
                 for f in fields {
-                    let dom = finite_domain(program, consts, f.ty, limit)?;
+                    let dom = finite_domain_acyclic(program, consts, f.ty, limit)?;
                     let mut next = Vec::new();
                     for prefix in &combos {
                         for v in &dom {
@@ -639,7 +688,7 @@ pub fn finite_domain(
         Type::Tuple(tys) => {
             let mut combos = vec![Vec::new()];
             for t in tys {
-                let dom = finite_domain(program, consts, *t, limit)?;
+                let dom = finite_domain_acyclic(program, consts, *t, limit)?;
                 let mut next = Vec::new();
                 for prefix in &combos {
                     for v in &dom {
@@ -657,7 +706,7 @@ pub fn finite_domain(
         }
         Type::Set(elem_ty) => {
             let max_elem = (usize::BITS - limit.leading_zeros()).min(16) as usize;
-            let elem_dom = finite_domain(program, consts, *elem_ty, max_elem)?;
+            let elem_dom = finite_domain_acyclic(program, consts, *elem_ty, max_elem)?;
             if elem_dom.len() >= 16 || (1usize << elem_dom.len()) > limit {
                 return Err(Ineligible::new(format!(
                     "power set of {} elements exceeds GPU domain limit {limit}",
@@ -745,6 +794,30 @@ pub fn plan_ty(
     has_unbounded_int: &mut bool,
     has_seq: &mut bool,
 ) -> Result<PackedTy, Ineligible> {
+    layout_has_seq(program, ty)?;
+    plan_acyclic_ty(
+        program,
+        consts,
+        ty,
+        hint,
+        seq_cap,
+        prefer_total_map,
+        has_unbounded_int,
+        has_seq,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_acyclic_ty(
+    program: &Program,
+    consts: &[Value],
+    ty: Ty,
+    hint: IntHint,
+    seq_cap: u32,
+    prefer_total_map: bool,
+    has_unbounded_int: &mut bool,
+    has_seq: &mut bool,
+) -> Result<PackedTy, Ineligible> {
     match program.ty(ty) {
         Type::Bool => Ok(PackedTy::Bool),
         Type::BitVec(bv) => Ok(PackedTy::BitVec(*bv)),
@@ -814,7 +887,7 @@ pub fn plan_ty(
                     let mut pfields = Vec::with_capacity(c.fields.len());
                     let mut off = tag_bits;
                     for f in &c.fields {
-                        let pty = plan_ty(
+                        let pty = plan_acyclic_ty(
                             program,
                             consts,
                             f.ty,
@@ -856,7 +929,7 @@ pub fn plan_ty(
                 let mut pfields = Vec::with_capacity(fields.len());
                 let mut off = 0u32;
                 for f in fields {
-                    let pty = plan_ty(
+                    let pty = plan_acyclic_ty(
                         program,
                         consts,
                         f.ty,
@@ -886,8 +959,16 @@ pub fn plan_ty(
             let mut elems = Vec::with_capacity(tys.len());
             let mut off = 0u32;
             for (i, t) in tys.iter().enumerate() {
-                let pty =
-                    plan_ty(program, consts, *t, hint, seq_cap, false, has_unbounded_int, has_seq)?;
+                let pty = plan_acyclic_ty(
+                    program,
+                    consts,
+                    *t,
+                    hint,
+                    seq_cap,
+                    false,
+                    has_unbounded_int,
+                    has_seq,
+                )?;
                 let w = pty.bits();
                 elems.push(PackedField {
                     name: i.to_string(),
@@ -900,13 +981,13 @@ pub fn plan_ty(
             Ok(PackedTy::Tuple { elems, bits: off })
         }
         Type::Set(elem_ty) => {
-            let domain = finite_domain(program, consts, *elem_ty, MAX_BITSET_ELEMS)?;
+            let domain = finite_domain_acyclic(program, consts, *elem_ty, MAX_BITSET_ELEMS)?;
             let bits = domain.len() as u32;
             Ok(PackedTy::BitSet { elem_ty: *elem_ty, domain, bits })
         }
         Type::Map(k, v) => {
-            let keys = finite_domain(program, consts, *k, MAX_MAP_KEYS)?;
-            let val = plan_ty(
+            let keys = finite_domain_acyclic(program, consts, *k, MAX_MAP_KEYS)?;
+            let val = plan_acyclic_ty(
                 program,
                 consts,
                 *v,
@@ -946,7 +1027,7 @@ pub fn plan_ty(
         }
         Type::Seq(elem_ty) => {
             *has_seq = true;
-            let elem = plan_ty(
+            let elem = plan_acyclic_ty(
                 program,
                 consts,
                 *elem_ty,

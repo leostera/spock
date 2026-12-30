@@ -66,3 +66,22 @@ Good == xs[2] \in Seq(Int)
         |r| matches!(r, Outcome::Error { .. }),
     );
 }
+
+#[test]
+fn nested_state_views_keep_their_inner_tuple() {
+    // FastAddIndexOwnerHistoryTest extends the base model with a step counter.
+    let source = r"---- MODULE NestedVars ----
+VARIABLES x, y, step
+vars == <<x, y>>
+testVars == <<vars, step>>
+Init == x = 0 /\ y = FALSE /\ step = 0
+Next == \/ step = 0 /\ x' = 1 /\ y' = TRUE /\ step' = 1
+        \/ step = 1 /\ UNCHANGED testVars
+Good == testVars[1][1] = step
+====";
+    verify(source, |out| matches!(out, Outcome::Ok));
+    verify(
+        &source.replace("x' = 1", "x' = 0"),
+        |out| matches!(out, Outcome::InvariantViolated { trace, .. } if trace.len() == 2),
+    );
+}

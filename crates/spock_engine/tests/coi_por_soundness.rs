@@ -56,6 +56,50 @@ fn assert_all_modes_agree(source: &str, model: &str) -> Outcome {
     reference.expect("at least one backend ran")
 }
 
+#[test]
+fn por_preserves_ghost_index_errors_before_a_disabled_guard() {
+    // Growing #s first hides the error. The disabled arm can fail before its guard,
+    // so the arm changing #g must also be explored from the initial state.
+    let source = r#"
+struct State {
+    a: 0..=1,
+    b: 0..=1,
+    #s: Seq<Int>,
+    #g: 0..=1,
+}
+
+impl State {
+    action bad(self) -> State {
+        State { ..self, #s: self.#s.update(self.#g, 1) }
+    }
+
+    action init() -> State {
+        State { a: 0, b: 0, #s: [0], #g: 0 }
+    }
+
+    action next(self) -> State {
+        any {
+            { require self.a == 0; State { ..self, a: 1, #s: [0, 0] } },
+            { let _ = self.bad(); require false; self },
+            { require self.b == 0; State { ..self, b: 1, #g: 1 } },
+        }
+    }
+}
+
+model M {
+    init = State::init;
+    next = State::next;
+    deadlock = false;
+}
+"#;
+    let out = assert_all_modes_agree(source, "M");
+    assert!(
+        matches!(&out, Outcome::Error { message, .. }
+            if message.contains("index 1 is out of range for a sequence of length 1")),
+        "{out:?}"
+    );
+}
+
 // ============================================================================
 // Issue #81: i64::MIN must never panic in COI or POR small-int / range checks
 // ============================================================================

@@ -9,10 +9,8 @@ static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn temp_spec_dir(tag: &str) -> std::path::PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "spock-stla-parse-{tag}-{}-{n}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("spock-stla-parse-{tag}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -107,8 +105,9 @@ Next == x' = x
 Inv == LET M == INSTANCE MissingMod IN M!xplus1 = 1
 ====
 "#;
-    let res = migrate_str(tla, Some("INIT Init\nNEXT Next\nINVARIANT Inv\n"), &MigrateOptions::default())
-        .unwrap();
+    let res =
+        migrate_str(tla, Some("INIT Init\nNEXT Next\nINVARIANT Inv\n"), &MigrateOptions::default())
+            .unwrap();
     assert!(
         res.typecheck_errors.iter().any(|e| e.contains("M!xplus1")),
         "{:?}\n{}",
@@ -226,12 +225,9 @@ Inv == /\ H10(LAMBDA k : k * 2, 0) = 20
        /\ WrapFold(LAMBDA a, b : a + b, 0, {1, 2, 3}) = 6
 ====
 "#;
-    let res = migrate_str(
-        tla,
-        Some("INIT Init\nNEXT Next\nINVARIANT Inv\n"),
-        &MigrateOptions::default(),
-    )
-    .unwrap();
+    let res =
+        migrate_str(tla, Some("INIT Init\nNEXT Next\nINVARIANT Inv\n"), &MigrateOptions::default())
+            .unwrap();
     assert!(res.typecheck_errors.is_empty(), "{:?}\n{}", res.typecheck_errors, res.code);
     assert!(!res.code.contains("_unresolved_tla_expression"), "{}", res.code);
     check_clean(&res.code, "chained_ho.spock");
@@ -255,10 +251,11 @@ Loop(x) == MutA(LAMBDA k : k + 1, x)
 "#;
     let mut m = spock_migrate::parse::parse_tla(apa_tla).unwrap();
     spock_migrate::parse::inline_higher_order_ops(&mut m);
-    assert!(!m.defs.iter().any(|d| matches!(
-        d.name.as_str(),
-        "ApaFoldSeqLeft" | "WrapApa" | "MutA" | "MutB"
-    )));
+    assert!(
+        !m.defs
+            .iter()
+            .any(|d| matches!(d.name.as_str(), "ApaFoldSeqLeft" | "WrapApa" | "MutA" | "MutB"))
+    );
     let sum_lambda = m.defs.iter().find(|d| d.name == "SumLambda").unwrap();
     match &sum_lambda.body.kind {
         ExprKind::Apply { callee, args } => {

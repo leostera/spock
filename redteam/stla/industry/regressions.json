@@ -6595,8 +6595,7 @@
       "module": "seaweed-block/docs/spec/SmartWALRecovery.tla",
       "config": "seaweed-block/docs/spec/cfg/S3_sw2_current_I2.cfg",
       "status": "witness-match",
-      "reference": 12,
-      "extended": true
+      "reference": 12
     },
     "ac2ad0e5c26aa33926b2": {
       "project": "seaweedfs/seaweedfs",
@@ -6803,8 +6802,7 @@
       "module": "seaweed-block/docs/spec/SmartWALRecovery.tla",
       "config": "seaweed-block/docs/spec/cfg/S3_sw_ordered_I1.cfg",
       "status": "witness-match",
-      "reference": 12,
-      "extended": true
+      "reference": 12
     },
     "3c9ea052f55bdc0d6b50": {
       "project": "seaweedfs/seaweedfs",
@@ -7421,6 +7419,50 @@
       "status": "replayed-witness",
       "reference": 12,
       "extended": true
+    },
+    "10f3c6573d0e5094b4e0": {
+      "project": "nvidia/hyperflare-inference",
+      "module": "verification/helios-lifecycle/Speculation.tla",
+      "config": "verification/helios-lifecycle/Speculation16.cfg",
+      "status": "clean-match",
+      "reference": 0,
+      "extended": true
+    },
+    "3696d30c5c0ad3711e61": {
+      "project": "microsoft/tlaplus-workshops",
+      "module": "BlockingQueueDebug.tla",
+      "config": "BlockingQueueDebug.cfg",
+      "status": "clean-match",
+      "reference": 0
+    },
+    "438e0606df4d9602360d": {
+      "project": "github/gh-aw",
+      "module": "specs/model-alias/ModelAliasDiscovery.tla",
+      "config": "specs/model-alias/ModelAliasDiscovery.cfg",
+      "status": "clean-match",
+      "reference": 0
+    },
+    "7e37e0400b4b2b29f0ae": {
+      "project": "nvidia/hyperflare-inference",
+      "module": "verification/helios-lifecycle/Speculation.tla",
+      "config": "verification/helios-lifecycle/Speculation.cfg",
+      "status": "clean-match",
+      "reference": 0
+    },
+    "cc64c93947dc242fbb2e": {
+      "project": "google/cybernetic-agent-governance-engine",
+      "module": "proof/LangGraphHarness.tla",
+      "config": "proof/LangGraphHarness.cfg",
+      "status": "clean-match",
+      "reference": 0,
+      "extended": true
+    },
+    "f07eebf51214980d520f": {
+      "project": "google/cybernetic-agent-governance-engine",
+      "module": "proof/LangGraphHarness.tla",
+      "config": "proof/LangGraphHarness_unguarded.cfg",
+      "status": "witness-match",
+      "reference": 12
     }
   }
 }

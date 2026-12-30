@@ -3792,7 +3792,8 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 }
             })
         };
-        let term_expr = if is_rec_call(rhs) {
+        let is_right_rec = is_rec_call(rhs);
+        let term_expr = if is_right_rec {
             lhs.as_ref()
         } else if is_rec_call(lhs) {
             rhs.as_ref()
@@ -3814,18 +3815,51 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         if !ok {
             return Ok(None);
         }
+        // Preserve evaluation order of fallible expressions:
+        // - `term <op> F(s - {x})` evaluates terms in ascending order before `base`; the loop
+        //   evaluates `base` first, so `base` must be infallible.
+        // - `F(s - {x}) <op> term` evaluates `base` then terms in descending order; the loop
+        //   runs in ascending order, so `term` must be infallible.
+        if is_right_rec {
+            if self.hoist.can_fail(base_expr) {
+                return Ok(None);
+            }
+        } else if self.hoist.can_fail(term_expr) {
+            return Ok(None);
+        }
         let mut sub = Scope::new(func.locals.len());
+        let mut arg_regs = Vec::with_capacity(args.len());
         let mut s_reg = 0;
         for (i, a) in args.iter().enumerate() {
             let r = self.expr(a, scope)?;
             if i == s_idx {
                 s_reg = r;
             }
+            arg_regs.push(r);
             sub.set(LocalId(i as u32), Bind::Reg(r));
         }
         let base_r = self.expr(base_expr.as_ref(), &mut sub)?;
         let acc = self.reg();
         self.emit(Inst::Move { dst: acc, src: base_r });
+
+        // For `Add`/`Mul`, track the saturating magnitude (`sum |t|` or `prod max(|t|, 1)`,
+        // base included). While it fits in `i64`, no evaluation order can overflow and the
+        // loop's result is exact; if it saturates (`-1`), fall back to the original `CallFn`.
+        let mag_guard = match op2 {
+            Op2::Add | Op2::Mul => {
+                let mag_op = if op2 == Op2::Add { Op2::AddMag } else { Op2::MulMag };
+                let init_w = Word::int(if op2 == Op2::Add { 0 } else { 1 });
+                let mag_init = self.konst(init_w);
+                let mag = self.op2(mag_op, mag_init, base_r);
+                let sentinel = self.konst(Word::int(-1));
+                let fallback = self.label();
+                let base_sat = self.op2(Op2::Eq, mag, sentinel);
+                self.emit(Inst::Test { cond: base_sat, when: true, to: fallback });
+                Some((mag_op, mag, sentinel, fallback))
+            }
+            _ => None,
+        };
+
         let it = self.code.iters;
         self.code.iters += 1;
         let s_dom = self.set_dom_of(args[s_idx].ty);
@@ -3837,10 +3871,26 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         self.emit(Inst::IterNext { it, dst: elem, done });
         sub.set(*x_local, Bind::Reg(elem));
         let t = self.expr(term_expr, &mut sub)?;
+        if let Some((mag_op, mag, sentinel, fallback)) = mag_guard {
+            let next_mag = self.op2(mag_op, mag, t);
+            self.emit(Inst::Move { dst: mag, src: next_mag });
+            let sat = self.op2(Op2::Eq, mag, sentinel);
+            self.emit(Inst::Test { cond: sat, when: true, to: fallback });
+        }
         let next_acc = self.op2(op2, acc, t);
         self.emit(Inst::Move { dst: acc, src: next_acc });
         self.emit(Inst::Jump { to: top });
         self.place(done);
+        if let Some((_, _, _, fallback)) = mag_guard {
+            let end = self.label();
+            self.emit(Inst::Jump { to: end });
+            self.place(fallback);
+            let func_idx = self.function_index(Subroutine { function: f, current: false });
+            let start = self.code.args.len() as u32;
+            self.code.args.extend(arg_regs);
+            self.emit(Inst::CallFn { func: func_idx, args: start, dst: acc });
+            self.place(end);
+        }
         Ok(Some(acc))
     }
 

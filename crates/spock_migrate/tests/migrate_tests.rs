@@ -685,10 +685,7 @@ Inv == x = 0 /\ PRED
     };
     let recursive = migrate("Fold(Plus, x, {1}) = 1");
     assert!(
-        recursive
-            .typecheck_errors
-            .iter()
-            .any(|e| e.to_ascii_lowercase().contains("fold")),
+        recursive.typecheck_errors.iter().any(|e| e.to_ascii_lowercase().contains("fold")),
         "{:?}",
         recursive.typecheck_errors
     );
@@ -698,4 +695,58 @@ Inv == x = 0 /\ PRED
     let nested = migrate("Apply(Plus, Apply(Plus, x)) = 2");
     assert!(nested.typecheck_errors.is_empty(), "{:?}", nested.typecheck_errors);
     assert_eq!(check_migrated(&nested.code).outcome, Outcome::Ok);
+}
+
+fn migrate_and_check(tla: &str, cfg: &str) -> (String, spock_engine::Report) {
+    let code = migrate_str(tla, Some(cfg), &MigrateOptions::default()).expect("migrates").code;
+    let report = check_migrated(&code);
+    (code, report)
+}
+
+#[test]
+fn migrate_named_record_of_extreme_integers_does_not_overflow() {
+    let tla = r#"
+---- MODULE ExtremeRecord ----
+EXTENDS Integers
+VARIABLE x
+Msg == [q : {0, 9223372036854775807}]
+Inv == x \in Msg
+Init == x = [q |-> 0]
+Next == x' = [q |-> 9223372036854775807]
+Spec == Init /\ [][Next]_x
+====
+"#;
+    let cfg = "SPECIFICATION Spec\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n";
+    let (code, report) = migrate_and_check(tla, cfg);
+    assert_eq!(report.outcome, spock_engine::Outcome::Ok, "{code}");
+    assert_eq!(report.distinct, 2, "{code}");
+
+    // The set has only its two ends, so a value between them breaks `Inv`.
+    let (code, report) =
+        migrate_and_check(&tla.replace("x' = [q |-> 9223372036854775807]", "x' = [q |-> 5]"), cfg);
+    assert!(
+        matches!(&report.outcome, spock_engine::Outcome::InvariantViolated { name, trace }
+            if name == "State::inv" && trace.len() == 2),
+        "{:?}\n{code}",
+        report.outcome
+    );
+}
+
+#[test]
+fn migrate_int_set_lit_extreme_values_does_not_overflow() {
+    let tla = r#"
+---- MODULE ExtremeIntSet ----
+EXTENDS Integers
+Big == {0, 9223372036854775807}
+VARIABLE x
+TypeOK == x \in Big
+Init == x = 0
+Next == x' = IF x = 0 THEN 9223372036854775807 ELSE 0
+Spec == Init /\ [][Next]_x
+====
+"#;
+    let cfg = "SPECIFICATION Spec\nINVARIANT TypeOK\n";
+    let (code, report) = migrate_and_check(tla, cfg);
+    assert_eq!(report.outcome, spock_engine::Outcome::Ok, "{code}");
+    assert_eq!(report.distinct, 2, "{code}");
 }

@@ -372,11 +372,8 @@ fn explore_here(program: &Program, options: &GraphOptions) -> Result<ExploredGra
                         return Ok(false);
                     }
                     let idx = state_words.len() as u32;
-                    let action = compiled
-                        .code
-                        .sites
-                        .get(emit.site as usize)
-                        .map(|s| ActionId(s.action));
+                    let action =
+                        compiled.code.sites.get(emit.site as usize).map(|s| ActionId(s.action));
                     seen.insert(key, idx);
                     state_words.push(succ.to_vec());
                     state_depth.push(cur_depth + 1);
@@ -461,7 +458,8 @@ fn explore_here(program: &Program, options: &GraphOptions) -> Result<ExploredGra
                     Some(term) => match checks.holds(&mut heap, &term.entry, &cur, None) {
                         Ok(b) => b,
                         Err(e) => {
-                            let err_msg = format!("evaluating terminal {}: {}", term.name, e.message);
+                            let err_msg =
+                                format!("evaluating terminal {}: {}", term.name, e.message);
                             if let Some(prior) = prior_violation_summary(
                                 &compiled,
                                 &assumptions_failed,

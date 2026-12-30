@@ -150,6 +150,10 @@ pub(crate) enum Op2 {
     /// Single-payload constructor `ctor(payload)`: packs unboxed `SmallCtor1` inline when
     /// eligible, falling back to interned `Kind::Data`.
     Ctor1,
+    /// Saturating magnitude sum `a + |b|` in `0..=i64::MAX`, or `-1` on overflow. Never errors.
+    AddMag,
+    /// Saturating magnitude product `a * max(|b|, 1)` in `1..=i64::MAX`, or `-1` on overflow. Never errors.
+    MulMag,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -104,9 +104,8 @@ pub(crate) fn plan(program: &Program) -> Vec<PorStepPlan> {
         let mut can_err = false;
         let mut seen_a = HashSet::new();
         analyzer.step_rw(arm, &state_locals, &mut r, &mut w, &mut can_err, &mut seen_a);
-        // Any write to a Range or Nat field could raise a TypeViolation at runtime unless
-        // excluded; conservatively mark as error-capable unless proven in-bounds (Range writes
-        // that aren't simple constants/saturating increments set can_err in step_rw).
+        // can_err covers evaluation (including ToNat). Declared field bounds are
+        // checked on emitted states, not on intermediate action results.
         let inv = (w & obs_reads) == 0 && !can_err && w != 0;
         reads.push(r);
         writes.push(w);
@@ -643,6 +642,9 @@ impl<'p> MaskAnalyzer<'p> {
                             *writes |= 1u64 << i.min(63);
                             for ps in rest {
                                 if let PathStep::Index(ix) = ps {
+                                    // The update itself can fail even if computing the index
+                                    // cannot. Keep ghost reads in the enabling closure.
+                                    *can_err = true;
                                     self.expr_reads(ix, state_locals, reads, can_err, seen_fns);
                                 }
                             }

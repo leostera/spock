@@ -5,7 +5,9 @@ use std::{
     process::ExitCode,
 };
 
-use spock_diff::{DEFAULT_MAX_STATES, DiffOptions, diff_git, diff_pair_paths, format_human, worst_exit_code};
+use spock_diff::{
+    DEFAULT_MAX_STATES, DiffOptions, diff_git, diff_pair_paths, format_human, worst_exit_code,
+};
 
 /// Exit code for CLI usage errors.
 const USAGE_ERROR: u8 = 2;
@@ -49,9 +51,7 @@ pub struct DiffArgs {
 }
 
 fn is_cfg(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("cfg"))
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cfg"))
 }
 
 struct PairArgs<'a> {

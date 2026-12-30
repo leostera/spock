@@ -588,10 +588,8 @@ fn expand_single_instance(
                 nd.params = new_params;
                 to_emit.push((prefixed, nd));
             } else {
-                sub_map.insert(
-                    d.name.clone(),
-                    Expr::new(ExprKind::Ident(prefixed.clone()), d.span),
-                );
+                sub_map
+                    .insert(d.name.clone(), Expr::new(ExprKind::Ident(prefixed.clone()), d.span));
                 alias_renames.insert((alias.clone(), d.name.clone()), prefixed.clone());
                 to_emit.push((prefixed, d.clone()));
             }
@@ -628,12 +626,7 @@ fn expand_single_instance(
         added_defs.push(d);
     }
 
-    Ok(ExpandedInstance {
-        defs: added_defs,
-        alias_renames,
-        param_inst_renames,
-        alias_expr_renames,
-    })
+    Ok(ExpandedInstance { defs: added_defs, alias_renames, param_inst_renames, alias_expr_renames })
 }
 
 fn collect_all_idents(expr: &Expr, out: &mut HashSet<String>) {
@@ -669,7 +662,12 @@ fn expand_let_instances_in_expr(
                 || !param_inst_renames.is_empty()
                 || !alias_expr_renames.is_empty()
             {
-                rewrite_alias_refs(&ld.body, &alias_renames, &param_inst_renames, &alias_expr_renames)
+                rewrite_alias_refs(
+                    &ld.body,
+                    &alias_renames,
+                    &param_inst_renames,
+                    &alias_expr_renames,
+                )
             } else {
                 ld.body.clone()
             };
@@ -821,14 +819,8 @@ fn expand_aliased_instances_rec(
             continue;
         }
         let sub = load_instance_module(&inst.module, &merged.name, dir, visited)?;
-        let expanded = expand_single_instance(
-            inst,
-            &sub,
-            &parent_consts,
-            &parent_vars,
-            &parent_defs,
-            false,
-        )?;
+        let expanded =
+            expand_single_instance(inst, &sub, &parent_consts, &parent_vars, &parent_defs, false)?;
         alias_renames.extend(expanded.alias_renames);
         param_inst_renames.extend(expanded.param_inst_renames);
         added_defs.extend(expanded.defs);
@@ -838,12 +830,20 @@ fn expand_aliased_instances_rec(
     if !alias_renames.is_empty() || !param_inst_renames.is_empty() {
         // Rewrite `Alias!Op`, `Alias!Op(args)`, and parameterized `Alias(a)!Op` in existing defs.
         for d in &mut merged.defs {
-            d.body =
-                rewrite_alias_refs(&d.body, &alias_renames, &param_inst_renames, &empty_expr_renames);
+            d.body = rewrite_alias_refs(
+                &d.body,
+                &alias_renames,
+                &param_inst_renames,
+                &empty_expr_renames,
+            );
         }
         for a in &mut merged.assumes {
-            a.expr =
-                rewrite_alias_refs(&a.expr, &alias_renames, &param_inst_renames, &empty_expr_renames);
+            a.expr = rewrite_alias_refs(
+                &a.expr,
+                &alias_renames,
+                &param_inst_renames,
+                &empty_expr_renames,
+            );
         }
     }
     if !added_defs.is_empty() {
@@ -1103,8 +1103,11 @@ pub fn inline_primed_arg_calls(module: &mut TlaModule, cfg: &crate::cfg::TlcConf
             (d.name.clone(), (d.clone(), primes_formal))
         })
         .collect();
+    // An action passed as an operator argument must bind the same
+    // successor as its caller, including through a named helper.
+    let action_argument = crate::infer::action_argument(module);
     for d in &mut module.defs {
-        d.body = expand_primed_arg_calls(&d.body, &op_defs, &overrides, 0);
+        d.body = expand_primed_arg_calls(&d.body, &op_defs, &overrides, &action_argument, 0);
     }
     specialize_recursive_witnesses(module);
 }
@@ -1323,6 +1326,7 @@ fn expand_primed_arg_calls(
     expr: &Expr,
     op_defs: &HashMap<String, (OpDef, bool)>,
     overrides: &HashMap<String, String>,
+    action_argument: &impl Fn(&Expr) -> bool,
     depth: usize,
 ) -> Expr {
     if depth > 8 {
@@ -1332,7 +1336,7 @@ fn expand_primed_arg_calls(
     if let ExprKind::Let { defs, body } = &expr.kind
         && defs.is_empty()
     {
-        return expand_primed_arg_calls(body, op_defs, overrides, depth);
+        return expand_primed_arg_calls(body, op_defs, overrides, action_argument, depth);
     }
     if let ExprKind::Apply { callee, args } = &expr.kind
         && let ExprKind::Ident(fname) = &callee.kind
@@ -1343,7 +1347,7 @@ fn expand_primed_arg_calls(
             // containing a prime can duplicate the entire argument tree on
             // every self-call. The emitter resolves primes at the call site.
             && !def.is_recursive
-            && (*primes_formal || args.iter().any(crate::action::expr_has_prime))
+            && (*primes_formal || args.iter().any(action_argument))
             && def.params.len() == args.len()
             && def.params.iter().all(|p| p.arity == 0)
         {
@@ -1351,14 +1355,16 @@ fn expand_primed_arg_calls(
             for (p, a) in def.params.iter().zip(args.iter()) {
                 val_map.insert(
                     p.name.clone(),
-                    expand_primed_arg_calls(a, op_defs, overrides, depth + 1),
+                    expand_primed_arg_calls(a, op_defs, overrides, action_argument, depth + 1),
                 );
             }
             let subst = crate::action::subst_expr(&def.body, &val_map);
-            return expand_primed_arg_calls(&subst, op_defs, overrides, depth + 1);
+            return expand_primed_arg_calls(&subst, op_defs, overrides, action_argument, depth + 1);
         }
     }
-    map_expr_children(expr, &|c| expand_primed_arg_calls(c, op_defs, overrides, depth))
+    map_expr_children(expr, &|c| {
+        expand_primed_arg_calls(c, op_defs, overrides, action_argument, depth)
+    })
 }
 
 /// Inline non-recursive parameterized `LET F(x, y) == body IN tail` operator definitions
@@ -2453,10 +2459,7 @@ fn rewrite_aliased_selector(
     let renamed = renames.get(&(alias.clone(), name.join("_")))?;
     let mut new_prefix = vec![renamed.clone()];
     new_prefix.extend(selectors);
-    Some(Expr::new(
-        ExprKind::ModuleRef { prefix: new_prefix, op: Box::new(op.clone()) },
-        span,
-    ))
+    Some(Expr::new(ExprKind::ModuleRef { prefix: new_prefix, op: Box::new(op.clone()) }, span))
 }
 
 fn rewrite_alias_refs(
@@ -2576,8 +2579,12 @@ fn rewrite_alias_refs(
                     {
                         let mut new_args = inst_args;
                         for a in args {
-                            new_args
-                                .push(rewrite_alias_refs(a, renames, param_renames, expr_renames));
+                            new_args.push(rewrite_alias_refs(
+                                a,
+                                renames,
+                                param_renames,
+                                expr_renames,
+                            ));
                         }
                         return Expr::new(
                             ExprKind::Apply {

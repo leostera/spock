@@ -29,35 +29,75 @@ fn rows(stdout: &str) -> Vec<serde_json::Value> {
     stdout.lines().map(|line| serde_json::from_str(line).expect("a JSON line")).collect()
 }
 
-/// Ignore only the elapsed times: JSON's top-level `seconds`, or a human report's `N s`.
-/// Model evidence (including decimal numbers) and assessment fields must stay identical.
+/// Normalize timing fields only at the report level. Model data and state counts
+/// must stay identical, including nested JSON fields with timing-like names.
 fn without_timings(text: &str) -> String {
     text.lines()
         .map(|line| {
             if let Ok(mut row) = serde_json::from_str::<serde_json::Value>(line)
                 && let Some(row) = row.as_object_mut()
             {
-                row.remove("seconds");
+                for key in ["seconds", "ms", "elapsed_ms", "jit_ms", "bfs_ms"] {
+                    row.remove(key);
+                }
+                if row.get("kind").and_then(serde_json::Value::as_str) == Some("note")
+                    && let Some(serde_json::Value::String(message)) = row.get_mut("message")
+                {
+                    *message = normalize_time_units(message);
+                }
                 return serde_json::to_string(row).unwrap();
             }
-            let mut rest = line;
-            let mut out = String::new();
-            while let Some(end) = rest.find(" s") {
-                let start = rest[..end]
-                    .rfind(|c: char| !c.is_ascii_digit() && c != '.')
-                    .map_or(0, |i| i + 1);
-                out.push_str(&rest[..start]);
-                if start < end {
-                    out.push('#');
-                }
-                out.push_str(" s");
-                rest = &rest[end + 2..];
-            }
-            out.push_str(rest);
-            out
+
+            normalize_time_units(line)
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn normalize_time_units(line: &str) -> String {
+    let mut out = String::new();
+    let mut copied = 0;
+    for (end, _) in line.match_indices(' ') {
+        let unit = line[end + 1..].split(|c: char| !c.is_alphabetic()).next().unwrap();
+        if !matches!(unit, "s" | "ms" | "us" | "µs" | "ns") {
+            continue;
+        }
+        let before = &line[copied..end];
+        let prefix = before.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        if !before.ends_with(|c: char| c.is_ascii_digit())
+            || prefix.ends_with(char::is_alphanumeric)
+        {
+            continue;
+        }
+        out.push_str(prefix);
+        out.push('#');
+        copied = end;
+    }
+    out.push_str(&line[copied..]);
+    out
+}
+
+#[test]
+fn without_timings_preserves_gpu_details_and_model_evidence() {
+    let first = "spock: checked on Metal GPU (1 word, 3b ints, jit 7.1 ms, bfs 9.2 ms)";
+    let second = "spock: checked on Metal GPU (1 word, 3b ints, jit 4.9 ms, bfs 10.4 ms)";
+    let note = |message: &str| {
+        serde_json::json!({"kind": "note", "message": message, "model": "fixed"}).to_string()
+    };
+    assert_eq!(without_timings(first), without_timings(second));
+    assert_eq!(without_timings(&note(first)), without_timings(&note(second)));
+    assert_eq!(
+        without_timings(first),
+        "spock: checked on Metal GPU (1 word, 3b ints, jit # ms, bfs # ms)"
+    );
+    assert_eq!(
+        without_timings("42 states, 3 steps (0.01 s) 25 us 9 ns\nx = 3.14"),
+        "42 states, 3 steps (# s) # us # ns\nx = 3.14"
+    );
+    assert_eq!(
+        without_timings(r#"{"ms":1,"seconds":2.1,"elapsed_ms":5,"trace":[{"ms":3,"seconds":8}]}"#),
+        r#"{"trace":[{"ms":3,"seconds":8}]}"#
+    );
 }
 
 const SUITE_SPEC: &str = "const FIX: Bool;
