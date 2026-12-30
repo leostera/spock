@@ -6967,7 +6967,42 @@ fn _tla_int_to_string(n: Int) -> String {
     }
 
     fn emit_expr(&mut self, expr: &Expr, scope: &Scope, expected: Option<&Ty>) -> String {
+        // Inline 0-arg polymorphic pure operators (e.g. `EmptyF == [x \in {} |-> 42]`) directly
+        // with the call site's expected type so each use gets its own concrete typing without
+        // double-wrapping.
+        if let ExprKind::Ident(name) = &expr.kind
+            && !scope.locals.contains_key(name)
+            && !self.env.cfg_overrides.contains_key(name)
+            && let Some(&d) = self.defs.get(name.as_str())
+            && d.params.is_empty()
+            && !d.is_recursive
+            && (self.env.polymorphic_ops.contains(name)
+                || matches!(
+                    &d.body.kind,
+                    ExprKind::FuncLit { bounds, .. }
+                        if bounds.iter().any(|b| matches!(&b.domain.kind, ExprKind::SetLit(xs) if xs.is_empty()))
+                ))
+        {
+            return format!("({})", self.emit_expr(&d.body, scope, expected));
+        }
         let raw = self.emit_expr_inner(expr, scope, expected);
+        // `emit_apply` already inlines polymorphic / init-context state-reading ops by
+        // calling `self.emit_expr(&inlined, scope, expected)`, so their result already
+        // satisfies `expected` and must not be wrapped a second time here.
+        let inlined_with_expected = matches!(
+            &expr.kind,
+            ExprKind::Apply { callee, args }
+                if matches!(&callee.kind, ExprKind::Ident(fname)
+                    if !scope.locals.contains_key(fname)
+                        && !self.env.cfg_overrides.contains_key(fname)
+                        && (self.env.polymorphic_ops.contains(fname)
+                            || (!scope.in_state_method
+                                && self.env.ops.get(fname).is_some_and(|s| s.uses_state && !s.is_action)))
+                        && self.defs.get(fname.as_str()).is_some_and(|d| d.params.len() == args.len() && !d.is_recursive))
+        );
+        if inlined_with_expected {
+            return raw;
+        }
         // 1. Disjoint Sum wrapping/unwrapping (`expected = Ty::Sum(sn)` vs concrete variant type `T`,
         //    Sum-subset coercion `DictVal -> RetVal`, or `expected = T` vs `Ty::Sum(sn)`).
         // Branches already receive the expected sum type. Wrapping the
@@ -7006,7 +7041,7 @@ fn _tla_int_to_string(n: Int) -> String {
             && raw != "None"
             && !raw.starts_with("Some(")
         {
-            let gty = self.guess_expr_ty(expr, scope);
+            let gty = self.guess_expr_ty(expr, scope).or_else(|| scalar_syntax(expr));
             if let Some(Ty::Sum(s2)) = &gty
                 && s2 != sn
                 && let Some(sd2) = self.env.sums.get(s2)
@@ -7087,7 +7122,8 @@ fn _tla_int_to_string(n: Int) -> String {
                 || raw.starts_with("Some(");
             if !already_option {
                 if let Ty::Sum(sum_name) = opt_inner.as_ref()
-                    && let Some(got_ty) = self.guess_expr_ty(expr, scope)
+                    && let Some(got_ty) =
+                        self.guess_expr_ty(expr, scope).or_else(|| scalar_syntax(expr))
                     && !matches!(got_ty, Ty::Sum(_))
                     && let Some((ctor, _)) = self.env.find_sum_variant(sum_name, &got_ty)
                 {
@@ -7509,33 +7545,59 @@ fn _tla_int_to_string(n: Int) -> String {
                         && matches!(dlo.kind, ExprKind::Int(1))
                         && matches!(&dhi.kind, ExprKind::Ident(x) if x == nvar)
                     {
-                        let bounds_lo_hi: Option<(Option<String>, String)> = match &bounds[0]
+                        enum SeqLenFilter {
+                            AllUpTo,
+                            MinLen(String),
+                            InSet(String),
+                        }
+                        let bounds_spec: Option<(SeqLenFilter, String)> = match &bounds[0]
                             .domain
                             .kind
                         {
                             ExprKind::Infix(InfixOp::Range, lo_e, hi_e) => {
-                                let lo = if matches!(lo_e.kind, ExprKind::Int(0)) {
-                                    None
+                                let filter = if matches!(lo_e.kind, ExprKind::Int(0)) {
+                                    SeqLenFilter::AllUpTo
                                 } else {
-                                    Some(self.emit_expr(lo_e, scope, Some(&Ty::Int)))
+                                    SeqLenFilter::MinLen(self.emit_expr(lo_e, scope, Some(&Ty::Int)))
                                 };
-                                Some((lo, self.emit_expr(hi_e, scope, Some(&Ty::Int))))
+                                Some((filter, self.emit_expr(hi_e, scope, Some(&Ty::Int))))
+                            }
+                            ExprKind::SetLit(elems)
+                                if !elems.is_empty()
+                                    && elems
+                                        .iter()
+                                        .all(|e| matches!(e.kind, ExprKind::Int(v) if v >= 0)) =>
+                            {
+                                let max_n = elems
+                                    .iter()
+                                    .filter_map(|e| match e.kind {
+                                        ExprKind::Int(v) => Some(v),
+                                        _ => None,
+                                    })
+                                    .max()
+                                    .unwrap_or(0);
+                                let set_s = self.emit_expr(&bounds[0].domain, scope, None);
+                                Some((SeqLenFilter::InSet(set_s), max_n.to_string()))
                             }
                             ExprKind::NatSet => {
                                 if let Some(Ty::Range { lo, hi, inclusive }) =
                                     &self.env.nat_override
                                 {
-                                    let lo_opt = if lo == "0" { None } else { Some(lo.clone()) };
+                                    let filter = if lo == "0" {
+                                        SeqLenFilter::AllUpTo
+                                    } else {
+                                        SeqLenFilter::MinLen(lo.clone())
+                                    };
                                     let hi_s =
                                         if *inclusive { hi.clone() } else { format!("({hi} - 1)") };
-                                    Some((lo_opt, hi_s))
+                                    Some((filter, hi_s))
                                 } else {
                                     None
                                 }
                             }
                             _ => None,
                         };
-                        if let Some((lo_opt, hi_s)) = bounds_lo_hi {
+                        if let Some((filter, hi_s)) = bounds_spec {
                             let elem_ty_str = match self.guess_expr_ty(codomain, scope) {
                                 Some(Ty::Set(et)) => et.render(),
                                 _ => match expected {
@@ -7553,12 +7615,15 @@ fn _tla_int_to_string(n: Int) -> String {
                                 .or_insert_with(|| format!("_seqs_upto_{idx}"))
                                 .clone();
                             let s_str = self.emit_set_value(codomain, scope);
-                            if let Some(lo_s) = lo_opt {
-                                return format!(
+                            return match filter {
+                                SeqLenFilter::AllUpTo => format!("{helper}({s_str}, {hi_s})"),
+                                SeqLenFilter::MinLen(lo_s) => format!(
                                     "{{ _s for _s in {helper}({s_str}, {hi_s}) if _s.len() >= {lo_s} }}"
-                                );
-                            }
-                            return format!("{helper}({s_str}, {hi_s})");
+                                ),
+                                SeqLenFilter::InSet(set_s) => format!(
+                                    "{{ _s for _s in {helper}({s_str}, {hi_s}) if (_s.len() in {set_s}) }}"
+                                ),
+                            };
                         }
                     }
                     let s = self.emit_expr(rhs, scope, None);
@@ -11074,14 +11139,39 @@ fn _tla_int_to_string(n: Int) -> String {
                 let sym = if matches!(op, InfixOp::Eq) { "==" } else { "!=" };
                 return format!("{ls} {sym} {rs}");
             }
-            // Model value compared against a collection (`a = {1, 2}`): always unequal in TLA+,
-            // while still evaluating both operands to preserve demanded runtime errors.
+            // Model value compared against a collection (`a = {1, 2}`), or a non-empty tuple
+            // compared against a Sum whose variants cannot hold a tuple/sequence/map (e.g.
+            // record-only `DataMsgVal`): always unequal in TLA+, while still evaluating both
+            // operands to preserve demanded runtime errors.
             if let (Some(lt), Some(rt)) = (&lty, &rty) {
+                let sum_disjoint_from_tuple = |sum_name: &str| -> bool {
+                    self.env.sums.get(sum_name).is_some_and(|sd| {
+                        !sd.variants.is_empty()
+                            && sd.variants.iter().all(|(_, vt)| {
+                                !matches!(
+                                    vt,
+                                    Ty::Tuple(_)
+                                        | Ty::Seq(_)
+                                        | Ty::Map(_, _)
+                                        | Ty::Sum(_)
+                                        | Ty::Option(_)
+                                        | Ty::Unknown(_)
+                                        | Ty::Var(_)
+                                )
+                            })
+                    })
+                };
                 let atom_vs_coll = (matches!(lt, Ty::Atom(_))
                     && matches!(rt, Ty::Set(_) | Ty::Seq(_) | Ty::Tuple(_) | Ty::Map(_, _)))
                     || (matches!(rt, Ty::Atom(_))
                         && matches!(lt, Ty::Set(_) | Ty::Seq(_) | Ty::Tuple(_) | Ty::Map(_, _)));
-                if atom_vs_coll {
+                let tuple_vs_disjoint_sum = match (lt, rt) {
+                    (Ty::Tuple(ts), Ty::Sum(sn)) | (Ty::Sum(sn), Ty::Tuple(ts)) => {
+                        !ts.is_empty() && sum_disjoint_from_tuple(sn)
+                    }
+                    _ => false,
+                };
+                if atom_vs_coll || tuple_vs_disjoint_sum {
                     let ls = self.emit_expr(lhs, scope, None);
                     let rs = self.emit_expr(rhs, scope, None);
                     let ans = if matches!(op, InfixOp::Eq) { "false" } else { "true" };

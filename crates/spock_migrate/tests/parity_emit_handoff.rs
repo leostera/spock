@@ -375,3 +375,90 @@ Inv == out \in {0, 11}
         spock.len()
     );
 }
+
+#[test]
+fn union_seq_set_literal_lengths_emits_filtered_seqs_upto() {
+    let tla = r#"
+---- MODULE UnionSeqSetLit ----
+EXTENDS Naturals, Sequences
+VARIABLE s
+
+Init == s \in UNION { [1..n -> {1, 2}] : n \in {0, 2} }
+Next == UNCHANGED s
+Inv == Len(s) \in {0, 2}
+====
+"#;
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+    // 1 empty sequence + 2^2 = 4 length-2 sequences = 5 distinct states.
+    check_exact_ok(tla, cfg, 5);
+}
+
+#[test]
+fn zero_arg_polymorphic_empty_map_op_inlines_per_call_site() {
+    let tla = r#"
+---- MODULE ZeroArgEmptyF ----
+EXTENDS Naturals, TLC
+VARIABLE m1, m2
+
+EmptyF == [x \in {} |-> 42]
+TypeOK ==
+    /\ m1 \in [{"a"} -> 0..1] \cup {EmptyF}
+    /\ m2 \in [{1} -> BOOLEAN] \cup {EmptyF}
+Init == m1 = EmptyF /\ m2 = EmptyF
+Next ==
+    \/ /\ m1 = EmptyF
+       /\ m1' = [k \in {"a"} |-> 1]
+       /\ m2' = [k \in {1} |-> TRUE]
+    \/ /\ m1 /= EmptyF
+       /\ UNCHANGED <<m1, m2>>
+Inv == DOMAIN m1 \subseteq {"a"} /\ DOMAIN m2 \subseteq {1}
+====
+"#;
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT TypeOK\nINVARIANT Inv\n";
+    check_exact_ok(tla, cfg, 2);
+}
+
+#[test]
+fn inlined_state_op_in_option_sum_field_does_not_double_wrap() {
+    let tla = r#"
+---- MODULE InlinedOptSum ----
+EXTENDS Naturals
+CONSTANT Nil
+VARIABLE base, msg
+
+Helper(v) == base + v
+TypeOK ==
+    /\ base \in 1..2
+    /\ msg \in [dest : (1..3) \cup {"all", Nil}]
+Init ==
+    /\ base = 1
+    /\ msg = [dest |-> Helper(1)]
+Next ==
+    \/ /\ msg' = [dest |-> Nil] /\ UNCHANGED base
+    \/ /\ msg' = [dest |-> "all"] /\ UNCHANGED base
+    \/ UNCHANGED <<base, msg>>
+Inv == base = 1
+====
+"#;
+    let cfg = "CONSTANT Nil = Nil\nINIT Init\nNEXT Next\nINVARIANT TypeOK\nINVARIANT Inv\n";
+    check_exact_ok(tla, cfg, 3);
+}
+
+#[test]
+fn tuple_compared_against_disjoint_record_sum_is_false() {
+    let tla = r#"
+---- MODULE TupleVsDisjointSum ----
+EXTENDS Naturals
+VARIABLE x
+
+TypeOK == x \in ([a : 1..2] \cup [b : BOOLEAN])
+Init == x = [a |-> 1]
+Next ==
+    \/ x' = [b |-> TRUE]
+    \/ UNCHANGED x
+Inv == <<1, 2>> /= x /\ ~(x = <<1, 2>>)
+====
+"#;
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT TypeOK\nINVARIANT Inv\n";
+    check_exact_ok(tla, cfg, 2);
+}
