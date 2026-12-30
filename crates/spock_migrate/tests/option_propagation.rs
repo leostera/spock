@@ -23,11 +23,7 @@ TypeOK == /\ log \in [Server -> Seq(Entry)]
     let cfg = "CONSTANTS\n  s1 = s1\n  s2 = s2\n  Nil = Nil\n  Server = {s1, s2}\n  Value = {}\nINIT Init\nNEXT Next\nINVARIANT TypeOK\n";
     let m = migrate_str(source, Some(cfg), &MigrateOptions::default()).unwrap();
     assert!(m.typecheck_errors.is_empty(), "{:?}\n{}", m.typecheck_errors, m.code);
-    assert!(
-        !m.code.contains("Option<Option<"),
-        "nested Option emitted:\n{}",
-        m.code
-    );
+    assert!(!m.code.contains("Option<Option<"), "nested Option emitted:\n{}", m.code);
     let p = spock_types::load("empty_opt_set.spock", &m.code, None).unwrap();
     let r = check(&p, &Options { workers: 1, ..Options::exact() });
     assert_eq!(r.outcome, Outcome::Ok);
@@ -57,11 +53,7 @@ Next == \E t \in Threads :
     let cfg = "CONSTANTS\n  t1 = t1\n  t2 = t2\n  None = None\n  Threads = {t1, t2}\nINIT Init\nNEXT Next\n";
     let m = migrate_str(source, Some(cfg), &MigrateOptions::default()).unwrap();
     assert!(m.typecheck_errors.is_empty(), "{:?}\n{}", m.typecheck_errors, m.code);
-    assert!(
-        !m.code.contains("Map<Option<"),
-        "map key polluted to Option:\n{}",
-        m.code
-    );
+    assert!(!m.code.contains("Map<Option<"), "map key polluted to Option:\n{}", m.code);
     let p = spock_types::load("opt_key_guard.spock", &m.code, None).unwrap();
     let r = check(&p, &Options { workers: 1, ..Options::exact() });
     assert_eq!(r.outcome, Outcome::Ok);

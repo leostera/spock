@@ -498,11 +498,7 @@ impl Solver {
     }
 
     fn wrap_option(&self, ty: Ty) -> Ty {
-        if matches!(self.resolve_head(&ty), Ty::Option(_)) {
-            ty
-        } else {
-            Ty::Option(Box::new(ty))
-        }
+        if matches!(self.resolve_head(&ty), Ty::Option(_)) { ty } else { Ty::Option(Box::new(ty)) }
     }
 
     fn resolve_depth(&self, ty: &Ty, depth: usize) -> Ty {
@@ -519,11 +515,7 @@ impl Solver {
             ),
             Ty::Option(t) => {
                 let inner = self.resolve_depth(t, depth + 1);
-                if matches!(inner, Ty::Option(_)) {
-                    inner
-                } else {
-                    Ty::Option(Box::new(inner))
-                }
+                if matches!(inner, Ty::Option(_)) { inner } else { Ty::Option(Box::new(inner)) }
             }
             Ty::Tuple(ts) => {
                 Ty::Tuple(ts.iter().map(|t| self.resolve_depth(t, depth + 1)).collect())
@@ -1306,8 +1298,7 @@ fn infer_layout(
                     || args.iter().any(|a| expr_mentions_str(a, target))
             }
             ExprKind::FuncApply { base, args } => {
-                expr_mentions_str(base, target)
-                    || args.iter().any(|a| expr_mentions_str(a, target))
+                expr_mentions_str(base, target) || args.iter().any(|a| expr_mentions_str(a, target))
             }
             ExprKind::Except { base, updates } => {
                 expr_mentions_str(base, target)
@@ -1443,9 +1434,10 @@ fn infer_layout(
             && (is_std_sentinel_name(&def.name)
                 || (def.name.starts_with("No")
                     && def.name.as_bytes().get(2).is_some_and(u8::is_ascii_uppercase)))
-            && !cfg.constants.iter().any(|c| {
-                matches!(&c.kind, AssignKind::Value(v) if cfg_val_mentions_str(v, s))
-            })
+            && !cfg
+                .constants
+                .iter()
+                .any(|c| matches!(&c.kind, AssignKind::Value(v) if cfg_val_mentions_str(v, s)))
             && !module
                 .defs
                 .iter()
@@ -1788,9 +1780,9 @@ fn infer_layout(
                         const TAGS: &[&str] = &["type", "kind", "tag", "mtype"];
                         TAGS.iter().any(|tag| {
                             comp.iter().all(|sn| {
-                                env.structs.get(sn).is_some_and(|sd| {
-                                    sd.fields.iter().any(|(fk, _)| fk == tag)
-                                })
+                                env.structs
+                                    .get(sn)
+                                    .is_some_and(|sd| sd.fields.iter().any(|(fk, _)| fk == tag))
                             })
                         })
                     };
@@ -1854,14 +1846,12 @@ fn infer_layout(
                                         *ft = union.clone();
                                         reset_needed = true;
                                     }
-                                    Ty::Seq(el)
-                                        if matches!(el.as_ref(), Ty::Struct(sn) if comp.contains(sn)) =>
+                                    Ty::Seq(el) if matches!(el.as_ref(), Ty::Struct(sn) if comp.contains(sn)) =>
                                     {
                                         *ft = Ty::Seq(Box::new(union.clone()));
                                         reset_needed = true;
                                     }
-                                    Ty::Set(el)
-                                        if matches!(el.as_ref(), Ty::Struct(sn) if comp.contains(sn)) =>
+                                    Ty::Set(el) if matches!(el.as_ref(), Ty::Struct(sn) if comp.contains(sn)) =>
                                     {
                                         *ft = Ty::Set(Box::new(union.clone()));
                                         reset_needed = true;
@@ -1970,7 +1960,8 @@ fn infer_layout(
                     .structs
                     .iter()
                     .find_map(|(sn, sd)| {
-                        let sk: BTreeSet<&str> = sd.fields.iter().map(|(k, _)| k.as_str()).collect();
+                        let sk: BTreeSet<&str> =
+                            sd.fields.iter().map(|(k, _)| k.as_str()).collect();
                         (sk == fkeys).then(|| sn.clone())
                     })
                     .or_else(|| {
@@ -3455,9 +3446,7 @@ fn has_dynamic_tag_record_lit(
                 if rfs.len() == keys.len()
                     && rfs.iter().map(|(k, _)| k.as_str()).collect::<BTreeSet<_>>() == *keys
                     && tag_fields.iter().all(|tf| {
-                        rfs.iter()
-                            .find(|(k, _)| k == tf)
-                            .is_some_and(|(_, v)| !is_static_str(v))
+                        rfs.iter().find(|(k, _)| k == tf).is_some_and(|(_, v)| !is_static_str(v))
                     })
                 {
                     return true;
@@ -3468,8 +3457,7 @@ fn has_dynamic_tag_record_lit(
                 walk(x, keys, tag_fields, is_static_str)
             }
             ExprKind::Infix(_, a, b) => {
-                walk(a, keys, tag_fields, is_static_str)
-                    || walk(b, keys, tag_fields, is_static_str)
+                walk(a, keys, tag_fields, is_static_str) || walk(b, keys, tag_fields, is_static_str)
             }
             ExprKind::ConjList(xs)
             | ExprKind::DisjList(xs)
@@ -4203,8 +4191,10 @@ fn type_from_set_expr(
                         let sfields: Vec<(String, Ty)> =
                             fts.into_iter().map(|(k, t)| (k, solver.resolve(&t))).collect();
                         solver.literal_structs.insert(sname.clone());
-                        env.structs
-                            .insert(sname.clone(), StructDef { name: sname.clone(), fields: sfields });
+                        env.structs.insert(
+                            sname.clone(),
+                            StructDef { name: sname.clone(), fields: sfields },
+                        );
                         Ty::Struct(sname)
                     }
                     ExprKind::SetLit(_) => {
@@ -4370,9 +4360,7 @@ fn type_from_set_expr(
                                 .get(n)
                                 .cloned()
                                 .or_else(|| env.consts.get(n).map(|ci| ci.ty.clone()))
-                                .or_else(|| {
-                                    env.atom_members.get(n).map(|at| Ty::Atom(at.clone()))
-                                })
+                                .or_else(|| env.atom_members.get(n).map(|at| Ty::Atom(at.clone())))
                                 .unwrap_or_else(|| solver.fresh()),
                             ExprKind::Str(s) => env
                                 .resolve_enum_lit(s, None)
@@ -6150,14 +6138,14 @@ fn infer_expr(
                 if !field_upgrades.is_empty() {
                     if let Some(sd_mut) = env.structs.get_mut(&sname) {
                         for (fk, new_ty) in field_upgrades {
-                            if let Some((_, slot)) = sd_mut.fields.iter_mut().find(|(k, _)| k == &fk)
+                            if let Some((_, slot)) =
+                                sd_mut.fields.iter_mut().find(|(k, _)| k == &fk)
                             {
                                 *slot = new_ty;
                             }
                         }
                     }
-                    env.set_def_types
-                        .retain(|_, ty| !matches!(ty, Ty::Struct(sn) if sn == &sname));
+                    env.set_def_types.retain(|_, ty| !matches!(ty, Ty::Struct(sn) if sn == &sname));
                 }
                 return Ty::Struct(sname);
             }
@@ -6295,9 +6283,9 @@ fn infer_expr(
                                                 stdef.fields.iter_mut().find(|(k, _)| k == field)
                                         {
                                             *slot = joined.clone();
-                                            env.set_def_types.retain(|_, ty| {
-                                                !matches!(ty, Ty::Struct(s) if s == st)
-                                            });
+                                            env.set_def_types.retain(
+                                                |_, ty| !matches!(ty, Ty::Struct(s) if s == st),
+                                            );
                                         }
                                     }
                                     return joined;
@@ -7675,7 +7663,8 @@ fn collect_bare_model_value_atoms(
                 let mut guard_groups: HashMap<String, BTreeSet<String>> = HashMap::new();
                 let mut arm_mvs: BTreeSet<String> = BTreeSet::new();
                 let mut arm_set_mvs: BTreeSet<String> = BTreeSet::new();
-                let mut collect_arm_ret = |v: &Expr| match &v.kind {
+                let mut collect_arm_ret = |v: &Expr| {
+                    match &v.kind {
                     ExprKind::Ident(n) if bare_mvs.contains_key(n) => {
                         arm_mvs.insert(n.clone());
                     }
@@ -7694,6 +7683,7 @@ fn collect_bare_model_value_atoms(
                         }
                     }
                     _ => {}
+                }
                 };
                 for (g, v) in arms {
                     if let ExprKind::Infix(InfixOp::Eq, a, b) = &g.kind {
@@ -7816,7 +7806,9 @@ fn collect_bare_model_value_atoms(
             let mut depth = 0usize;
             loop {
                 match &e.kind {
-                    ExprKind::Ident(v) if self.var_set.contains(v) => return Some((v.clone(), depth)),
+                    ExprKind::Ident(v) if self.var_set.contains(v) => {
+                        return Some((v.clone(), depth));
+                    }
                     ExprKind::Postfix(PostfixOp::Prime, inner) => e = inner,
                     ExprKind::FuncApply { base, .. } => {
                         depth += 1;
@@ -8020,10 +8012,8 @@ fn collect_bare_model_value_atoms(
         cooccur.walk(&d.body);
     }
     let MvCooccur { var_slot_mvs, field_mvs, param_mvs, .. } = cooccur;
-    for mvs in var_slot_mvs
-        .into_values()
-        .chain(field_mvs.into_values())
-        .chain(param_mvs.into_values())
+    for mvs in
+        var_slot_mvs.into_values().chain(field_mvs.into_values()).chain(param_mvs.into_values())
     {
         if mvs.len() >= 2 {
             mv_sets.push(mvs);
@@ -9491,11 +9481,8 @@ fn detect_polymorphic_struct_ops(
         }
         let has_scalar_int = used.shapes.contains("Scalar:Int");
         let has_tup = used.shapes.iter().any(|s| s.starts_with("Tup:"));
-        let non_tup_scalar_count = used
-            .shapes
-            .iter()
-            .filter(|s| *s != "Scalar:Int" && !s.starts_with("Tup:"))
-            .count();
+        let non_tup_scalar_count =
+            used.shapes.iter().filter(|s| *s != "Scalar:Int" && !s.starts_with("Tup:")).count();
         if (non_tup_scalar_count >= 2 || (has_scalar_int && has_tup))
             && let Some(d) = defs_by_name.get(&fname)
             && !crate::action::expr_has_prime(&d.body)

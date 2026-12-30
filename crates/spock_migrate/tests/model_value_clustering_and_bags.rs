@@ -2,8 +2,8 @@ use spock_engine::{Options, Outcome, check};
 use spock_migrate::{MigrateOptions, migrate_str};
 
 fn assert_migrates_and_checks(tla: &str, cfg: &str) {
-    let m = migrate_str(tla, Some(cfg), &MigrateOptions::default())
-        .expect("migration should succeed");
+    let m =
+        migrate_str(tla, Some(cfg), &MigrateOptions::default()).expect("migration should succeed");
     assert!(
         m.typecheck_errors.is_empty(),
         "expected clean typecheck, got {:?}\n--- spock ---\n{}",

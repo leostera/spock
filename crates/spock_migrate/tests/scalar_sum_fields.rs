@@ -44,7 +44,8 @@ Next == \/ \E k \in Keys, s \in Shards :
            /\ UNCHANGED <<mig, frame>>
 Inv == frame.pc \in {"start", 0, 1}
 ===="#;
-    let cfg = "CONSTANTS\n  Keys = {k1}\n  Shards = {s1, s2}\nINIT Init\nNEXT Next\nINVARIANT Inv\n";
+    let cfg =
+        "CONSTANTS\n  Keys = {k1}\n  Shards = {s1, s2}\nINIT Init\nNEXT Next\nINVARIANT Inv\n";
     let m = migrate_str(source, Some(cfg), &MigrateOptions::default()).unwrap();
     assert!(m.typecheck_errors.is_empty(), "{:?}\n{}", m.typecheck_errors, m.code);
     let p = spock_types::load("string_index_and_pc.spock", &m.code, None).unwrap();

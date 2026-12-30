@@ -2,8 +2,8 @@ use spock_engine::{Options, Outcome, check};
 use spock_migrate::{MigrateOptions, migrate_str};
 
 fn run_check(tla: &str, cfg: &str) -> Outcome {
-    let m = migrate_str(tla, Some(cfg), &MigrateOptions::default())
-        .expect("migration should succeed");
+    let m =
+        migrate_str(tla, Some(cfg), &MigrateOptions::default()).expect("migration should succeed");
     assert!(
         m.typecheck_errors.is_empty(),
         "expected clean typecheck, got {:?}\n--- spock ---\n{}",
@@ -56,7 +56,10 @@ CHECK_DEADLOCK FALSE
     assert_eq!(run_check(tla, cfg), Outcome::Ok);
 
     // Pushing NoPending into inflight must still violate TypeOK!
-    let bad_tla = tla.replace("inflight' = Append(inflight, pending)", "inflight' = Append(inflight, NoPending)");
+    let bad_tla = tla.replace(
+        "inflight' = Append(inflight, pending)",
+        "inflight' = Append(inflight, NoPending)",
+    );
     assert!(matches!(run_check(&bad_tla, cfg), Outcome::InvariantViolated { .. }));
 }
 
@@ -340,8 +343,8 @@ NEXT Next
 INVARIANT Inv
 CHECK_DEADLOCK FALSE
 "#;
-    let out = migrate_str(tla, Some(cfg), &MigrateOptions::default())
-        .expect("migration should succeed");
+    let out =
+        migrate_str(tla, Some(cfg), &MigrateOptions::default()).expect("migration should succeed");
     assert!(out.diagnostics.is_empty(), "unexpected diagnostics: {:?}", out.diagnostics);
     assert_eq!(run_check(tla, cfg), Outcome::Ok);
 }
