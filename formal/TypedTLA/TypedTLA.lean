@@ -40,6 +40,7 @@ import TypedTLA.LiveProjection
 import TypedTLA.HoistCaching
 import TypedTLA.LazySets
 import TypedTLA.LazyDomains
+import TypedTLA.CompactGraph
 
 /-!
 # Typed Temporal Logic of Actions — Lean 4 Mechanization
@@ -549,3 +550,22 @@ the dependencies of selected results. `Audit.lean` checks every declaration.
 #print axioms TypedTLA.product_type_stream_eq_eager
 #print axioms TypedTLA.partial_map_odometer_not_canonical
 #print axioms TypedTLA.slot_update_stale_next_counterexample
+
+-- Compact ExploredGraph word-arena, CSR adjacency, and representative canonicalization
+#print axioms TypedTLA.arenaSlice_append_left
+#print axioms TypedTLA.arenaSlice_append_self
+#print axioms TypedTLA.compactLookup_eq_eagerLookup
+#print axioms TypedTLA.compactInternOne_equiv_eager
+#print axioms TypedTLA.compactInternList_equiv_eager
+#print axioms TypedTLA.compactIntern_unkeyed_equiv_eager
+#print axioms TypedTLA.compactArena_collision_safe_witness
+#print axioms TypedTLA.csr_build_offsets_len
+#print axioms TypedTLA.csr_build_edgeCount
+#print axioms TypedTLA.csr_build_succs_eq
+#print axioms TypedTLA.csr_padTo_succs_eq
+#print axioms TypedTLA.repLookup_eq_eagerCanonLookup
+#print axioms TypedTLA.repInternOne_equiv_eager
+#print axioms TypedTLA.repProjectAB_labels_eq_eager
+#print axioms TypedTLA.repProjectAB_lazy_pred_eq_eager
+#print axioms TypedTLA.repProjectAB_partition_iff
+#print axioms TypedTLA.repProjectAB_collision_witness
