@@ -1,0 +1,219 @@
+// Formal specification of `spock_engine::store::Store` slot-table retirement and
+// quiescent-barrier reclamation (`crates/spock_engine/src/store.rs`, `search.rs`).
+//
+// During a BFS level, workers perform fence-free read-hit probes (`Probe`, without
+// setting `in_intern`) and quiesced inserts (`Insert`, holding `in_intern == true`).
+// `grow_live` quiesces only `Insert` writers, installs a new `live_table`, and retires
+// the previous table into `old_tables` (`freed_below <= t < live_table`) so concurrent
+// `Probe` readers remain valid. At a quiescent BFS barrier (`all w: phase[w] == Barrier`),
+// `reclaim_old_tables` frees every retired table (`freed_below := live_table`), bounding
+// retired tables to zero across levels without ever causing a use-after-free.
+
+type Worker;
+
+type Phase =
+    | Idle
+    | Probe
+    | Insert
+    | Barrier
+
+struct State {
+    // Epoch of the currently installed `Store::table`.
+    live_table: Int,
+    // Every table epoch `< freed_below` has been freed; epochs in `[freed_below, live_table)`
+    // remain allocated in `Store::old_tables`.
+    freed_below: Int,
+    phase: Map<Worker, Phase>,
+    // Table epoch loaded from `Store::table` by each worker when in `Probe` or `Insert`.
+    r_table: Map<Worker, Int>,
+    // True once `reclaim_old_tables` has run at the current quiescent barrier.
+    reclaimed: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            live_table: 0,
+            freed_below: 0,
+            phase: { w -> Idle for w: Worker },
+            r_table: { w -> 0 for w: Worker },
+            reclaimed: false,
+        }
+    }
+
+    // `StoreWriter::intern_shared` fence-free read-hit probe loads `Store::table` without
+    // setting `in_intern`.
+    action enter_probe(self, w: Worker) -> State {
+        require self.phase[w] == Idle;
+        Self {
+            ..self,
+            phase: self.phase.update(w, Probe),
+            r_table: self.r_table.update(w, self.live_table),
+            reclaimed: false,
+        }
+    }
+
+    // Read-hit in `intern_shared`: drops the `&[AtomicU64]` slice and returns.
+    action exit_probe_hit(self, w: Worker) -> State {
+        require self.phase[w] == Probe;
+        Self {
+            ..self,
+            phase: self.phase.update(w, Idle),
+            r_table: self.r_table.update(w, self.live_table),
+        }
+    }
+
+    // Read-miss drops the probe slice, sets `in_intern = true`, and loads the live table.
+    action probe_to_insert(self, w: Worker) -> State {
+        require self.phase[w] == Probe;
+        Self {
+            ..self,
+            phase: self.phase.update(w, Insert),
+            r_table: self.r_table.update(w, self.live_table),
+        }
+    }
+
+    // `Inserting` drop guard clears `in_intern` after publishing/finding an entry.
+    action exit_insert(self, w: Worker) -> State {
+        require self.phase[w] == Insert;
+        Self {
+            ..self,
+            phase: self.phase.update(w, Idle),
+            r_table: self.r_table.update(w, self.live_table),
+        }
+    }
+
+    // `Store::grow_live`: spins until every arena has `in_intern == false` (no worker in
+    // `Insert`), swaps in a fresh table (`live_table + 1`), and retires the old table into
+    // `old_tables` without freeing it (fence-free `Probe` readers may still reference it).
+    action grow_live(self) -> State {
+        require all w: Worker { self.phase[w] != Insert };
+        require exists w: Worker { self.phase[w] == Idle || self.phase[w] == Probe };
+        Self { ..self, live_table: self.live_table + 1, reclaimed: false }
+    }
+
+    // Worker finishes its level work (or parks in `Shared::park`) holding no table slice.
+    action reach_barrier(self, w: Worker) -> State {
+        require self.phase[w] == Idle;
+        Self {
+            ..self,
+            phase: self.phase.update(w, Barrier),
+            r_table: self.r_table.update(w, self.live_table),
+        }
+    }
+
+    // `Store::reclaim_old_tables` at a quiescent BFS barrier (`all w: phase[w] == Barrier`):
+    // drops every table in `old_tables`, advancing `freed_below` to `live_table`.
+    action reclaim_old_tables(self) -> State {
+        require all w: Worker { self.phase[w] == Barrier };
+        Self { ..self, freed_below: self.live_table, reclaimed: true }
+    }
+
+    // Coordinator releases parked workers into the next BFS level after reclamation.
+    action start_next_level(self) -> State {
+        require all w: Worker { self.phase[w] == Barrier };
+        require self.reclaimed;
+        Self {
+            ..self,
+            phase: { w -> Idle for w: Worker },
+            r_table: { w -> self.live_table for w: Worker },
+            reclaimed: false,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.grow_live(),
+            self.reclaim_old_tables(),
+            self.start_next_level(),
+            any w: Worker {
+                any {
+                    self.enter_probe(w),
+                    self.exit_probe_hit(w),
+                    self.probe_to_insert(w),
+                    self.exit_insert(w),
+                    self.reach_barrier(w),
+                }
+            },
+        }
+    }
+
+    fn type_ok(self) -> Bool {
+        0 <= self.freed_below && self.freed_below <= self.live_table
+    }
+
+    // Safety: no active reader (`Probe` or `Insert`) ever references a freed table.
+    fn no_use_after_free(self) -> Bool {
+        all w: Worker {
+            (self.phase[w] == Probe || self.phase[w] == Insert) ==> (
+                self.r_table[w] >= self.freed_below && self.r_table[w] <= self.live_table
+            )
+        }
+    }
+
+    // `grow_live` quiesces `in_intern`, so every `Insert` worker observes the live table.
+    fn insert_uses_live_table(self) -> Bool {
+        all w: Worker {
+            self.phase[w] == Insert ==> self.r_table[w] == self.live_table
+        }
+    }
+
+    // Boundedness / zero-leak: after quiescent barrier reclamation, `old_tables` is empty
+    // (`live_table - freed_below == 0`) while all workers remain at the barrier.
+    fn zero_leak_at_barrier(self) -> Bool {
+        self.reclaimed ==> (
+            self.freed_below == self.live_table
+            && all w: Worker { self.phase[w] == Barrier }
+        )
+    }
+
+    fn step_monotonic(self, next: State) -> Bool {
+        next.live_table >= self.live_table && next.freed_below >= self.freed_below
+    }
+
+    fn finite_bound(self) -> Bool {
+        self.live_table <= 2
+    }
+}
+
+// Exhaustive finite-state verification over 3 concurrent workers and multiple grows/barriers.
+model finite_safe {
+    type Worker = {w1, w2, w3};
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::type_ok,
+        State::no_use_after_free,
+        State::insert_uses_live_table,
+        State::zero_leak_at_barrier,
+    ];
+    inductive = [
+        State::type_ok,
+        State::no_use_after_free,
+        State::insert_uses_live_table,
+        State::zero_leak_at_barrier,
+    ];
+    step_properties = [State::step_monotonic];
+    constraints = [State::finite_bound];
+    deadlock = false;
+}
+
+// Unbounded inductive SMT proof for arbitrary `Worker` count and arbitrary `grow_live` epochs.
+model unbounded_inductive {
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::type_ok,
+        State::no_use_after_free,
+        State::insert_uses_live_table,
+        State::zero_leak_at_barrier,
+    ];
+    inductive = [
+        State::type_ok,
+        State::no_use_after_free,
+        State::insert_uses_live_table,
+        State::zero_leak_at_barrier,
+    ];
+    step_properties = [State::step_monotonic];
+    deadlock = false;
+}

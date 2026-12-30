@@ -1,0 +1,118 @@
+// Negative non-vacuity check for `specs/store_reclaim.spock`:
+// Demonstrates that reclaiming `Store::old_tables` whenever `in_intern` is quiescent
+// (`all w: phase[w] != Insert`) — without waiting for a full quiescent BFS barrier —
+// violates `no_use_after_free` because fence-free `Probe` readers may still hold slices
+// into a retired table.
+
+type Worker;
+
+type Phase =
+    | Idle
+    | Probe
+    | Insert
+    | Barrier
+
+struct State {
+    live_table: Int,
+    freed_below: Int,
+    phase: Map<Worker, Phase>,
+    r_table: Map<Worker, Int>,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            live_table: 0,
+            freed_below: 0,
+            phase: { w -> Idle for w: Worker },
+            r_table: { w -> 0 for w: Worker },
+        }
+    }
+
+    action enter_probe(self, w: Worker) -> State {
+        require self.phase[w] == Idle;
+        Self {
+            ..self,
+            phase: self.phase.update(w, Probe),
+            r_table: self.r_table.update(w, self.live_table),
+        }
+    }
+
+    action exit_probe_hit(self, w: Worker) -> State {
+        require self.phase[w] == Probe;
+        Self {
+            ..self,
+            phase: self.phase.update(w, Idle),
+            r_table: self.r_table.update(w, self.live_table),
+        }
+    }
+
+    action probe_to_insert(self, w: Worker) -> State {
+        require self.phase[w] == Probe;
+        Self {
+            ..self,
+            phase: self.phase.update(w, Insert),
+            r_table: self.r_table.update(w, self.live_table),
+        }
+    }
+
+    action exit_insert(self, w: Worker) -> State {
+        require self.phase[w] == Insert;
+        Self {
+            ..self,
+            phase: self.phase.update(w, Idle),
+            r_table: self.r_table.update(w, self.live_table),
+        }
+    }
+
+    // Buggy non-quiescent reclamation: frees retired tables once `in_intern` is clear,
+    // ignoring concurrent fence-free `Probe` readers.
+    action grow_live_and_free_bug(self) -> State {
+        require all w: Worker { self.phase[w] != Insert };
+        require exists w: Worker { self.phase[w] == Idle || self.phase[w] == Probe };
+        Self {
+            ..self,
+            live_table: self.live_table + 1,
+            freed_below: self.live_table + 1,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.grow_live_and_free_bug(),
+            any w: Worker {
+                any {
+                    self.enter_probe(w),
+                    self.exit_probe_hit(w),
+                    self.probe_to_insert(w),
+                    self.exit_insert(w),
+                }
+            },
+        }
+    }
+
+    fn type_ok(self) -> Bool {
+        0 <= self.freed_below && self.freed_below <= self.live_table
+    }
+
+    fn no_use_after_free(self) -> Bool {
+        all w: Worker {
+            (self.phase[w] == Probe || self.phase[w] == Insert) ==> (
+                self.r_table[w] >= self.freed_below && self.r_table[w] <= self.live_table
+            )
+        }
+    }
+
+    fn finite_bound(self) -> Bool {
+        self.live_table <= 2
+    }
+}
+
+model premature_reclaim {
+    type Worker = {w1, w2};
+    init = State::init;
+    next = State::next;
+    invariants = [State::type_ok, State::no_use_after_free];
+    constraints = [State::finite_bound];
+    expect = invariant(State::no_use_after_free);
+}
