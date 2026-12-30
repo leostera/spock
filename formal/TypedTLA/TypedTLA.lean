@@ -41,6 +41,7 @@ import TypedTLA.HoistCaching
 import TypedTLA.LazySets
 import TypedTLA.LazyDomains
 import TypedTLA.CompactGraph
+import TypedTLA.GraphIso
 
 /-!
 # Typed Temporal Logic of Actions — Lean 4 Mechanization
@@ -569,3 +570,28 @@ the dependencies of selected results. `Audit.lean` checks every declaration.
 #print axioms TypedTLA.repProjectAB_lazy_pred_eq_eager
 #print axioms TypedTLA.repProjectAB_partition_iff
 #print axioms TypedTLA.repProjectAB_collision_witness
+
+-- Graph isomorphism: bijection verifier, directed active-cell refinement, twin reduction, orbit pruning
+#print axioms TypedTLA.verifyBijection_sound
+#print axioms TypedTLA.verifyBijection_complete
+#print axioms TypedTLA.verifyBijection_iff
+#print axioms TypedTLA.iso_preserves_selfLoop
+#print axioms TypedTLA.iso_preserves_outDegree
+#print axioms TypedTLA.iso_preserves_inDegree
+#print axioms TypedTLA.iso_preserves_reach
+#print axioms TypedTLA.iso_preserves_sameScc
+#print axioms TypedTLA.iso_preserves_sccSize
+#print axioms TypedTLA.iso_preserves_initReachIn
+#print axioms TypedTLA.iso_preserves_initialSig
+#print axioms TypedTLA.iso_preserves_outDegIntoCell
+#print axioms TypedTLA.iso_preserves_inDegFromCell
+#print axioms TypedTLA.iso_preserves_activeCellSplit
+#print axioms TypedTLA.iso_preserves_activeCellRefineSeq
+#print axioms TypedTLA.color_histogram_mismatch_not_iso
+#print axioms TypedTLA.refinement_histogram_mismatch_not_iso
+#print axioms TypedTLA.twin_swap_is_automorphism
+#print axioms TypedTLA.twin_class_reindexing_preserves_iso
+#print axioms TypedTLA.verified_orbit_pruning_iff
+#print axioms TypedTLA.verified_orbit_pruning_sound
+#print axioms TypedTLA.non_fixing_automorphism_pruning_unsound_counterexample
+#print axioms TypedTLA.unverified_perm_pruning_unsound_counterexample
