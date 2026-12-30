@@ -925,6 +925,21 @@ impl Solver {
                 };
                 Ty::Map(Box::new(k), Box::new(self.unify(v1, v2)))
             }
+            // In TLA+, a record `[f |-> v]` is a function whose `DOMAIN` is `Set<String>`:
+            // if `DOMAIN r = {"f1", "f2"}` inferred `Map<String, Var>` before unifying with
+            // `Struct(sn)` or `TaggedEnum(tn)`, always prefer the concrete record type!
+            (Ty::Map(k, v), Ty::Struct(sn)) | (Ty::Struct(sn), Ty::Map(k, v))
+                if matches!(self.resolve_head(k), Ty::Str | Ty::Var(_))
+                    && matches!(self.resolve_head(v), Ty::Var(_)) =>
+            {
+                Ty::Struct(sn.clone())
+            }
+            (Ty::Map(k, v), Ty::TaggedEnum(tn)) | (Ty::TaggedEnum(tn), Ty::Map(k, v))
+                if matches!(self.resolve_head(k), Ty::Str | Ty::Var(_))
+                    && matches!(self.resolve_head(v), Ty::Var(_)) =>
+            {
+                Ty::TaggedEnum(tn.clone())
+            }
             // In TLA+, a tuple `<<a, b>>` is a function `[1..2 -> ...]`: if a parameter got
             // inferred as `Map<Int, _>` from `p[1]`/`p[2]` before unifying with a concrete
             // `Tuple(ts)`, always prefer the concrete `Tuple(ts)`!
@@ -1022,6 +1037,12 @@ impl Solver {
             match (old, new) {
                 (Ty::Unknown(_), other) if !matches!(other, Ty::Unknown(_) | Ty::Var(_)) => true,
                 (Ty::Map(..) | Ty::Tuple(..), Ty::Seq(..)) => true,
+                (Ty::Map(k, v), Ty::Struct(_) | Ty::TaggedEnum(_))
+                    if matches!(solver.resolve_head(k), Ty::Str | Ty::Var(_))
+                        && matches!(solver.resolve_head(v), Ty::Var(_)) =>
+                {
+                    true
+                }
                 (Ty::Map(k, _), Ty::Tuple(..))
                     if matches!(k.as_ref(), Ty::Int | Ty::Nat | Ty::Var(_)) =>
                 {
@@ -5072,6 +5093,25 @@ fn infer_expr(
                                         solver.unify(&pt_in, at);
                                     }
                                     solver.resolve(pt)
+                                } else if let Ty::Option(at_in) = solver.resolve_head(at)
+                                    && !matches!(solver.resolve_head(pt), Ty::Option(_))
+                                    && matches!(pt, Ty::Var(_))
+                                {
+                                    // Unify the parameter's underlying type with `at_in` rather
+                                    // than `Option<at_in>` so another caller's non-Option field
+                                    // aliased to `pt` is never mutated into `Option<T>`. Keep
+                                    // `Set<T>` parameters unwrapped (Spock set ops require `Set`,
+                                    // and guarded callers unwrap `Option<Set<T>>` at the call site).
+                                    let inner = solver.unify(pt, &at_in);
+                                    if matches!(solver.resolve(&inner), Ty::Set(_)) {
+                                        inner
+                                    } else if let Ty::Var(pid) = *pt {
+                                        let wrapped = solver.wrap_option(inner);
+                                        solver.bind(pid, wrapped.clone());
+                                        wrapped
+                                    } else {
+                                        solver.wrap_option(inner)
+                                    }
                                 } else if let Some(joined) = solver.scalar_sum_join(pt, at, env) {
                                     joined
                                 } else {
@@ -5281,21 +5321,45 @@ fn infer_expr(
             {
                 return r1;
             }
+            // Do not contravariantly wrap a non-Option branch's underlying variable
+            // when the other branch is Option (e.g. `IF found THEN seg[r][o] ELSE None`).
+            match (&r1, &r2) {
+                (Ty::Option(in1), _) if !matches!(&r2, Ty::Option(_)) => {
+                    let inner = solver.unify(in1, &r2);
+                    return solver.wrap_option(inner);
+                }
+                (_, Ty::Option(in2)) if !matches!(&r1, Ty::Option(_)) => {
+                    let inner = solver.unify(&r1, in2);
+                    return solver.wrap_option(inner);
+                }
+                _ => {}
+            }
             solver.unify(&tt, &et)
         }
         ExprKind::Case { arms, other } => {
             let mut res = solver.fresh();
+            let mut has_option = false;
             for (g, v) in arms {
                 let gt = infer_expr(g, locals, defs, op_sigs, var_set, env, solver);
                 solver.unify(&gt, &Ty::Bool);
                 let vt = infer_expr(v, locals, defs, op_sigs, var_set, env, solver);
-                res = solver.unify(&res, &vt);
+                if let Ty::Option(inner) = solver.resolve_head(&vt) {
+                    has_option = true;
+                    res = solver.unify(&res, &inner);
+                } else {
+                    res = solver.unify(&res, &vt);
+                }
             }
             if let Some(o) = other {
                 let ot = infer_expr(o, locals, defs, op_sigs, var_set, env, solver);
-                res = solver.unify(&res, &ot);
+                if let Ty::Option(inner) = solver.resolve_head(&ot) {
+                    has_option = true;
+                    res = solver.unify(&res, &inner);
+                } else {
+                    res = solver.unify(&res, &ot);
+                }
             }
-            res
+            if has_option { solver.wrap_option(res) } else { res }
         }
         ExprKind::Let { defs: ldefs, body } => {
             let mut inner_locals = locals.clone();
