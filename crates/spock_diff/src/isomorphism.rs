@@ -4,9 +4,12 @@
 //! returned after an explicit bijection `phi: S_A -> S_B` has been constructed and independently
 //! verified to preserve vertex labels, initial states, and exact directed transitions.
 
-use std::collections::VecDeque;
+use std::{
+    collections::VecDeque,
+    hash::{Hash as _, Hasher as _},
+};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHasher};
 use spock_engine::ExploredGraph;
 
 /// Result of attempting to prove or disprove isomorphism between two complete transition systems.
@@ -38,19 +41,25 @@ pub enum LabeledIsoResult {
 /// Checked resource limits for structural graph isomorphism search.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IsoBudget {
-    /// Maximum vertex count allowed for general structural isomorphism.
+    /// Memory-guard upper bound on vertex count for general structural isomorphism.
     pub max_states: usize,
     /// Maximum search-tree nodes explored during individualization-refinement backtracking.
     pub max_search_nodes: usize,
-    /// Maximum elementary refinement work units (edge visits and partition updates).
+    /// Maximum elementary refinement/probe work units (edge visits and partition updates).
     pub max_work_units: u64,
 }
 
 impl Default for IsoBudget {
     fn default() -> Self {
-        Self { max_states: 100_000, max_search_nodes: 10_000, max_work_units: 50_000_000 }
+        Self { max_states: 1_000_000, max_search_nodes: 50_000, max_work_units: 100_000_000 }
     }
 }
+
+const MAX_AUT_GENERATORS: usize = 64;
+const MAX_PROBES_PER_FRAME: usize = 4;
+const MAX_TOTAL_PROBES: usize = 256;
+const PROBE_MAX_NODES: usize = 32;
+const PROBE_MAX_WORK: u64 = 500_000;
 
 /// Compact CSR representation of a vertex-labeled rooted directed graph.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -262,8 +271,8 @@ pub fn try_exact_state_isomorphism(
 }
 
 /// Checks whether two complete transition systems `a` and `b` are isomorphic up to renaming of
-/// states/fields/values using incremental active-cell directed color refinement and iterative
-/// individualization-refinement backtracking.
+/// states/fields/values using twin/component reduction, incremental active-cell directed color
+/// refinement, and verified orbit-pruned iterative backtracking.
 pub fn check_isomorphism(
     a: &ExploredGraph,
     b: &ExploredGraph,
@@ -396,6 +405,377 @@ struct GraphPair<'a, G> {
     rev_b: &'a RevCsr,
 }
 
+/// Zero-allocation sorted iterator over `N(u) ∪ {u}` given sorted deduplicated `slice`.
+struct ClosedSliceIter<'a> {
+    slice: &'a [u32],
+    idx: usize,
+    extra: Option<u32>,
+}
+
+impl<'a> ClosedSliceIter<'a> {
+    fn new(slice: &'a [u32], self_v: u32, has_self: bool) -> Self {
+        Self { slice, idx: 0, extra: if has_self { None } else { Some(self_v) } }
+    }
+}
+
+impl Iterator for ClosedSliceIter<'_> {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        if self.idx < self.slice.len() {
+            let cur = self.slice[self.idx];
+            if let Some(ex) = self.extra
+                && ex < cur
+            {
+                self.extra = None;
+                return Some(ex);
+            }
+            self.idx += 1;
+            Some(cur)
+        } else {
+            self.extra.take()
+        }
+    }
+}
+
+fn open_slice_iter(slice: &[u32], self_v: u32) -> impl Iterator<Item = u32> + '_ {
+    slice.iter().copied().filter(move |&w| w != self_v)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum TwinKind {
+    Singleton,
+    FalseTwin,
+    TrueTwin,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct QuotientLabel {
+    label: u32,
+    is_init: bool,
+    has_self_loop: bool,
+    kind: TwinKind,
+    size: u32,
+}
+
+struct TwinPartition {
+    class_of: Vec<u32>,
+    classes: Vec<Vec<u32>>,
+    kinds: Vec<TwinKind>,
+    reduced: bool,
+}
+
+fn hash_false_twin<G: DigraphView>(g: &G, rev: &RevCsr, u: usize) -> u64 {
+    let mut h = FxHasher::default();
+    let u32_id = u as u32;
+    let has_loop = rev.has_self_loop[u];
+    let out_s = g.successors(u);
+    let in_s = rev.in_neighbors(u);
+    g.label(u).hash(&mut h);
+    g.is_init(u).hash(&mut h);
+    has_loop.hash(&mut h);
+    (out_s.len() - usize::from(has_loop)).hash(&mut h);
+    (in_s.len() - usize::from(has_loop)).hash(&mut h);
+    for w in open_slice_iter(out_s, u32_id) {
+        w.hash(&mut h);
+    }
+    0x9e37_79b9_u32.hash(&mut h);
+    for w in open_slice_iter(in_s, u32_id) {
+        w.hash(&mut h);
+    }
+    h.finish()
+}
+
+fn are_false_twins<G: DigraphView>(g: &G, rev: &RevCsr, u: usize, v: usize) -> bool {
+    let lu = rev.has_self_loop[u];
+    let lv = rev.has_self_loop[v];
+    if g.label(u) != g.label(v) || g.is_init(u) != g.is_init(v) || lu != lv {
+        return false;
+    }
+    let out_u = g.successors(u);
+    let out_v = g.successors(v);
+    let in_u = rev.in_neighbors(u);
+    let in_v = rev.in_neighbors(v);
+    if out_u.len() != out_v.len() || in_u.len() != in_v.len() {
+        return false;
+    }
+    open_slice_iter(out_u, u as u32).eq(open_slice_iter(out_v, v as u32))
+        && open_slice_iter(in_u, u as u32).eq(open_slice_iter(in_v, v as u32))
+}
+
+fn hash_true_twin<G: DigraphView>(g: &G, rev: &RevCsr, u: usize) -> u64 {
+    let mut h = FxHasher::default();
+    let u32_id = u as u32;
+    let has_loop = rev.has_self_loop[u];
+    let out_s = g.successors(u);
+    let in_s = rev.in_neighbors(u);
+    g.label(u).hash(&mut h);
+    g.is_init(u).hash(&mut h);
+    has_loop.hash(&mut h);
+    (out_s.len() + usize::from(!has_loop)).hash(&mut h);
+    (in_s.len() + usize::from(!has_loop)).hash(&mut h);
+    for w in ClosedSliceIter::new(out_s, u32_id, has_loop) {
+        w.hash(&mut h);
+    }
+    0x85eb_ca6b_u32.hash(&mut h);
+    for w in ClosedSliceIter::new(in_s, u32_id, has_loop) {
+        w.hash(&mut h);
+    }
+    h.finish()
+}
+
+fn are_true_twins<G: DigraphView>(g: &G, rev: &RevCsr, u: usize, v: usize) -> bool {
+    let lu = rev.has_self_loop[u];
+    let lv = rev.has_self_loop[v];
+    if g.label(u) != g.label(v) || g.is_init(u) != g.is_init(v) || lu != lv {
+        return false;
+    }
+    let out_u = g.successors(u);
+    let out_v = g.successors(v);
+    let in_u = rev.in_neighbors(u);
+    let in_v = rev.in_neighbors(v);
+    if out_u.len() != out_v.len() || in_u.len() != in_v.len() {
+        return false;
+    }
+    ClosedSliceIter::new(out_u, u as u32, lu).eq(ClosedSliceIter::new(out_v, v as u32, lv))
+        && ClosedSliceIter::new(in_u, u as u32, lu).eq(ClosedSliceIter::new(in_v, v as u32, lv))
+}
+
+struct TwinBuilder {
+    class_of: Vec<u32>,
+    assigned: Vec<bool>,
+    classes: Vec<Vec<u32>>,
+    kinds: Vec<TwinKind>,
+}
+
+impl TwinBuilder {
+    fn new(n: usize) -> Self {
+        Self {
+            class_of: vec![0; n],
+            assigned: vec![false; n],
+            classes: Vec::new(),
+            kinds: Vec::new(),
+        }
+    }
+
+    fn collect_groups(
+        &mut self,
+        n: usize,
+        kind: TwinKind,
+        hash_fn: impl Fn(usize) -> u64,
+        eq_fn: impl Fn(usize, usize) -> bool,
+    ) {
+        let mut heads: FxHashMap<u64, u32> = FxHashMap::default();
+        let mut next = vec![u32::MAX; n];
+        for u in 0..n {
+            if self.assigned[u] {
+                continue;
+            }
+            let h = hash_fn(u);
+            if let Some(&prev) = heads.get(&h) {
+                next[u] = prev;
+            }
+            heads.insert(h, u as u32);
+        }
+
+        let mut bucket = Vec::new();
+        let mut groups: Vec<Vec<u32>> = Vec::new();
+        for &head in heads.values() {
+            if next[head as usize] == u32::MAX {
+                continue;
+            }
+            bucket.clear();
+            let mut cur = head;
+            while cur != u32::MAX {
+                bucket.push(cur);
+                cur = next[cur as usize];
+            }
+            groups.clear();
+            for &u in &bucket {
+                let mut placed = false;
+                for grp in &mut groups {
+                    if eq_fn(u as usize, grp[0] as usize) {
+                        grp.push(u);
+                        placed = true;
+                        break;
+                    }
+                }
+                if !placed {
+                    groups.push(vec![u]);
+                }
+            }
+            for grp in groups.drain(..) {
+                if grp.len() >= 2 {
+                    let cid = self.classes.len() as u32;
+                    for &u in &grp {
+                        self.assigned[u as usize] = true;
+                        self.class_of[u as usize] = cid;
+                    }
+                    self.classes.push(grp);
+                    self.kinds.push(kind);
+                }
+            }
+        }
+    }
+
+    fn finish(mut self, n: usize) -> TwinPartition {
+        for u in 0..n {
+            if !self.assigned[u] {
+                let cid = self.classes.len() as u32;
+                self.class_of[u] = cid;
+                self.classes.push(vec![u as u32]);
+                self.kinds.push(TwinKind::Singleton);
+            }
+        }
+        let reduced = self.classes.len() < n;
+        TwinPartition { class_of: self.class_of, classes: self.classes, kinds: self.kinds, reduced }
+    }
+}
+
+/// Partitions vertices into maximal interchangeable false-twin and true-twin modules in O(V + E).
+fn find_twin_partition<G: DigraphView>(g: &G, rev: &RevCsr) -> TwinPartition {
+    let n = g.len();
+    let mut builder = TwinBuilder::new(n);
+    builder.collect_groups(
+        n,
+        TwinKind::FalseTwin,
+        |u| hash_false_twin(g, rev, u),
+        |u, v| are_false_twins(g, rev, u, v),
+    );
+    builder.collect_groups(
+        n,
+        TwinKind::TrueTwin,
+        |u| hash_true_twin(g, rev, u),
+        |u, v| are_true_twins(g, rev, u, v),
+    );
+    builder.finish(n)
+}
+
+fn build_quotient_graph<G: DigraphView>(
+    g: &G,
+    rev: &RevCsr,
+    part: &TwinPartition,
+    labels: Vec<u32>,
+) -> LabeledDigraph {
+    let k = part.classes.len();
+    let mut is_init = Vec::with_capacity(k);
+    let mut adj = Vec::with_capacity(k);
+    for (c, members) in part.classes.iter().enumerate() {
+        let rep = members[0] as usize;
+        is_init.push(g.is_init(rep));
+        let mut row = Vec::new();
+        for &v in g.successors(rep) {
+            let dst = part.class_of[v as usize];
+            if dst as usize != c {
+                row.push(dst);
+            }
+        }
+        if rev.has_self_loop[rep] {
+            row.push(c as u32);
+        }
+        adj.push(row);
+    }
+    LabeledDigraph::from_adj(labels, is_init, &adj)
+}
+
+struct TwinLayer {
+    part_a: TwinPartition,
+    part_b: TwinPartition,
+}
+
+struct QuotientPair {
+    qa: LabeledDigraph,
+    qb: LabeledDigraph,
+    layer: TwinLayer,
+}
+
+enum TwinStepResult {
+    NoTwins,
+    Mismatch,
+    Reduced(Box<QuotientPair>),
+}
+
+fn try_twin_step<G: DigraphView>(pair: &GraphPair<'_, G>) -> TwinStepResult {
+    let part_a = find_twin_partition(pair.ga, pair.rev_a);
+    let part_b = find_twin_partition(pair.gb, pair.rev_b);
+    if part_a.classes.len() != part_b.classes.len() {
+        return TwinStepResult::Mismatch;
+    }
+    if !part_a.reduced {
+        return TwinStepResult::NoTwins;
+    }
+
+    let k = part_a.classes.len();
+    let mut label_map: FxHashMap<QuotientLabel, u32> = FxHashMap::default();
+    let mut labels_a = Vec::with_capacity(k);
+    let mut labels_b = Vec::with_capacity(k);
+    let mut counts_a: Vec<u32> = Vec::new();
+    let mut counts_b: Vec<u32> = Vec::new();
+
+    for (c, members) in part_a.classes.iter().enumerate() {
+        let rep = members[0] as usize;
+        let q = QuotientLabel {
+            label: pair.ga.label(rep),
+            is_init: pair.ga.is_init(rep),
+            has_self_loop: pair.rev_a.has_self_loop[rep],
+            kind: part_a.kinds[c],
+            size: members.len() as u32,
+        };
+        let id = *label_map.entry(q).or_insert_with(|| {
+            let next_id = counts_a.len() as u32;
+            counts_a.push(0);
+            counts_b.push(0);
+            next_id
+        });
+        labels_a.push(id);
+        counts_a[id as usize] += 1;
+    }
+
+    for (c, members) in part_b.classes.iter().enumerate() {
+        let rep = members[0] as usize;
+        let q = QuotientLabel {
+            label: pair.gb.label(rep),
+            is_init: pair.gb.is_init(rep),
+            has_self_loop: pair.rev_b.has_self_loop[rep],
+            kind: part_b.kinds[c],
+            size: members.len() as u32,
+        };
+        let Some(&id) = label_map.get(&q) else {
+            return TwinStepResult::Mismatch;
+        };
+        labels_b.push(id);
+        counts_b[id as usize] += 1;
+    }
+
+    if counts_a != counts_b {
+        return TwinStepResult::Mismatch;
+    }
+
+    let qa = build_quotient_graph(pair.ga, pair.rev_a, &part_a, labels_a);
+    let qb = build_quotient_graph(pair.gb, pair.rev_b, &part_b, labels_b);
+    TwinStepResult::Reduced(Box::new(QuotientPair { qa, qb, layer: TwinLayer { part_a, part_b } }))
+}
+
+fn lift_twin_bijection(layer: &TwinLayer, phi_q: &[u32]) -> Vec<u32> {
+    let n = layer.part_a.class_of.len();
+    let mut phi = vec![0u32; n];
+    for (ca, &cb) in phi_q.iter().enumerate() {
+        let verts_a = &layer.part_a.classes[ca];
+        let verts_b = &layer.part_b.classes[cb as usize];
+        for (&u, &v) in verts_a.iter().zip(verts_b.iter()) {
+            phi[u as usize] = v;
+        }
+    }
+    phi
+}
+
+fn lift_all_twin_layers(layers: &[TwinLayer], mut phi: Vec<u32>) -> Vec<u32> {
+    for layer in layers.iter().rev() {
+        phi = lift_twin_bijection(layer, &phi);
+    }
+    phi
+}
+
 /// Shortest directed-path distance from the set of initial vertices (`u32::MAX` if unreachable).
 fn bfs_dist_from_init<G: DigraphView>(g: &G) -> Vec<u32> {
     let n = g.len();
@@ -517,7 +897,7 @@ fn tarjan_scc_sizes<G: DigraphView>(g: &G) -> Vec<u32> {
 }
 
 /// Sound isomorphism-invariant initial vertex signature.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct InitialSig {
     label: u32,
     is_init: bool,
@@ -528,6 +908,23 @@ struct InitialSig {
     scc_size: u32,
 }
 
+fn vertex_initial_sigs<G: DigraphView>(g: &G, rev: &RevCsr) -> Vec<InitialSig> {
+    let n = g.len();
+    let dist = bfs_dist_from_init(g);
+    let scc = tarjan_scc_sizes(g);
+    (0..n)
+        .map(|u| InitialSig {
+            label: g.label(u),
+            is_init: g.is_init(u),
+            has_self_loop: rev.has_self_loop[u],
+            out_degree: g.successors(u).len() as u32,
+            in_degree: rev.in_degree(u) as u32,
+            dist_from_init: dist[u],
+            scc_size: scc[u],
+        })
+        .collect()
+}
+
 struct InitialColors {
     a: Vec<u32>,
     b: Vec<u32>,
@@ -535,11 +932,9 @@ struct InitialColors {
 }
 
 fn compute_initial_colors<G: DigraphView>(pair: &GraphPair<'_, G>) -> Option<InitialColors> {
-    let n = pair.ga.len();
-    let dist_a = bfs_dist_from_init(pair.ga);
-    let dist_b = bfs_dist_from_init(pair.gb);
-    let scc_a = tarjan_scc_sizes(pair.ga);
-    let scc_b = tarjan_scc_sizes(pair.gb);
+    let sigs_a = vertex_initial_sigs(pair.ga, pair.rev_a);
+    let sigs_b = vertex_initial_sigs(pair.gb, pair.rev_b);
+    let n = sigs_a.len();
 
     let mut sig_map: FxHashMap<InitialSig, u32> = FxHashMap::default();
     let mut ca = vec![0u32; n];
@@ -547,16 +942,7 @@ fn compute_initial_colors<G: DigraphView>(pair: &GraphPair<'_, G>) -> Option<Ini
     let mut counts_a: Vec<u32> = Vec::new();
     let mut counts_b: Vec<u32> = Vec::new();
 
-    for u in 0..n {
-        let sig = InitialSig {
-            label: pair.ga.label(u),
-            is_init: pair.ga.is_init(u),
-            has_self_loop: pair.rev_a.has_self_loop[u],
-            out_degree: pair.ga.successors(u).len() as u32,
-            in_degree: pair.rev_a.in_degree(u) as u32,
-            dist_from_init: dist_a[u],
-            scc_size: scc_a[u],
-        };
+    for (u, &sig) in sigs_a.iter().enumerate() {
         let c = *sig_map.entry(sig).or_insert_with(|| {
             let id = counts_a.len() as u32;
             counts_a.push(0);
@@ -567,16 +953,7 @@ fn compute_initial_colors<G: DigraphView>(pair: &GraphPair<'_, G>) -> Option<Ini
         counts_a[c as usize] += 1;
     }
 
-    for v in 0..n {
-        let sig = InitialSig {
-            label: pair.gb.label(v),
-            is_init: pair.gb.is_init(v),
-            has_self_loop: pair.rev_b.has_self_loop[v],
-            out_degree: pair.gb.successors(v).len() as u32,
-            in_degree: pair.rev_b.in_degree(v) as u32,
-            dist_from_init: dist_b[v],
-            scc_size: scc_b[v],
-        };
+    for (v, &sig) in sigs_b.iter().enumerate() {
         let &c = sig_map.get(&sig)?;
         cb[v] = c;
         counts_b[c as usize] += 1;
@@ -588,11 +965,290 @@ fn compute_initial_colors<G: DigraphView>(pair: &GraphPair<'_, G>) -> Option<Ini
     Some(InitialColors { a: ca, b: cb, num_colors: counts_a.len() })
 }
 
+/// Decomposes `g` into weakly connected components in O(V + E) time (iterative BFS).
+fn weakly_connected_components<G: DigraphView>(g: &G, rev: &RevCsr) -> Vec<Vec<u32>> {
+    let n = g.len();
+    let mut visited = vec![false; n];
+    let mut queue = VecDeque::new();
+    let mut comps = Vec::new();
+
+    for start in 0..n {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        queue.push_back(start as u32);
+        let mut comp = Vec::new();
+        while let Some(u) = queue.pop_front() {
+            comp.push(u);
+            let uu = u as usize;
+            for &v in g.successors(uu) {
+                let vu = v as usize;
+                if !visited[vu] {
+                    visited[vu] = true;
+                    queue.push_back(v);
+                }
+            }
+            for &v in rev.in_neighbors(uu) {
+                let vu = v as usize;
+                if !visited[vu] {
+                    visited[vu] = true;
+                    queue.push_back(v);
+                }
+            }
+        }
+        comps.push(comp);
+    }
+    comps
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct SigCount {
+    sig: InitialSig,
+    count: u32,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CompFingerprint {
+    vertex_count: u32,
+    edge_count: u32,
+    init_count: u32,
+    sig_hist: Vec<SigCount>,
+}
+
+struct ComponentData {
+    orig_vertices: Vec<u32>,
+    graph: LabeledDigraph,
+    rev: RevCsr,
+    fingerprint: CompFingerprint,
+}
+
+fn extract_components<G: DigraphView>(g: &G, raw_comps: Vec<Vec<u32>>) -> Vec<ComponentData> {
+    let n = g.len();
+    let mut local_id = vec![0u32; n];
+    let mut result = Vec::with_capacity(raw_comps.len());
+
+    for orig_vertices in raw_comps {
+        let cn = orig_vertices.len();
+        for (i, &u) in orig_vertices.iter().enumerate() {
+            local_id[u as usize] = i as u32;
+        }
+        let mut labels = Vec::with_capacity(cn);
+        let mut is_init = Vec::with_capacity(cn);
+        let mut adj = Vec::with_capacity(cn);
+        let mut init_count = 0u32;
+        for &u in &orig_vertices {
+            let uu = u as usize;
+            labels.push(g.label(uu));
+            let init = g.is_init(uu);
+            is_init.push(init);
+            if init {
+                init_count += 1;
+            }
+            let row: Vec<u32> = g.successors(uu).iter().map(|&v| local_id[v as usize]).collect();
+            adj.push(row);
+        }
+        let graph = LabeledDigraph::from_adj(labels, is_init, &adj);
+        let comp_rev = RevCsr::build(&graph);
+        let mut sigs = vertex_initial_sigs(&graph, &comp_rev);
+        sigs.sort_unstable();
+        let mut sig_hist: Vec<SigCount> = Vec::new();
+        for sig in sigs {
+            if let Some(last) = sig_hist.last_mut()
+                && last.sig == sig
+            {
+                last.count += 1;
+            } else {
+                sig_hist.push(SigCount { sig, count: 1 });
+            }
+        }
+        let fingerprint = CompFingerprint {
+            vertex_count: cn as u32,
+            edge_count: graph.edge_count() as u32,
+            init_count,
+            sig_hist,
+        };
+        result.push(ComponentData { orig_vertices, graph, rev: comp_rev, fingerprint });
+    }
+    result
+}
+
+struct CompMember {
+    comp_idx: usize,
+    iso: Vec<u32>,
+}
+
+struct CompClass {
+    rep_a_idx: usize,
+    members_a: Vec<CompMember>,
+    matched_b: Vec<CompMember>,
+}
+
+fn cluster_a_components(
+    comps_a: &[ComponentData],
+    a_indices: &[usize],
+    work: &mut WorkBudget,
+) -> Result<Vec<CompClass>, LabeledIsoResult> {
+    let mut classes: Vec<CompClass> = Vec::new();
+    for &ai in a_indices {
+        let ca = &comps_a[ai];
+        let mut assigned = false;
+        for cls in &mut classes {
+            let rep = &comps_a[cls.rep_a_idx];
+            let pair = GraphPair { ga: &ca.graph, rev_a: &ca.rev, gb: &rep.graph, rev_b: &rep.rev };
+            match solve_connected(&pair, work) {
+                LabeledIsoResult::Isomorphic(psi) => {
+                    cls.members_a.push(CompMember { comp_idx: ai, iso: psi });
+                    assigned = true;
+                    break;
+                }
+                LabeledIsoResult::NotIsomorphic => {}
+                LabeledIsoResult::Unknown(reason) => return Err(LabeledIsoResult::Unknown(reason)),
+            }
+        }
+        if !assigned {
+            let id_iso: Vec<u32> = (0..ca.graph.vertex_count() as u32).collect();
+            classes.push(CompClass {
+                rep_a_idx: ai,
+                members_a: vec![CompMember { comp_idx: ai, iso: id_iso }],
+                matched_b: Vec::new(),
+            });
+        }
+    }
+    Ok(classes)
+}
+
+fn solve_component_bucket(
+    comps_a: &[ComponentData],
+    comps_b: &[ComponentData],
+    a_indices: &[usize],
+    b_indices: &[usize],
+    phi: &mut [u32],
+    work: &mut WorkBudget,
+) -> Result<(), LabeledIsoResult> {
+    if a_indices.len() == 1 {
+        let ca = &comps_a[a_indices[0]];
+        let cb = &comps_b[b_indices[0]];
+        let pair = GraphPair { ga: &ca.graph, rev_a: &ca.rev, gb: &cb.graph, rev_b: &cb.rev };
+        match solve_connected(&pair, work) {
+            LabeledIsoResult::Isomorphic(local_phi) => {
+                for (u, &v) in local_phi.iter().enumerate() {
+                    phi[ca.orig_vertices[u] as usize] = cb.orig_vertices[v as usize];
+                }
+                return Ok(());
+            }
+            LabeledIsoResult::NotIsomorphic => return Err(LabeledIsoResult::NotIsomorphic),
+            LabeledIsoResult::Unknown(reason) => return Err(LabeledIsoResult::Unknown(reason)),
+        }
+    }
+
+    let mut classes = cluster_a_components(comps_a, a_indices, work)?;
+
+    for &bi in b_indices {
+        let cb = &comps_b[bi];
+        let mut matched = false;
+        for cls in &mut classes {
+            if cls.matched_b.len() >= cls.members_a.len() {
+                continue;
+            }
+            let rep = &comps_a[cls.rep_a_idx];
+            let pair = GraphPair { ga: &rep.graph, rev_a: &rep.rev, gb: &cb.graph, rev_b: &cb.rev };
+            match solve_connected(&pair, work) {
+                LabeledIsoResult::Isomorphic(psi) => {
+                    cls.matched_b.push(CompMember { comp_idx: bi, iso: psi });
+                    matched = true;
+                    break;
+                }
+                LabeledIsoResult::NotIsomorphic => {}
+                LabeledIsoResult::Unknown(reason) => return Err(LabeledIsoResult::Unknown(reason)),
+            }
+        }
+        if !matched {
+            return Err(LabeledIsoResult::NotIsomorphic);
+        }
+    }
+
+    for cls in &classes {
+        for (ma, mb) in cls.members_a.iter().zip(cls.matched_b.iter()) {
+            let orig_a = &comps_a[ma.comp_idx].orig_vertices;
+            let orig_b = &comps_b[mb.comp_idx].orig_vertices;
+            for (u, &rep_u) in ma.iso.iter().enumerate() {
+                let b_u = mb.iso[rep_u as usize] as usize;
+                phi[orig_a[u] as usize] = orig_b[b_u];
+            }
+        }
+    }
+    Ok(())
+}
+
+fn solve_by_components<G: DigraphView>(
+    pair: &GraphPair<'_, G>,
+    work: &mut WorkBudget,
+) -> LabeledIsoResult {
+    let n = pair.ga.len();
+    if !work.charge((n + pair.ga.edge_count()).max(1) as u64) {
+        return LabeledIsoResult::Unknown(work.exceeded_reason());
+    }
+
+    let raw_a = weakly_connected_components(pair.ga, pair.rev_a);
+    let raw_b = weakly_connected_components(pair.gb, pair.rev_b);
+    if raw_a.len() != raw_b.len() {
+        return LabeledIsoResult::NotIsomorphic;
+    }
+    if raw_a.len() <= 1 {
+        return solve_connected(pair, work);
+    }
+
+    let comps_a = extract_components(pair.ga, raw_a);
+    let comps_b = extract_components(pair.gb, raw_b);
+
+    let mut buckets_a: FxHashMap<CompFingerprint, Vec<usize>> = FxHashMap::default();
+    let mut buckets_b: FxHashMap<CompFingerprint, Vec<usize>> = FxHashMap::default();
+    for (idx, c) in comps_a.iter().enumerate() {
+        buckets_a.entry(c.fingerprint.clone()).or_default().push(idx);
+    }
+    for (idx, c) in comps_b.iter().enumerate() {
+        buckets_b.entry(c.fingerprint.clone()).or_default().push(idx);
+    }
+    if buckets_a.len() != buckets_b.len() {
+        return LabeledIsoResult::NotIsomorphic;
+    }
+
+    let mut bucket_pairs: Vec<(Vec<usize>, Vec<usize>)> = Vec::with_capacity(buckets_a.len());
+    for (fp, a_indices) in buckets_a {
+        let Some(b_indices) = buckets_b.remove(&fp) else {
+            return LabeledIsoResult::NotIsomorphic;
+        };
+        if a_indices.len() != b_indices.len() {
+            return LabeledIsoResult::NotIsomorphic;
+        }
+        bucket_pairs.push((a_indices, b_indices));
+    }
+
+    // Solve smaller component buckets first to reject mismatches quickly.
+    bucket_pairs.sort_by_key(|(ai, _)| (ai.len(), comps_a[ai[0]].graph.vertex_count()));
+
+    let mut phi = vec![0u32; n];
+    for (a_indices, b_indices) in &bucket_pairs {
+        if let Err(early) =
+            solve_component_bucket(&comps_a, &comps_b, a_indices, b_indices, &mut phi, work)
+        {
+            return early;
+        }
+    }
+    if verify_view_bijection(pair.ga, pair.gb, &phi) {
+        LabeledIsoResult::Isomorphic(phi)
+    } else {
+        LabeledIsoResult::Unknown("internal component composition verification failed".to_owned())
+    }
+}
+
 struct WorkBudget {
     max_search_nodes: usize,
     max_work_units: u64,
     nodes_visited: usize,
     work_units: u64,
+    total_probes: usize,
 }
 
 impl WorkBudget {
@@ -602,12 +1258,17 @@ impl WorkBudget {
             max_work_units: budget.max_work_units,
             nodes_visited: 0,
             work_units: 0,
+            total_probes: 0,
         }
     }
 
     fn charge(&mut self, units: u64) -> bool {
         self.work_units = self.work_units.saturating_add(units);
         self.work_units <= self.max_work_units
+    }
+
+    fn remaining_work(&self) -> u64 {
+        self.max_work_units.saturating_sub(self.work_units)
     }
 
     fn visit_node(&mut self) -> bool {
@@ -689,6 +1350,22 @@ impl SidePartition {
             order,
             pos,
             cell_of: colors.to_vec(),
+            count: vec![0; n],
+            touched: Vec::new(),
+            cell_hit: vec![false; n],
+            touched_cells: Vec::new(),
+            bucket_head: vec![u32::MAX; n],
+            bucket_next: vec![u32::MAX; n],
+            group_buf: Vec::new(),
+        }
+    }
+
+    fn clone_partition_state(&self) -> Self {
+        let n = self.order.len();
+        Self {
+            order: self.order.clone(),
+            pos: self.pos.clone(),
+            cell_of: self.cell_of.clone(),
             count: vec![0; n],
             touched: Vec::new(),
             cell_hit: vec![false; n],
@@ -831,6 +1508,27 @@ impl CoupledPartition {
             split_log: Vec::new(),
             worklist,
             in_worklist,
+            runs_a: Vec::new(),
+            runs_b: Vec::new(),
+        }
+    }
+
+    /// Creates a self-automorphism probe partition with both sides initialized to `self.side_b`.
+    fn clone_side_b_as_pair(&self) -> Self {
+        let n = self.n;
+        let mut cell_start = Vec::with_capacity(n);
+        cell_start.extend_from_slice(&self.cell_start);
+        let mut cell_len = Vec::with_capacity(n);
+        cell_len.extend_from_slice(&self.cell_len);
+        Self {
+            n,
+            side_a: self.side_b.clone_partition_state(),
+            side_b: self.side_b.clone_partition_state(),
+            cell_start,
+            cell_len,
+            split_log: Vec::new(),
+            worklist: VecDeque::new(),
+            in_worklist: vec![false; n],
             runs_a: Vec::new(),
             runs_b: Vec::new(),
         }
@@ -1171,22 +1869,151 @@ struct SearchFrame {
     target_cell: usize,
     candidates: Vec<u32>,
     next_idx: usize,
-    has_active_branch: bool,
+    active_candidate: Option<u32>,
+    failed: Vec<u32>,
+    pruned: Vec<bool>,
+    cand_index: FxHashMap<u32, usize>,
+    probe_failures: usize,
 }
 
 impl SearchFrame {
     fn from_cell(part: &CoupledPartition, cell: usize) -> Self {
+        let candidates = part.cell_slice_b(cell).to_vec();
+        let len = candidates.len();
         Self {
             checkpoint: part.checkpoint(),
             u: part.side_a.order[part.cell_start[cell] as usize],
             target_cell: cell,
-            candidates: part.cell_slice_b(cell).to_vec(),
+            candidates,
             next_idx: 0,
-            has_active_branch: false,
+            active_candidate: None,
+            failed: Vec::new(),
+            pruned: vec![false; len],
+            cand_index: FxHashMap::default(),
+            probe_failures: 0,
+        }
+    }
+
+    fn ensure_cand_index(&mut self) {
+        if self.cand_index.is_empty() && !self.candidates.is_empty() {
+            self.cand_index.reserve(self.candidates.len());
+            for (idx, &w) in self.candidates.iter().enumerate() {
+                self.cand_index.insert(w, idx);
+            }
         }
     }
 }
 
+/// Independently verifies that `tau` is an automorphism of `g` fixing every vertex in `prefix`
+/// pointwise and mapping `w_from -> w_to`.
+fn verify_automorphism_fixing<G: DigraphView>(
+    g: &G,
+    tau: &[u32],
+    prefix: &[u32],
+    w_from: u32,
+    w_to: u32,
+) -> bool {
+    if tau.len() != g.len() || tau[w_from as usize] != w_to {
+        return false;
+    }
+    if !prefix.iter().all(|&p| tau[p as usize] == p) {
+        return false;
+    }
+    verify_view_bijection(g, g, tau)
+}
+
+/// Propagates orbit pruning over `frame.candidates` from `frame.failed` using all verified
+/// generators in `aut_b` that fix `prefix_b` pointwise.
+fn propagate_orbits(aut_b: &[Vec<u32>], prefix_b: &[u32], frame: &mut SearchFrame) {
+    if frame.failed.is_empty() || aut_b.is_empty() {
+        return;
+    }
+    let fixing: Vec<&[u32]> = aut_b
+        .iter()
+        .filter(|tau| prefix_b.iter().all(|&p| tau[p as usize] == p))
+        .map(Vec::as_slice)
+        .collect();
+    if fixing.is_empty() {
+        return;
+    }
+    frame.ensure_cand_index();
+    let mut queue = VecDeque::new();
+    for &w in &frame.failed {
+        if let Some(&idx) = frame.cand_index.get(&w) {
+            frame.pruned[idx] = true;
+            queue.push_back(w);
+        }
+    }
+    while let Some(cur) = queue.pop_front() {
+        for tau in &fixing {
+            let next = tau[cur as usize];
+            if let Some(&idx) = frame.cand_index.get(&next)
+                && !frame.pruned[idx]
+            {
+                frame.pruned[idx] = true;
+                queue.push_back(next);
+            }
+        }
+    }
+}
+
+struct ProbeQuery<'a> {
+    target_cell: usize,
+    prefix_b: &'a [u32],
+    w_from: u32,
+    w_to: u32,
+}
+
+/// Bounded self-automorphism search on `gb` looking for a verified `tau ∈ Aut(gb)` that fixes
+/// `prefix_b` pointwise and maps `w_from -> w_to`.
+fn probe_automorphism<G: DigraphView>(
+    pair: &GraphPair<'_, G>,
+    part: &CoupledPartition,
+    query: &ProbeQuery<'_>,
+    outer_work: &mut WorkBudget,
+) -> Option<Vec<u32>> {
+    if outer_work.total_probes >= MAX_TOTAL_PROBES {
+        return None;
+    }
+    let copy_cost = part.n.max(1) as u64;
+    if outer_work.remaining_work() <= copy_cost {
+        return None;
+    }
+    outer_work.total_probes += 1;
+    let _ = outer_work.charge(copy_cost);
+
+    let mut probe_part = part.clone_side_b_as_pair();
+    probe_part.individualize(query.target_cell, query.w_from, query.w_to);
+    let self_pair = GraphPair { ga: pair.gb, rev_a: pair.rev_b, gb: pair.gb, rev_b: pair.rev_b };
+    let max_probe_work = outer_work.remaining_work().min(PROBE_MAX_WORK);
+    let mut probe_work = WorkBudget::new(IsoBudget {
+        max_states: part.n,
+        max_search_nodes: PROBE_MAX_NODES,
+        max_work_units: max_probe_work,
+    });
+
+    let res = search_iterative_core(&self_pair, &mut probe_part, &mut probe_work, false);
+    let _ = outer_work.charge(probe_work.work_units);
+    match res {
+        LabeledIsoResult::Isomorphic(tau)
+            if verify_automorphism_fixing(
+                pair.gb,
+                &tau,
+                query.prefix_b,
+                query.w_from,
+                query.w_to,
+            ) =>
+        {
+            Some(tau)
+        }
+        LabeledIsoResult::Isomorphic(_)
+        | LabeledIsoResult::NotIsomorphic
+        | LabeledIsoResult::Unknown(_) => None,
+    }
+}
+
+/// Top-level solver: iterated interchangeable twin reduction -> WCC decomposition ->
+/// active-cell refinement + verified orbit-pruned iterative IR search.
 fn solve_view_iso<G: DigraphView>(ga: &G, gb: &G, budget: IsoBudget) -> LabeledIsoResult {
     let n = ga.len();
     if n != gb.len() || ga.edge_count() != gb.edge_count() {
@@ -1202,23 +2029,132 @@ fn solve_view_iso<G: DigraphView>(ga: &G, gb: &G, budget: IsoBudget) -> LabeledI
         ));
     }
 
+    let mut work = WorkBudget::new(budget);
     let rev_a = RevCsr::build(ga);
     let rev_b = RevCsr::build(gb);
     let pair = GraphPair { ga, rev_a: &rev_a, gb, rev_b: &rev_b };
+    if !work.charge((n + ga.edge_count()).max(1) as u64) {
+        return LabeledIsoResult::Unknown(work.exceeded_reason());
+    }
 
-    let Some(init) = compute_initial_colors(&pair) else {
-        return LabeledIsoResult::NotIsomorphic;
-    };
-
-    let mut part = CoupledPartition::from_initial_colors(&init);
-    let mut work = WorkBudget::new(budget);
-    search_iterative(&pair, &mut part, &mut work)
+    let first_step = try_twin_step(&pair);
+    match first_step {
+        TwinStepResult::Mismatch => LabeledIsoResult::NotIsomorphic,
+        TwinStepResult::NoTwins => solve_by_components(&pair, &mut work),
+        TwinStepResult::Reduced(first_q) => solve_after_twin_reduction(*first_q, &mut work),
+    }
 }
 
-fn search_iterative<G: DigraphView>(
+fn solve_after_twin_reduction(first_q: QuotientPair, work: &mut WorkBudget) -> LabeledIsoResult {
+    let mut cur_a = first_q.qa;
+    let mut cur_b = first_q.qb;
+    let mut layers = vec![first_q.layer];
+
+    loop {
+        if cur_a.edge_count() != cur_b.edge_count() {
+            return LabeledIsoResult::NotIsomorphic;
+        }
+        if cur_a.vertex_count() == 1 {
+            let lifted = lift_all_twin_layers(&layers, vec![0]);
+            return LabeledIsoResult::Isomorphic(lifted);
+        }
+        if !work.charge((cur_a.vertex_count() + cur_a.edge_count()).max(1) as u64) {
+            return LabeledIsoResult::Unknown(work.exceeded_reason());
+        }
+        let rev_a = RevCsr::build(&cur_a);
+        let rev_b = RevCsr::build(&cur_b);
+        let pair = GraphPair { ga: &cur_a, rev_a: &rev_a, gb: &cur_b, rev_b: &rev_b };
+        match try_twin_step(&pair) {
+            TwinStepResult::Mismatch => return LabeledIsoResult::NotIsomorphic,
+            TwinStepResult::Reduced(next_q) => {
+                cur_a = next_q.qa;
+                cur_b = next_q.qb;
+                layers.push(next_q.layer);
+            }
+            TwinStepResult::NoTwins => {
+                return match solve_by_components(&pair, work) {
+                    LabeledIsoResult::Isomorphic(phi_q) => {
+                        LabeledIsoResult::Isomorphic(lift_all_twin_layers(&layers, phi_q))
+                    }
+                    LabeledIsoResult::NotIsomorphic => LabeledIsoResult::NotIsomorphic,
+                    LabeledIsoResult::Unknown(reason) => LabeledIsoResult::Unknown(reason),
+                };
+            }
+        }
+    }
+}
+
+fn solve_connected<G: DigraphView>(
+    pair: &GraphPair<'_, G>,
+    work: &mut WorkBudget,
+) -> LabeledIsoResult {
+    let Some(init) = compute_initial_colors(pair) else {
+        return LabeledIsoResult::NotIsomorphic;
+    };
+    let mut part = CoupledPartition::from_initial_colors(&init);
+    search_iterative_core(pair, &mut part, work, true)
+}
+
+struct OrbitState {
+    aut_b: Vec<Vec<u32>>,
+    prefix_b: Vec<u32>,
+    enabled: bool,
+}
+
+impl OrbitState {
+    fn new(enabled: bool) -> Self {
+        Self { aut_b: Vec::new(), prefix_b: Vec::new(), enabled }
+    }
+
+    fn try_prune_candidate<G: DigraphView>(
+        &mut self,
+        pair: &GraphPair<'_, G>,
+        part: &CoupledPartition,
+        frame: &mut SearchFrame,
+        cand_idx: usize,
+        work: &mut WorkBudget,
+    ) -> bool {
+        if frame.pruned[cand_idx] {
+            return true;
+        }
+        if !self.enabled
+            || frame.failed.is_empty()
+            || frame.probe_failures >= MAX_PROBES_PER_FRAME
+            || self.aut_b.len() >= MAX_AUT_GENERATORS
+        {
+            return false;
+        }
+        let w_to = frame.candidates[cand_idx];
+        let probe_reps_start = frame.failed.len().saturating_sub(2);
+        let mut found_tau: Option<Vec<u32>> = None;
+        for &w_from in &frame.failed[probe_reps_start..] {
+            let query = ProbeQuery {
+                target_cell: frame.target_cell,
+                prefix_b: &self.prefix_b,
+                w_from,
+                w_to,
+            };
+            if let Some(tau) = probe_automorphism(pair, part, &query, work) {
+                found_tau = Some(tau);
+                break;
+            }
+        }
+        if let Some(tau) = found_tau {
+            self.aut_b.push(tau);
+            propagate_orbits(&self.aut_b, &self.prefix_b, frame);
+            frame.pruned[cand_idx]
+        } else {
+            frame.probe_failures += 1;
+            false
+        }
+    }
+}
+
+fn search_iterative_core<G: DigraphView>(
     pair: &GraphPair<'_, G>,
     part: &mut CoupledPartition,
     work: &mut WorkBudget,
+    enable_orbit_pruning: bool,
 ) -> LabeledIsoResult {
     if !work.visit_node() {
         return LabeledIsoResult::Unknown(work.exceeded_reason());
@@ -1241,24 +2177,40 @@ fn search_iterative<G: DigraphView>(
         return LabeledIsoResult::NotIsomorphic;
     };
     let mut stack = vec![SearchFrame::from_cell(part, root_cell)];
+    let mut orbits = OrbitState::new(enable_orbit_pruning);
 
     while let Some(frame) = stack.last_mut() {
-        if frame.has_active_branch {
+        if let Some(failed_w) = frame.active_candidate.take() {
             part.rollback(frame.checkpoint);
-            frame.has_active_branch = false;
-        }
-        if frame.next_idx >= frame.candidates.len() {
-            stack.pop();
-            continue;
+            orbits.prefix_b.pop();
+            if orbits.enabled {
+                frame.failed.push(failed_w);
+                propagate_orbits(&orbits.aut_b, &orbits.prefix_b, frame);
+            }
         }
 
-        let w = frame.candidates[frame.next_idx];
-        frame.next_idx += 1;
+        let mut chosen: Option<u32> = None;
+        while frame.next_idx < frame.candidates.len() {
+            let idx = frame.next_idx;
+            frame.next_idx += 1;
+            if orbits.try_prune_candidate(pair, part, frame, idx, work) {
+                continue;
+            }
+            chosen = Some(frame.candidates[idx]);
+            break;
+        }
+
+        let Some(w) = chosen else {
+            stack.pop();
+            continue;
+        };
+
         if !work.visit_node() {
             return LabeledIsoResult::Unknown(work.exceeded_reason());
         }
 
-        frame.has_active_branch = true;
+        frame.active_candidate = Some(w);
+        orbits.prefix_b.push(w);
         part.individualize(frame.target_cell, frame.u, w);
 
         match part.refine(pair, work) {
