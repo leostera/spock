@@ -11,7 +11,8 @@ use spock_ir::{ActionId, Program, Value};
 
 use crate::{
     Backend,
-    code::{Compiled, Fields},
+    clock::Instant,
+    code::{Code, Compiled, Fields},
     compile::compile_with_options,
     report::decode_fields,
     rt::{Error, Heap},
@@ -169,6 +170,36 @@ fn prior_violation_summary(
     None
 }
 
+/// Promotes `code` to Cranelift native machine code once exploration crosses the same
+/// bytecode-scaled frontier/wall-time thresholds as [`crate::search`] (or generated-transition
+/// volume), so small-state heavy-action models do not stay on Tier-0 VM.
+fn maybe_promote_native(
+    code: &Code,
+    store: &Store,
+    distinct: usize,
+    generated: u64,
+    started: Instant,
+) {
+    if !code.wants_native || code.native.get().is_some() {
+        return;
+    }
+    let insts = code.insts.len();
+    let (min_states, min_ms) = if insts <= 1_500 {
+        (256usize, 12u128)
+    } else if insts <= 3_500 {
+        (1_024, 30)
+    } else {
+        (2_500, 120)
+    };
+    let min_generated = (min_states as u64).saturating_mul(8);
+    if distinct >= min_states
+        || generated >= min_generated
+        || started.elapsed().as_millis() >= min_ms
+    {
+        let _ = code.promote_native(store);
+    }
+}
+
 /// Explores `program`'s exact transition system without COI, POR, or automatic symmetry.
 ///
 /// Unlike [`crate::check`], exploration does not halt on invariant, type, step-property, or
@@ -180,8 +211,8 @@ pub fn explore_graph(program: &Program, options: &GraphOptions) -> Result<Explor
 }
 
 fn explore_here(program: &Program, options: &GraphOptions) -> Result<ExploredGraph, String> {
-    let store = Store::new(FIRST_LOG2, 2);
-    store.set_single_threaded(true);
+    let started = Instant::now();
+    let store = Store::new(FIRST_LOG2, 1);
     let mut heap = Heap::new(store.writer(0));
 
     let mut compiled = compile_with_options(
@@ -230,9 +261,18 @@ fn explore_here(program: &Program, options: &GraphOptions) -> Result<ExploredGra
     let mut stopped_reason: Option<String> = None;
 
     // 1. Initial states (depth 1).
+    if compiled.code.init_heavy
+        && compiled.code.wants_native
+        && compiled.code.native.get().is_none()
+    {
+        let _ = compiled.code.promote_native(&store);
+    }
     let mut init_err: Option<String> = None;
     let init_res = walk.run(&mut heap, &compiled.init, &[], &mut |heap, state, emit| {
         generated += 1;
+        if generated.is_multiple_of(256) {
+            maybe_promote_native(&compiled.code, heap.store, state_words.len(), generated, started);
+        }
         if let Some(0) = options.max_depth {
             truncated = true;
             truncation_reason = Some("max_depth (0)".to_owned());
@@ -296,19 +336,16 @@ fn explore_here(program: &Program, options: &GraphOptions) -> Result<ExploredGra
 
     while !truncated && level_start < level_end {
         let cur_depth = state_depth[level_start];
-        let at_depth_cap = options.max_depth.is_some_and(|cap| cur_depth >= cap);
+        let depth_cap = options.max_depth.filter(|&cap| cur_depth >= cap);
 
-        // Promote to Cranelift native machine code once the state space is non-trivial.
-        if compiled.code.wants_native
-            && compiled.code.native.get().is_none()
-            && state_words.len() >= 256
-        {
-            let _ = compiled.code.promote_native(&store);
-        }
+        maybe_promote_native(&compiled.code, &store, state_words.len(), generated, started);
 
         let mut level_truncated = false;
 
         for u_usize in level_start..level_end {
+            if u_usize > level_start {
+                maybe_promote_native(&compiled.code, &store, state_words.len(), generated, started);
+            }
             let u = u_usize as u32;
             let cur = state_words[u_usize].clone();
             let mut raw_succs: u64 = 0;
@@ -358,11 +395,10 @@ fn explore_here(program: &Program, options: &GraphOptions) -> Result<ExploredGra
                 let target_idx = if let Some(&existing) = seen.get(&key) {
                     existing
                 } else {
-                    if at_depth_cap {
+                    if let Some(cap) = depth_cap {
                         truncated = true;
                         level_truncated = true;
-                        truncation_reason =
-                            Some(format!("max_depth ({})", options.max_depth.unwrap()));
+                        truncation_reason = Some(format!("max_depth ({cap})"));
                         return Ok(true);
                     }
                     if state_words.len() as u64 >= options.max_states {
@@ -447,7 +483,7 @@ fn explore_here(program: &Program, options: &GraphOptions) -> Result<ExploredGra
             out.dedup();
             succs[u_usize] = out;
 
-            if level_truncated && !at_depth_cap {
+            if level_truncated && depth_cap.is_none() {
                 // Stopped mid-state due to max_states; do not classify this state as deadlock.
                 break;
             }
