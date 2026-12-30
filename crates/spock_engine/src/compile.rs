@@ -3410,8 +3410,19 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                     return Ok(dst);
                 }
                 let b = self.collector(Build::Set, binders.iter().map(|(_, domain)| domain));
+                let pure_body = filter.as_ref().is_none_or(|f| !self.hoist.can_fail(f))
+                    && !self.hoist.can_fail(value);
+                if pure_body
+                    && binders.len() == 1
+                    && filter.is_none()
+                    && matches!(value.kind, ExprKind::Local(l) if l == binders[0].0)
+                    && let Domain::Set(ds) = &binders[0].1
+                    && !is_streamed(&binders[0].1)
+                {
+                    return self.expr(ds, scope);
+                }
                 self.emit(Inst::BuildStart { b });
-                self.nest(binders, scope, &mut |c, scope| {
+                let mut push_elem = |c: &mut Self, scope: &mut Scope| {
                     let skip = c.label();
                     if let Some(filter) = filter {
                         let t = c.expr(filter, scope)?;
@@ -3421,7 +3432,12 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                     c.emit(Inst::BuildPush { b, src: v });
                     c.place(skip);
                     Ok(())
-                })?;
+                };
+                if pure_body {
+                    self.nest_unordered(binders, &[], scope, &mut push_elem)?;
+                } else {
+                    self.nest(binders, scope, &mut push_elem)?;
+                }
                 let dst = self.reg();
                 self.emit(Inst::BuildFinish { b, dst, kind: Build::Set });
                 dst
@@ -4656,6 +4672,89 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 self.place(end);
                 Ok(dst)
             }
+            ExprKind::Builtin(Builtin::Elements, args) => {
+                let seq_reg = self.expr(&args[0], scope)?;
+                let dst = self.fresh(Word::bool(false));
+                let found = self.label();
+                let it = self.code.iters;
+                self.code.iters += 1;
+                self.emit(Inst::IterStart { it, src: seq_reg });
+                self.hint_last(SetDom::NeverBitset);
+                let (top, done) = (self.label(), self.label());
+                let elem = self.reg();
+                self.place(top);
+                self.emit(Inst::IterNext { it, dst: elem, done });
+                let eq = self.op2(Op2::Eq, elem, x_reg);
+                self.emit(Inst::Test { cond: eq, when: false, to: top });
+                self.emit(Inst::Const { dst, w: Word::bool(true) });
+                self.emit(Inst::Jump { to: found });
+                self.place(done);
+                self.place(found);
+                Ok(dst)
+            }
+            ExprKind::Builtin(Builtin::UnionAll, args) => {
+                let dst = self.fresh(Word::bool(false));
+                let found = self.label();
+                let inner_dom = self.set_dom_of(s.ty);
+                let outer_expr = &args[0];
+                if !self.is_closed_const_root(outer_expr)
+                    && let ExprKind::SetOf { binders, filter, value } = &outer_expr.kind
+                    && self.setof_infallible(binders, filter.as_deref(), value)
+                {
+                    let mut inner_scope = scope.clone();
+                    self.nest_unordered(binders, &[], &mut inner_scope, &mut |c, s_scope| {
+                        let skip = c.label();
+                        if let Some(f) = filter {
+                            let t = c.expr(f, s_scope)?;
+                            c.emit(Inst::Test { cond: t, when: false, to: skip });
+                        }
+                        let hit = if c.is_lazy_set_expr(value) && !c.hoist.can_fail(value) {
+                            c.membership_reg(x_reg, value, s_scope)?
+                        } else {
+                            let inner = c.expr(value, s_scope)?;
+                            c.op2_hint(Op2::In, x_reg, inner, inner_dom)
+                        };
+                        c.emit(Inst::Test { cond: hit, when: false, to: skip });
+                        c.emit(Inst::Const { dst, w: Word::bool(true) });
+                        c.emit(Inst::Jump { to: found });
+                        c.place(skip);
+                        Ok(())
+                    })?;
+                } else if let ExprKind::Builtin(Builtin::Elements, seq_args) = &outer_expr.kind {
+                    let seq_reg = self.expr(&seq_args[0], scope)?;
+                    let it = self.code.iters;
+                    self.code.iters += 1;
+                    self.emit(Inst::IterStart { it, src: seq_reg });
+                    self.hint_last(SetDom::NeverBitset);
+                    let (top, done) = (self.label(), self.label());
+                    let inner = self.reg();
+                    self.place(top);
+                    self.emit(Inst::IterNext { it, dst: inner, done });
+                    let hit = self.op2_hint(Op2::In, x_reg, inner, inner_dom);
+                    self.emit(Inst::Test { cond: hit, when: false, to: top });
+                    self.emit(Inst::Const { dst, w: Word::bool(true) });
+                    self.emit(Inst::Jump { to: found });
+                    self.place(done);
+                } else {
+                    let outer_reg = self.expr(outer_expr, scope)?;
+                    let outer_dom = self.set_dom_of(outer_expr.ty);
+                    let it = self.code.iters;
+                    self.code.iters += 1;
+                    self.emit(Inst::IterStart { it, src: outer_reg });
+                    self.hint_last(outer_dom);
+                    let (top, done) = (self.label(), self.label());
+                    let inner = self.reg();
+                    self.place(top);
+                    self.emit(Inst::IterNext { it, dst: inner, done });
+                    let hit = self.op2_hint(Op2::In, x_reg, inner, inner_dom);
+                    self.emit(Inst::Test { cond: hit, when: false, to: top });
+                    self.emit(Inst::Const { dst, w: Word::bool(true) });
+                    self.emit(Inst::Jump { to: found });
+                    self.place(done);
+                }
+                self.place(found);
+                Ok(dst)
+            }
             ExprKind::Builtin(Builtin::Subsets, args) => {
                 let t = self.expr(&args[0], scope)?;
                 let dom = self.set_dom_of(args[0].ty);
@@ -4673,6 +4772,99 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 Ok(self.op2_hint(Op2::In, x_reg, s, dom))
             }
         }
+    }
+
+    /// Counts a single-binder identity `SetOf` (`{ x for x in D if P(x) }.len()` or `S.count(p)`,
+    /// possibly wrapped in `let` bindings from HOF lowering) in a loop without materializing the
+    /// set, preserving exact filter evaluation order and `MAX_ELEMENTS` build-limit errors.
+    fn try_setof_len(&mut self, set: &Expr, scope: &mut Scope) -> R<Option<Reg>> {
+        // Check before emitting any `let` prelude bindings so fallback never double-evaluates.
+        let mut cursor = set;
+        while let ExprKind::Let { body, .. } = &cursor.kind {
+            cursor = body;
+        }
+        let ExprKind::SetOf { binders, .. } = &cursor.kind else {
+            return Ok(None);
+        };
+        if binders.len() != 1 {
+            return Ok(None);
+        }
+        let ExprKind::SetOf { value, .. } = &cursor.kind else {
+            unreachable!();
+        };
+        if !matches!(value.kind, ExprKind::Local(l) if l == binders[0].0) {
+            return Ok(None);
+        }
+        let mut inner_scope = scope.clone();
+        let mut expr = set;
+        while let ExprKind::Let { local, value: let_val, body } = &expr.kind {
+            let bind = self.bind_value(let_val, &mut inner_scope)?;
+            inner_scope.set(*local, bind);
+            expr = body;
+        }
+        let ExprKind::SetOf { binders, filter, .. } = &expr.kind else {
+            unreachable!("verified above");
+        };
+        if !self.in_const
+            && self.arms.is_none()
+            && self.is_closed_const_root(expr)
+            && let Some(w) = self.eval_const_expr(expr, inner_scope.locals.len())
+        {
+            let n = crate::rt::set_len(self.heap.store, w) as i64;
+            let nw = self.heap.int(n);
+            return Ok(Some(self.konst(nw)));
+        }
+        let (local, dom) = &binders[0];
+        if filter.is_none() {
+            if !is_streamed(dom) {
+                return match dom {
+                    Domain::Set(ds) => {
+                        let s = self.expr(ds, &mut inner_scope)?;
+                        let s_dom = self.set_dom_of(ds.ty);
+                        Ok(Some(self.op1_hint(Op1::Len, s, s_dom)))
+                    }
+                    Domain::Type(ty) => {
+                        let w = self.type_values(*ty)?;
+                        let n = crate::rt::set_len(self.heap.store, w) as i64;
+                        let nw = self.heap.int(n);
+                        Ok(Some(self.konst(nw)))
+                    }
+                };
+            }
+            if let Some(n) = self.known_domain_max_len(dom)
+                && n <= MAX_ELEMENTS as u64
+            {
+                let nw = self.heap.int(n as i64);
+                return Ok(Some(self.konst(nw)));
+            }
+        }
+        let bounded = self.setof_bounded(binders);
+        let count = self.fresh(Word::int(0));
+        let one = self.konst(Word::int(1));
+        let max_el = (!bounded).then(|| self.konst(Word::int(MAX_ELEMENTS as i32)));
+        let setof_span = expr.span;
+        self.each(dom, &mut inner_scope, |c, scope, elem| {
+            scope.set(*local, Bind::Reg(elem));
+            let skip = c.label();
+            if let Some(f) = filter {
+                let t = c.expr(f, scope)?;
+                c.emit(Inst::Test { cond: t, when: false, to: skip });
+            }
+            if let Some(max_el) = max_el {
+                let over = c.op2(Op2::Eq, count, max_el);
+                let ok_lim = c.label();
+                c.emit(Inst::Test { cond: over, when: false, to: ok_lim });
+                let outer = std::mem::replace(&mut c.span, setof_span);
+                c.fail("this set has more elements than spock builds");
+                c.span = outer;
+                c.place(ok_lim);
+            }
+            let next = c.op2(Op2::Add, count, one);
+            c.emit(Inst::Move { dst: count, src: next });
+            c.place(skip);
+            Ok(())
+        })?;
+        Ok(Some(count))
     }
 
     fn builtin(&mut self, b: Builtin, args: &[Expr], ret_ty: Ty, scope: &mut Scope) -> R<Reg> {
@@ -4718,6 +4910,11 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 ExprKind::Builtin(Builtin::Keys, key_args) => {
                     let map = self.expr(&key_args[0], scope)?;
                     return Ok(self.op1_hint(Op1::Len, map, SetDom::NeverBitset));
+                }
+                ExprKind::SetOf { .. } | ExprKind::Let { .. } => {
+                    if let Some(r) = self.try_setof_len(set, scope)? {
+                        return Ok(r);
+                    }
                 }
                 _ => {}
             }
@@ -6179,6 +6376,100 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             hit
         };
         let _ = outer_locals;
+        // Stream `seq.elements()` and `S.union_all()` directly in unordered, duplicate-invariant
+        // consumers (`all`/`exists`, pure `SetOf`, `x in { ... }`), eliminating set materialization.
+        if let Domain::Set(set) = domain {
+            if let ExprKind::Builtin(Builtin::Elements, args) = &set.kind {
+                let seq_reg = self.expr(&args[0], scope)?;
+                let it = self.code.iters;
+                self.code.iters += 1;
+                self.emit(Inst::IterStart { it, src: seq_reg });
+                self.hint_last(SetDom::NeverBitset);
+                let (top, done) = (self.label(), self.label());
+                let elem = self.reg();
+                self.place(top);
+                self.emit(Inst::IterNext { it, dst: elem, done });
+                scope.set(*local, Bind::Reg(elem));
+                self.active_quant_locals.push(*local);
+                let r = self.nest_unordered(rest, &[], scope, inner);
+                self.active_quant_locals.pop();
+                r?;
+                self.emit(Inst::Jump { to: top });
+                self.place(done);
+                return Ok(());
+            }
+            if let ExprKind::Builtin(Builtin::UnionAll, args) = &set.kind {
+                let outer_expr = &args[0];
+                let inner_dom = self.set_dom_of(set.ty);
+                let mut stream_inner =
+                    |c: &mut Self, outer_scope: &mut Scope, inner_set: Reg| -> R<()> {
+                        let it = c.code.iters;
+                        c.code.iters += 1;
+                        c.emit(Inst::IterStart { it, src: inner_set });
+                        c.hint_last(inner_dom);
+                        let (top, done) = (c.label(), c.label());
+                        let elem = c.reg();
+                        c.place(top);
+                        c.emit(Inst::IterNext { it, dst: elem, done });
+                        outer_scope.set(*local, Bind::Reg(elem));
+                        c.active_quant_locals.push(*local);
+                        let r = c.nest_unordered(rest, &[], outer_scope, inner);
+                        c.active_quant_locals.pop();
+                        r?;
+                        c.emit(Inst::Jump { to: top });
+                        c.place(done);
+                        Ok(())
+                    };
+                if !self.is_closed_const_root(outer_expr)
+                    && let ExprKind::SetOf { binders: ob, filter: of, value: ov } = &outer_expr.kind
+                    && self.setof_infallible(ob, of.as_deref(), ov)
+                    && mentions_active(outer_expr, &self.active_quant_locals)
+                {
+                    let mut inner_scope = scope.clone();
+                    return self.nest_unordered(ob, &[], &mut inner_scope, &mut |c, s| {
+                        let skip = c.label();
+                        if let Some(f) = of {
+                            let t = c.expr(f, s)?;
+                            c.emit(Inst::Test { cond: t, when: false, to: skip });
+                        }
+                        let inner_set = c.expr(ov, s)?;
+                        let mut outer_scope = scope.clone();
+                        stream_inner(c, &mut outer_scope, inner_set)?;
+                        c.place(skip);
+                        Ok(())
+                    });
+                }
+                if let ExprKind::Builtin(Builtin::Elements, seq_args) = &outer_expr.kind {
+                    let seq_reg = self.expr(&seq_args[0], scope)?;
+                    let it = self.code.iters;
+                    self.code.iters += 1;
+                    self.emit(Inst::IterStart { it, src: seq_reg });
+                    self.hint_last(SetDom::NeverBitset);
+                    let (top, done) = (self.label(), self.label());
+                    let inner_set = self.reg();
+                    self.place(top);
+                    self.emit(Inst::IterNext { it, dst: inner_set, done });
+                    stream_inner(self, scope, inner_set)?;
+                    self.emit(Inst::Jump { to: top });
+                    self.place(done);
+                    return Ok(());
+                }
+                let outer_reg = self.expr(outer_expr, scope)?;
+                let outer_dom = self.set_dom_of(outer_expr.ty);
+                let it = self.code.iters;
+                self.code.iters += 1;
+                self.emit(Inst::IterStart { it, src: outer_reg });
+                self.hint_last(outer_dom);
+                let (top, done) = (self.label(), self.label());
+                let inner_set = self.reg();
+                self.place(top);
+                self.emit(Inst::IterNext { it, dst: inner_set, done });
+                stream_inner(self, scope, inner_set)?;
+                self.emit(Inst::Jump { to: top });
+                self.place(done);
+                return Ok(());
+            }
+        }
         if rest.is_empty()
             && let Domain::Set(set) = domain
             && !self.is_closed_const_root(set)
