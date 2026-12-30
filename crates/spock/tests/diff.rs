@@ -327,6 +327,26 @@ fn mcp_spock_diff_tool_pair_git_and_containment() {
     let w0_resp = mcp_diff_workers(&mut stdin, &mut stdout, 10, 0);
     assert_eq!(w0_resp["result"]["isError"], true, "expected workers=0 error: {w0_resp}");
 
+    // 6. MCP `no_cache: true` option is accepted and returns exact verdict.
+    let nocache_resp = rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "spock_diff",
+                "arguments": { "a": "b.spock", "b": "b.spock", "no_cache": true }
+            }
+        }),
+    );
+    let nocache_text =
+        nocache_resp["result"]["content"][0]["text"].as_str().expect("mcp no_cache response text");
+    let nocache_json: Value = serde_json::from_str(nocache_text).expect("valid JSON");
+    assert_eq!(nocache_json["verdict"], "identical");
+    assert_eq!(nocache_json["exit_code"], 0);
+
     drop(stdin);
     let _ = child.wait();
 }
@@ -421,4 +441,100 @@ fn cli_workers_flag_env_vm_parity_and_validation() {
         .expect("run --workers 4 overriding invalid SPOCK_WORKERS");
     assert_eq!(flag_wins.status.code(), Some(0));
     assert_eq!(flag_wins.stdout, w1.stdout);
+}
+
+#[test]
+fn cli_migration_cache_timings_and_no_cache_keep_json_stdout_byte_identical() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cache_dir = dir.path().join("cache");
+
+    // Baseline (--no-cache, no SPOCK_TIMINGS)
+    let baseline = spock()
+        .env("SPOCK_CACHE_DIR", &cache_dir)
+        .env_remove("SPOCK_NO_CACHE")
+        .env_remove("SPOCK_TIMINGS")
+        .args(["diff", "--json", "--no-cache"])
+        .arg(fixture("tla_counter.tla"))
+        .arg(fixture("tla_counter.cfg"))
+        .arg(fixture("counter_base.spock"))
+        .output()
+        .expect("run baseline spock diff");
+    assert_eq!(baseline.status.code(), Some(0));
+    assert!(baseline.stderr.is_empty(), "unexpected stderr without SPOCK_TIMINGS");
+    assert!(!cache_dir.exists(), "--no-cache must not create cache dir");
+
+    // Cold run with SPOCK_TIMINGS=1 -> cache=miss on stderr, byte-identical JSON on stdout!
+    let cold = spock()
+        .env("SPOCK_CACHE_DIR", &cache_dir)
+        .env_remove("SPOCK_NO_CACHE")
+        .env("SPOCK_TIMINGS", "1")
+        .args(["diff", "--json"])
+        .arg(fixture("tla_counter.tla"))
+        .arg(fixture("tla_counter.cfg"))
+        .arg(fixture("counter_base.spock"))
+        .output()
+        .expect("run cold spock diff");
+    assert_eq!(cold.status.code(), Some(0));
+    assert_eq!(cold.stdout, baseline.stdout, "cold stdout diverged from baseline");
+    let cold_err = String::from_utf8_lossy(&cold.stderr);
+    assert!(cold_err.contains("[spock diff timings]"), "missing timings header: {cold_err}");
+    assert!(cold_err.contains("cache=miss"), "expected cache=miss on cold run: {cold_err}");
+    assert!(cold_err.contains("explore_a="), "missing explore_a timing: {cold_err}");
+    assert!(cold_err.contains("explore_b="), "missing explore_b timing: {cold_err}");
+    assert!(cold_err.contains("compare="), "missing compare timing: {cold_err}");
+    assert!(cold_err.contains("total:"), "missing total timing: {cold_err}");
+
+    // Warm run with SPOCK_TIMINGS=1 -> cache=hit on stderr, byte-identical JSON on stdout!
+    let warm = spock()
+        .env("SPOCK_CACHE_DIR", &cache_dir)
+        .env_remove("SPOCK_NO_CACHE")
+        .env("SPOCK_TIMINGS", "1")
+        .args(["diff", "--json"])
+        .arg(fixture("tla_counter.tla"))
+        .arg(fixture("tla_counter.cfg"))
+        .arg(fixture("counter_base.spock"))
+        .output()
+        .expect("run warm spock diff");
+    assert_eq!(warm.status.code(), Some(0));
+    assert_eq!(warm.stdout, baseline.stdout, "warm stdout diverged from baseline");
+    let warm_err = String::from_utf8_lossy(&warm.stderr);
+    assert!(warm_err.contains("cache=hit"), "expected cache=hit on warm run: {warm_err}");
+
+    // --no-cache with SPOCK_TIMINGS=1 -> cache=bypassed on stderr, byte-identical JSON on stdout!
+    let bypassed = spock()
+        .env("SPOCK_CACHE_DIR", &cache_dir)
+        .env_remove("SPOCK_NO_CACHE")
+        .env("SPOCK_TIMINGS", "1")
+        .args(["diff", "--json", "--no-cache"])
+        .arg(fixture("tla_counter.tla"))
+        .arg(fixture("tla_counter.cfg"))
+        .arg(fixture("counter_base.spock"))
+        .output()
+        .expect("run --no-cache spock diff");
+    assert_eq!(bypassed.status.code(), Some(0));
+    assert_eq!(bypassed.stdout, baseline.stdout);
+    let bypassed_err = String::from_utf8_lossy(&bypassed.stderr);
+    assert!(
+        bypassed_err.contains("cache=bypassed"),
+        "expected cache=bypassed with --no-cache: {bypassed_err}"
+    );
+
+    // SPOCK_NO_CACHE=1 env var also bypasses cache cleanly.
+    let env_bypassed = spock()
+        .env("SPOCK_CACHE_DIR", &cache_dir)
+        .env("SPOCK_NO_CACHE", "1")
+        .env("SPOCK_TIMINGS", "1")
+        .args(["diff", "--json"])
+        .arg(fixture("tla_counter.tla"))
+        .arg(fixture("tla_counter.cfg"))
+        .arg(fixture("counter_base.spock"))
+        .output()
+        .expect("run SPOCK_NO_CACHE=1 spock diff");
+    assert_eq!(env_bypassed.status.code(), Some(0));
+    assert_eq!(env_bypassed.stdout, baseline.stdout);
+    let env_bypassed_err = String::from_utf8_lossy(&env_bypassed.stderr);
+    assert!(
+        env_bypassed_err.contains("cache=bypassed"),
+        "expected cache=bypassed with SPOCK_NO_CACHE=1: {env_bypassed_err}"
+    );
 }
