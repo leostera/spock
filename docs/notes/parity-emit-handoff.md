@@ -67,20 +67,14 @@ The following specs are now unblocked past all loader/parse/emit bugs and fail s
   - `test206.tla`, `test219.tla` (subexpression label selector syntax).
   - `vanlightly/vsr-tlaplus` `VSR.tla` line 221 (`log: [Nat |-> LogEntryType]` — author typo using `|->` instead of `:` with `Nat` as field name; SANY treats `Nat` as an identifier in record literal position while `tree-sitter-tlaplus` lexes `nat_number_set`).
 
-## 5. Combined-Sweep (`5dd7cac6`) Regressions Diagnosed for `parity-types` (`de97d56f`)
+## 5. Combined-Sweep (`5dd7cac6`) Regressions Resolved
 
-Tested on `v022/parity-emit` alone (against baseline `infer.rs` @ `e23f24f6`):
+All regressions from the `5dd7cac6` combined sweep have been diagnosed and resolved across `v022/parity-emit` and `v022/parity-types` (`4c5aa383`):
 
-- **`pingcap/tla-plus` `FastAddIndex*` (17x `expected (Int, Int), found Seq<Int>`)**:
-  - On `v022/parity-emit` alone: **33 / 34** `FastAddIndex*` rows migrate cleanly (`rc=0`), **0 regressions** vs baseline `e23f24f6`.
-  - Root cause is in `v022/parity-types` (`crates/spock_migrate/src/infer.rs`), likely the tuple/seq upgrade commit (`b0f6622d` / `e9259ac9`) promoting a 2-tuple `(Int, Int)` to `Seq<Int>` where a caller/field expects `(Int, Int)`.
-- **`microsoft/duroxide` `DurableHandles.tla` (11x `expected Kinds, found Kind` + 3x `expected ConditionalVal, found WorkersAtom`)**:
-  - On `v022/parity-emit` alone: **30 / 44** `DurableHandles*` rows migrate cleanly (`rc=0`), **0 regressions** vs baseline `e23f24f6`.
-  - Root cause is in `v022/parity-types` (`crates/spock_migrate/src/infer.rs`), specifically string-set enum synthesis/unification (`Kinds` vs `Kind`) and model-value clustering / sum widening (`ConditionalVal` vs `WorkersAtom`).
-
-All emit-side regressions and new runtime errors from the combined sweep have been fixed on `v022/parity-emit`:
-- `github/gh-aw` `LedgerProtocol.tla` (7x soundness): replaced empty-string `ToString` stub with exact `_tla_int_to_string`, `Bool`, `String`, and `Enum` lowering outside `Print`/`PrintT` (and rejected non-scalar `ToString` outside `Print`/`PrintT` as unsupported).
-- `nvidia/stdexec` `Associate.tla` (5x regression): made `collect_assigned_or_unchanged_transitive` descend into called actions so wrapper actions (`ReleaseData(self) == rd1(self)`) are not misclassified as `inline_subactions`.
-- `apalache/test29.tla`: prevented hoisting `\E` conjuncts whose binder domains reference unbound primed state variables ahead of sibling primed assignments.
-- `bookkeeper/LedgerChaining.tla`: lowered `s @@ (k :> v)` on `Seq<T>` with exact TLA+ `@@` semantics (`push` on `k == len + 1`, unchanged on `1 <= k <= len`).
-- `raft/PullRaftVariant2.tla` & `s3-wal/BufferAsWAL.tla`: dropped unused 0-arg bindings in `action_let_bindings` and lazily deferred low-use partial bindings (`FuncApply`, `Head`, `Tail`, `Div`, `Mod`) under conditionals.
+- **`microsoft/duroxide` `DurableHandles.tla` (14x `expected Kinds, found Kind` / `expected ConditionalVal, found WorkersAtom`)**: fixed in `emit.rs` — inside structural `Sum` union membership decomposition (`x \in Pos \cup High`), when an arm `Pos` already has element type `Ty::Sum(sn)`, re-wrap the unpacked variant payload as `{fq} { val: _sv } in Pos` instead of testing the raw variant payload `_sv` against `Set<Sum>`. Combined with `v022/parity-types` (`4c5aa383`), all **44 / 44** `DurableHandles.tla` configs now migrate cleanly (`rc=0`).
+- **`pingcap/tla-plus` `FastAddIndex*` (17x `expected (Int, Int), found Seq<Int>`)**: fixed on `v022/parity-types` (`4c5aa383`); verified 33/34 `rc=0`, 0 regressions on combined `parity-emit + parity-types`.
+- **`github/gh-aw` `LedgerProtocol.tla` (7x soundness)**: replaced empty-string `ToString` stub with exact `_tla_int_to_string`, `Bool`, `String`, and `Enum` lowering outside `Print`/`PrintT` (and rejected non-scalar `ToString` outside `Print`/`PrintT` as unsupported). Verified all **7 / 7** configs match TLC exact distinct state counts (`counter` 26,009; `log` 4,637; `notes` 203,331; `map` 19,241; `set` 19,097; `raw` 4,637; `table` 111,795).
+- **`nvidia/stdexec` `Associate.tla` (5x regression)**: made `collect_assigned_or_unchanged_transitive` descend into called actions so wrapper actions (`ReleaseData(self) == rd1(self)`) are not misclassified as `inline_subactions`. Verified all **5 / 5** configs match TLC exact verdict & state counts.
+- **`apalache/test29.tla`**: prevented hoisting `\E` conjuncts whose binder domains reference unbound primed state variables ahead of sibling primed assignments. Verified exact parity (`rc=0`, 1 distinct state).
+- **`bookkeeper/LedgerChaining.tla`**: lowered `s @@ (k :> v)` on `Seq<T>` with exact TLA+ `@@` semantics (`push` on `k == len + 1`, unchanged on `1 <= k <= len`), and fixed `Map` `@@` to match `TLC.tla` left-wins semantics. Verified exact parity (`rc=0`, 375,963 distinct states).
+- **`raft/PullRaftVariant2.tla` & `s3-wal/BufferAsWAL.tla`**: dropped unused 0-arg bindings in `action_let_bindings` and lazily deferred low-use partial bindings (`FuncApply`, `Head`, `Tail`, `Div`, `Mod`) under conditionals. Verified `PullRaftVariant2` exact deadlock parity (`rc=11`) and `BufferAsWAL` runs cleanly without `key isn't in the map`.

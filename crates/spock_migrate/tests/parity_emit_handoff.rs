@@ -302,3 +302,23 @@ Inv == seqNo = 2 => out = <<1>>
     let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
     check_exact_ok(tla, cfg, 3);
 }
+
+#[test]
+fn sum_union_membership_rewraps_variant_for_same_sum_set_arm() {
+    let tla = r#"
+---- MODULE SumSetUnionMem ----
+EXTENDS Naturals
+VARIABLE x
+
+Pos == {1, 2} \cup {[e |-> 1, n |-> 1]}
+High == [e : 1..2, n : 1..2]
+Init == x = 1
+Next ==
+    \/ x' = [e |-> 2, n |-> 1]
+    \/ x' = 2
+Inv == x \in Pos \cup High
+====
+"#;
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+    check_exact_ok(tla, cfg, 3);
+}

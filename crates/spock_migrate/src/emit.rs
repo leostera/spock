@@ -2801,9 +2801,18 @@ fn _tla_int_to_string(n: Int) -> String {
                             .map_or(sa, |d| &d.body),
                         _ => sa,
                     };
+                    let sa_ty = self.guess_expr_ty(sa, scope);
+                    if !matches!(target.kind, ExprKind::RecordSet(_))
+                        && !self.is_structural_set_rhs(sa, Some(vty), depth + 1)
+                        && matches!(&sa_ty, Some(Ty::Set(et)) if matches!(et.as_ref(), Ty::Sum(s) if s == sn))
+                    {
+                        let s_expr = self.emit_set_value(sa, &inner_scope);
+                        disj.push(format!("({fq} {{ val: {sv} }} in {s_expr})"));
+                        continue;
+                    }
                     let arm_matches = match (&target.kind, vty) {
                         (ExprKind::RecordSet(_), Ty::Struct(_)) => true,
-                        _ => matches!(self.guess_expr_ty(sa, scope),
+                        _ => matches!(sa_ty,
                             Some(Ty::Set(et)) if self.same_value_family(&et, vty)),
                     };
                     if arm_matches {
