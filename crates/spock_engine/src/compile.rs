@@ -4580,6 +4580,174 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         }
     }
 
+    /// Membership test `x_reg in Domain::Type(dom_ty)` without materializing `Range` / exact
+    /// finite nominal types, falling back to `type_values` when subtyping (`Range` inside a
+    /// compound type) makes runtime narrowing necessary.
+    fn membership_type(&mut self, x_reg: Reg, dom_ty: Ty) -> R<Reg> {
+        match self.p.ty(dom_ty) {
+            Type::Bool => Ok(self.konst(Word::TRUE)),
+            Type::Range { lo, hi } => {
+                let (lo_w, hi_w) = (self.consts[lo.index()], self.consts[hi.index()]);
+                // Enforce the exact compile-time range build limit without allocating the range.
+                let _ = self.heap.range_len(lo_w, hi_w, true).map_err(|e| e.at(self.span))?;
+                let lo_r = self.konst(lo_w);
+                let hi_r = self.konst(hi_w);
+                let dst = self.op2(Op2::Le, lo_r, x_reg);
+                let end = self.label();
+                self.emit(Inst::Test { cond: dst, when: false, to: end });
+                self.emit(Inst::Op2 { op: Op2::Le, dst, a: x_reg, b: hi_r });
+                self.place(end);
+                Ok(dst)
+            }
+            Type::Def(id) => match &self.p.def(*id).kind {
+                TypeDefKind::Atoms(_) => Ok(self.konst(Word::TRUE)),
+                TypeDefKind::Variant(ctors) if ctors.iter().all(|c| c.fields.is_empty()) => {
+                    Ok(self.konst(Word::TRUE))
+                }
+                _ => {
+                    let w = self.type_values(dom_ty)?;
+                    let s_reg = self.konst(w);
+                    let dom = self.elem_set_dom(dom_ty);
+                    Ok(self.op2_hint(Op2::In, x_reg, s_reg, dom))
+                }
+            },
+            _ => {
+                let w = self.type_values(dom_ty)?;
+                let s_reg = self.konst(w);
+                let dom = self.elem_set_dom(dom_ty);
+                Ok(self.op2_hint(Op2::In, x_reg, s_reg, dom))
+            }
+        }
+    }
+
+    /// Membership test `x_reg in dom` for either `Domain::Type` or `Domain::Set`.
+    fn membership_domain(&mut self, x_reg: Reg, dom: &Domain, scope: &mut Scope) -> R<Reg> {
+        match dom {
+            Domain::Type(ty) => self.membership_type(x_reg, *ty),
+            Domain::Set(ds) => {
+                if self.range_or_expr_infallible(ds) {
+                    self.membership_reg(x_reg, ds, scope)
+                } else {
+                    let d_reg = self.expr(ds, scope)?;
+                    let d_dom = self.set_dom_of(ds.ty);
+                    Ok(self.op2_hint(Op2::In, x_reg, d_reg, d_dom))
+                }
+            }
+        }
+    }
+
+    /// O(k) membership test for `x in { Tuple/Struct/Ctor(...) for binders if filter }`
+    /// without building the Cartesian product, preserving `MAX_ELEMENTS` and error semantics.
+    fn try_cartesian_membership(
+        &mut self,
+        x_reg: Reg,
+        binders: &[(LocalId, Domain)],
+        filter: Option<&Expr>,
+        value: &Expr,
+        scope: &mut Scope,
+    ) -> R<Option<Reg>> {
+        let (ctor_tag, elems): (Option<Word>, &[Expr]) = match &value.kind {
+            ExprKind::Tuple(elems) | ExprKind::Struct(_, elems) => (None, elems),
+            ExprKind::Ctor(tid, var, elems) => (Some(Word::ctor(tid.0, *var)), elems),
+            _ => return Ok(None),
+        };
+        if binders.is_empty() || elems.is_empty() {
+            return Ok(None);
+        }
+        if let Some(f) = filter
+            && self.hoist.can_fail(f)
+        {
+            return Ok(None);
+        }
+        // Map each binder to its first direct field occurrence in `elems`.
+        let mut binder_field = Vec::with_capacity(binders.len());
+        let mut is_binding_field = vec![false; elems.len()];
+        for (local, _) in binders {
+            let Some(pos) = elems.iter().enumerate().find_map(|(i, e)| {
+                (!is_binding_field[i] && matches!(e.kind, ExprKind::Local(l) if l == *local))
+                    .then_some(i)
+            }) else {
+                return Ok(None);
+            };
+            binder_field.push(pos);
+            is_binding_field[pos] = true;
+        }
+        // Any non-binding field must be infallible so short-circuiting cannot hide an error.
+        for (i, e) in elems.iter().enumerate() {
+            if !is_binding_field[i] && self.hoist.can_fail(e) {
+                return Ok(None);
+            }
+        }
+        // Every domain must be infallible so short-circuiting cannot hide a domain error.
+        for (_, dom) in binders {
+            if let Domain::Set(ds) = dom
+                && !self.range_or_expr_infallible(ds)
+            {
+                return Ok(None);
+            }
+        }
+        // Preserve `MAX_ELEMENTS` build-limit errors when statically known domain sizes
+        // exceed `MAX_ELEMENTS` on multi-binder comprehensions (unless matching the legacy
+        // unfiltered `Tuple` over `Domain::Set` fast path).
+        let is_legacy_tuple = filter.is_none()
+            && matches!(value.kind, ExprKind::Tuple(_))
+            && elems.len() == binders.len()
+            && binders.iter().all(|(_, d)| matches!(d, Domain::Set(_)));
+        if binders.len() > 1 && !is_legacy_tuple {
+            let mut known_prod = 1u64;
+            for (_, dom) in binders {
+                if let Some(n) = self.known_domain_max_len(dom) {
+                    known_prod = known_prod.saturating_mul(n);
+                    if known_prod > MAX_ELEMENTS as u64 {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        let dst = self.fresh(Word::bool(false));
+        let done = self.label();
+        if let Some(tag_w) = ctor_tag {
+            let ctor = self.op1(Op1::CtorOf, x_reg);
+            let expected = self.konst(tag_w);
+            let eq = self.op2(Op2::Eq, ctor, expected);
+            self.emit(Inst::Test { cond: eq, when: false, to: done });
+        }
+        let mut inner_scope = scope.clone();
+        for (b_idx, (local, dom)) in binders.iter().enumerate() {
+            let f_idx = binder_field[b_idx] as u32;
+            let comp = self.reg();
+            if ctor_tag.is_some() {
+                self.emit(Inst::Payload { dst: comp, src: x_reg, index: f_idx });
+            } else {
+                self.emit(Inst::Field { dst: comp, src: x_reg, index: f_idx });
+            }
+            let mem = self.membership_domain(comp, dom, &mut inner_scope)?;
+            self.emit(Inst::Test { cond: mem, when: false, to: done });
+            inner_scope.set(*local, Bind::Reg(comp));
+        }
+        for (f_idx, elem) in elems.iter().enumerate() {
+            if is_binding_field[f_idx] {
+                continue;
+            }
+            let comp = self.reg();
+            if ctor_tag.is_some() {
+                self.emit(Inst::Payload { dst: comp, src: x_reg, index: f_idx as u32 });
+            } else {
+                self.emit(Inst::Field { dst: comp, src: x_reg, index: f_idx as u32 });
+            }
+            let expected = self.expr(elem, &mut inner_scope)?;
+            let eq = self.op2(Op2::Eq, comp, expected);
+            self.emit(Inst::Test { cond: eq, when: false, to: done });
+        }
+        if let Some(f) = filter {
+            let pass = self.expr(f, &mut inner_scope)?;
+            self.emit(Inst::Test { cond: pass, when: false, to: done });
+        }
+        self.emit(Inst::Const { dst, w: Word::bool(true) });
+        self.place(done);
+        Ok(Some(dst))
+    }
+
     /// `x in s`, without building `s` when it is a range or the subsets of a set.
     fn membership(&mut self, x: &Expr, s: &Expr, scope: &mut Scope) -> R<Reg> {
         let x_reg = self.expr(x, scope)?;
@@ -4589,51 +4757,44 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
     fn membership_reg(&mut self, x_reg: Reg, s: &Expr, scope: &mut Scope) -> R<Reg> {
         match &s.kind {
             ExprKind::SetOf { binders, filter, value } => {
-                // Cartesian product membership: `x in { (c0, ..., ck) for c0 in D0, ... }`
-                // checks each tuple component directly in O(k) instead of building the product.
-                if filter.is_none()
-                    && let ExprKind::Tuple(elems) = &value.kind
-                    && elems.len() == binders.len()
-                    && elems
-                        .iter()
-                        .zip(binders)
-                        .all(|(e, (l, _))| matches!(e.kind, ExprKind::Local(el) if el == *l))
-                    && binders.iter().enumerate().all(|(idx, (_, dom))| {
-                        let prev = &binders[..idx];
-                        let Domain::Set(ds) = dom else { return false };
-                        // An early mismatch must not skip a later domain's error.
-                        if self.hoist.can_fail(ds) {
-                            return false;
-                        }
-                        let mut dep = false;
-                        ds.visit(&mut |n| {
-                            if let ExprKind::Local(l) = n.kind
-                                && prev.iter().any(|(pl, _)| *pl == l)
-                            {
-                                dep = true;
-                            }
-                        });
-                        !dep
-                    })
+                // Single-binder identity `SetOf`: `x in { y for y in D if P(y) } <-> x in D && P(x)`
+                // in O(1) when bounded and `P` cannot fail (preserving `comprehension_filter_counterexample`).
+                if binders.len() == 1
+                    && matches!(value.kind, ExprKind::Local(l) if l == binders[0].0)
+                    && self.setof_bounded(binders)
+                    && filter.as_ref().is_none_or(|f| !self.hoist.can_fail(f))
+                    && !(self.is_closed_const_root(s) && self.is_always_bitset(s.ty))
                 {
-                    let dst = self.fresh(Word::bool(false));
-                    let done = self.label();
-                    for (idx, (_, dom)) in binders.iter().enumerate() {
-                        let Domain::Set(ds) = dom else { unreachable!() };
-                        let comp = self.reg();
-                        self.emit(Inst::Field { dst: comp, src: x_reg, index: idx as u32 });
-                        let mem = self.membership_reg(comp, ds, scope)?;
-                        self.emit(Inst::Test { cond: mem, when: false, to: done });
+                    let (local, dom) = &binders[0];
+                    let in_dom = self.membership_domain(x_reg, dom, scope)?;
+                    if let Some(f) = filter {
+                        let dst = self.fresh(Word::bool(false));
+                        let done = self.label();
+                        self.emit(Inst::Test { cond: in_dom, when: false, to: done });
+                        let mut inner_scope = scope.clone();
+                        inner_scope.set(*local, Bind::Reg(x_reg));
+                        let pass = self.expr(f, &mut inner_scope)?;
+                        self.emit(Inst::Move { dst, src: pass });
+                        self.place(done);
+                        return Ok(dst);
                     }
-                    self.emit(Inst::Const { dst, w: Word::bool(true) });
-                    self.place(done);
+                    return Ok(in_dom);
+                }
+                // Cartesian product membership: `x in { Tuple/Struct/Ctor(...) for ... if P }`
+                // checks each component directly in O(k) instead of building the product.
+                if let Some(dst) =
+                    self.try_cartesian_membership(x_reg, binders, filter.as_deref(), value, scope)?
+                {
                     return Ok(dst);
                 }
                 // Membership consumes the completed set. Short circuit only
-                // when all its elements and filters are total.
-                if self.is_closed_const_root(s) || self.hoist.can_fail(s) {
+                // when all its elements, domains, filters, and build limits are total.
+                if self.is_closed_const_root(s)
+                    || !self.setof_infallible(binders, filter.as_deref(), value)
+                {
+                    let dom = self.set_dom_of(s.ty);
                     let sv = self.expr(s, scope)?;
-                    return Ok(self.op2(Op2::In, x_reg, sv));
+                    return Ok(self.op2_hint(Op2::In, x_reg, sv, dom));
                 }
                 let dst = self.fresh(Word::bool(false));
                 let found = self.label();
@@ -4653,6 +4814,73 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 })?;
                 self.place(found);
                 Ok(dst)
+            }
+            ExprKind::Binary(op @ (BinOp::Union | BinOp::Intersect | BinOp::Diff), a, b)
+                if !(self.is_always_bitset(s.ty)
+                    && !self.is_lazy_set_expr(a)
+                    && !self.is_lazy_set_expr(b)) =>
+            {
+                let dom = self.set_dom_of(s.ty);
+                let in_a = if !self.hoist.can_fail(a) {
+                    self.membership_reg(x_reg, a, scope)?
+                } else {
+                    let a_reg = self.expr(a, scope)?;
+                    self.op2_hint(Op2::In, x_reg, a_reg, dom)
+                };
+                let short_when = *op == BinOp::Union;
+                let dst = self.fresh(Word::bool(short_when));
+                let done = self.label();
+                if !self.hoist.can_fail(b) {
+                    self.emit(Inst::Test { cond: in_a, when: short_when, to: done });
+                    let in_b = self.membership_reg(x_reg, b, scope)?;
+                    let res_b = if *op == BinOp::Diff { self.op1(Op1::Not, in_b) } else { in_b };
+                    self.emit(Inst::Move { dst, src: res_b });
+                } else {
+                    // Evaluate `b` unconditionally so any error / build limit in `b` still fires.
+                    let b_reg = self.expr(b, scope)?;
+                    self.emit(Inst::Test { cond: in_a, when: short_when, to: done });
+                    let in_b = self.op2_hint(Op2::In, x_reg, b_reg, dom);
+                    let res_b = if *op == BinOp::Diff { self.op1(Op1::Not, in_b) } else { in_b };
+                    self.emit(Inst::Move { dst, src: res_b });
+                }
+                self.place(done);
+                Ok(dst)
+            }
+            ExprKind::Builtin(Builtin::Keys, args) => {
+                if let Some((src, field)) = self.map_field_of(&args[0], scope) {
+                    let dst = self.reg();
+                    self.read(src, field);
+                    self.emit(Inst::HasSlot { dst, src, field, key: x_reg });
+                    return Ok(dst);
+                }
+                let map_reg = self.expr(&args[0], scope)?;
+                Ok(self.op2(Op2::HasKey, map_reg, x_reg))
+            }
+            ExprKind::Call(f, args)
+                if !self.in_const
+                    && self.arms.is_none()
+                    && self.inlined < MAX_INLINED
+                    && !self.p.fns[f.index()].recursive
+                    && !self.p.fns[f.index()].name.starts_with("$rel_")
+                    && !(self.cur_memo.is_some()
+                        && costly(&self.p.fns[f.index()].body)
+                        && (args.is_empty()
+                            || (args.len() == 1
+                                && self.state_of(&args[0], scope) == Some(Src::Cur))))
+                    && !(args.iter().all(|a| self.is_closed_const_root(a))
+                        && self.is_closed_const_root(s))
+                    && self.is_lazy_set_expr(&self.p.fns[f.index()].body) =>
+            {
+                let func = &self.p.fns[f.index()];
+                let mut inner_scope = Scope::new(func.locals.len());
+                for (i, arg) in args.iter().enumerate() {
+                    let bind = self.bind_value(arg, scope)?;
+                    inner_scope.set(LocalId(i as u32), bind);
+                }
+                self.inlined += 1;
+                let res = self.membership_reg(x_reg, &func.body, &mut inner_scope);
+                self.inlined -= 1;
+                res
             }
             ExprKind::Builtin(Builtin::RangeSet, args) => {
                 let (lo, hi) = (self.expr(&args[0], scope)?, self.expr(&args[1], scope)?);
