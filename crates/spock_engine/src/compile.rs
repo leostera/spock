@@ -477,6 +477,87 @@ fn match_emptiness_binary<'e>(
     }
 }
 
+/// Base set of a powerset domain (`D.subsets()` or `Domain::Type(Set<T>)`).
+enum SubsetBase<'e> {
+    Expr(&'e Expr, Span),
+    TypeSet(Ty, Ty),
+}
+
+#[derive(Clone, Copy)]
+enum CardOp {
+    Eq,
+    Le,
+    Ge,
+    Lt,
+    Gt,
+}
+
+enum SubsetGuard<'e> {
+    Upper(&'e Expr),
+    Lower(&'e Expr),
+    Member(&'e Expr),
+    NotMember(&'e Expr),
+    Card(CardOp, &'e Expr),
+    NonEmpty,
+    Empty,
+}
+
+/// Computes the half-open canonical subset rank interval `[rank_lo, rank_hi)` for subsets of
+/// an `m`-element set (`m <= 54`) whose cardinalities lie in `[a, b]`.
+/// Returns `Some((0, 0))` when the interval is empty (`a > b` or `a > m`), using checked
+/// arithmetic throughout so sums never overflow `u64` or small-integer word bounds.
+fn pascal_rank_interval(m: u64, a: u64, b: u64) -> Option<(u64, u64)> {
+    const MAX_BITS: u64 = 54;
+    if m > MAX_BITS {
+        return None;
+    }
+    let b = b.min(m);
+    if a > b {
+        return Some((0, 0));
+    }
+    let mut sum = 0u64;
+    let mut term = 1u64;
+    let mut rank_lo = 0u64;
+    for i in 0..=b {
+        if i == a {
+            rank_lo = sum;
+        }
+        sum = sum.checked_add(term)?;
+        if i < b {
+            let num = term.checked_mul(m - i)?;
+            term = num / (i + 1);
+        }
+    }
+    Some((rank_lo, sum))
+}
+
+fn flatten_and<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+    let mut stack = vec![e];
+    while let Some(cur) = stack.pop() {
+        if let ExprKind::Binary(BinOp::And, a, b) = &cur.kind {
+            stack.push(b);
+            stack.push(a);
+        } else {
+            out.push(cur);
+        }
+    }
+}
+
+fn rebuild_and(conjuncts: &[&Expr]) -> Option<Expr> {
+    let (&first, rest) = conjuncts.split_first()?;
+    let mut acc = first.clone();
+    for &c in rest {
+        let span = acc.span;
+        let ty = acc.ty;
+        acc = Expr {
+            kind: ExprKind::Binary(BinOp::And, Box::new(acc), Box::new(c.clone())),
+            ty,
+            span,
+        };
+    }
+    Some(acc)
+}
+
 /// How the next state gets a field.
 #[derive(Clone, Copy)]
 enum Write {
@@ -1962,53 +2043,40 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             Step::Let { .. } | Step::If { .. } => unreachable!("`step` takes lets and ifs"),
             Step::Yield(e) => self.yield_state(e, scope, y),
             Step::Stop => Ok(()),
-            Step::OneOf { local, domain, then } if self.splits => {
-                let nested = self.has_choice(then);
-                let it = self.code.iters;
-                let defer_map = matches!(y, Yield::Emit)
-                    && matches!(domain, Domain::Set(s) if matches!(s.kind, ExprKind::Builtin(Builtin::Maps, _)))
-                    && only_stored_in_slotted_fields(then, *local, &self.code.layout);
-                self.each_bind(
-                    domain,
-                    scope,
-                    Some((it, nested)),
-                    defer_map,
-                    |c, scope, bind, it, done| {
-                        c.loops.push(LoopFrame { it, done });
-                        let inner_floor = c.loops.len();
-                        scope.set_at(*local, bind, c.loops.len() as u32);
-                        let res = c.step(then, scope, y, inner_floor);
-                        c.loops.pop();
-                        res
-                    },
-                )
-            }
             Step::OneOf { local, domain, then } => {
-                if self.arms.is_none()
-                    && !self.splits
-                    && let Domain::Set(set_expr) = domain
-                    && let ExprKind::Builtin(Builtin::Subsets, sub_args) = &set_expr.kind
-                    && let Some(compiled) = self.try_bounded_subsets_step(
-                        *local,
-                        set_expr,
-                        &sub_args[0],
-                        set_expr.span,
-                        then,
-                        scope,
-                        y,
-                        floor,
-                    )?
-                {
-                    let () = compiled;
-                    return Ok(());
-                }
+                let it = self.code.iters;
                 let domain_fails = matches!(domain, Domain::Set(e) if self.hoist.can_fail(e));
+                if self.arms.is_none()
+                    && let Some(base) = self.subset_domain_base(domain)
+                    && let Some((guards, rest)) =
+                        self.extract_subset_guards_step(*local, then, self.splits)
+                {
+                    let split = self.splits.then(|| (it, self.has_choice(&rest)));
+                    return self.each_bind_subsets_narrowed(
+                        base,
+                        &guards,
+                        scope,
+                        split,
+                        |c, scope, elem, it, done| {
+                            let inner_floor =
+                                if c.splits || domain_fails { c.loops.len() } else { floor };
+                            c.loops.push(LoopFrame { it, done });
+                            scope.set_at(*local, Bind::Reg(elem), c.loops.len() as u32);
+                            let inner_floor = if c.splits { c.loops.len() } else { inner_floor };
+                            let res = c.step(&rest, scope, y, inner_floor);
+                            c.loops.pop();
+                            res
+                        },
+                    );
+                }
+                let split = self.splits.then(|| (it, self.has_choice(then)));
                 let defer_map = matches!(y, Yield::Emit)
                     && matches!(domain, Domain::Set(s) if matches!(s.kind, ExprKind::Builtin(Builtin::Maps, _)))
                     && only_stored_in_slotted_fields(then, *local, &self.code.layout);
-                self.each_bind(domain, scope, None, defer_map, |c, scope, bind, it, done| {
+                self.each_bind(domain, scope, split, defer_map, |c, scope, bind, it, done| {
                     let inner_floor = if domain_fails { c.loops.len() } else { floor };
                     c.loops.push(LoopFrame { it, done });
+                    let inner_floor = if c.splits { c.loops.len() } else { inner_floor };
                     scope.set_at(*local, bind, c.loops.len() as u32);
                     let res = c.step(then, scope, y, inner_floor);
                     c.loops.pop();
@@ -2068,133 +2136,6 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 self.bind_action(*local, *action, args, then, scope, y, floor)
             }
         }
-    }
-
-    /// Algebraic powerset tightening for `any r in D.subsets() { require r <= hi; require lo <= r; ... }`.
-    /// Shrinks `D` to `D' = D & hi` (and if lower bounds `lo` exist, checks `lo <= D'`, streams
-    /// `delta in (D' - lo).subsets()`, and sets `r = lo | delta`). Returns `Ok(Some(()))` if applied.
-    #[allow(clippy::too_many_arguments)]
-    fn try_bounded_subsets_step(
-        &mut self,
-        local: LocalId,
-        set_expr: &Expr,
-        dom_expr: &Expr,
-        subsets_span: Span,
-        then: &Step,
-        scope: &mut Scope,
-        y: Yield,
-        floor: usize,
-    ) -> R<Option<()>> {
-        fn expr_uses_local(e: &Expr, target: LocalId) -> bool {
-            let mut found = false;
-            e.visit(&mut |n| {
-                if matches!(n.kind, ExprKind::Local(l) if l == target) {
-                    found = true;
-                }
-            });
-            found
-        }
-        fn collect_bounds<'e>(
-            cond: &'e Expr,
-            target: LocalId,
-            hoist: &mut Hoist<'_>,
-            upper: &mut Vec<&'e Expr>,
-            lower: &mut Vec<&'e Expr>,
-        ) -> bool {
-            match &cond.kind {
-                ExprKind::Binary(BinOp::And, a, b) => {
-                    let ok_a = collect_bounds(a, target, hoist, upper, lower);
-                    let ok_b = collect_bounds(b, target, hoist, upper, lower);
-                    ok_a && ok_b
-                }
-                ExprKind::Binary(BinOp::Subset, a, b) => {
-                    if matches!(a.kind, ExprKind::Local(l) if l == target)
-                        && !expr_uses_local(b, target)
-                        && !hoist.can_fail(b)
-                    {
-                        upper.push(b);
-                        true
-                    } else if matches!(b.kind, ExprKind::Local(l) if l == target)
-                        && !expr_uses_local(a, target)
-                        && !hoist.can_fail(a)
-                    {
-                        lower.push(a);
-                        true
-                    } else {
-                        false
-                    }
-                }
-                _ => false,
-            }
-        }
-        let mut upper = Vec::new();
-        let mut lower = Vec::new();
-        let mut cur = then;
-        while let Step::If { cond, then: next, otherwise } = cur
-            && matches!(otherwise.as_ref(), Step::Stop)
-        {
-            let u0 = upper.len();
-            let l0 = lower.len();
-            if collect_bounds(cond, local, &mut self.hoist, &mut upper, &mut lower) {
-                cur = next;
-            } else {
-                upper.truncate(u0);
-                lower.truncate(l0);
-                break;
-            }
-        }
-        if upper.is_empty() && lower.is_empty() {
-            return Ok(None);
-        }
-        let mut d = self.expr(dom_expr, scope)?;
-        let it = self.code.iters;
-        self.code.iters += 1;
-        // Preserve `dom_expr.subsets()` cardinality-limit errors before shrinking `d`.
-        let outer = std::mem::replace(&mut self.span, subsets_span);
-        self.emit(Inst::IterSubsets { it, src: d });
-        self.span = outer;
-        for hi in upper {
-            let hi_r = self.expr(hi, scope)?;
-            d = self.op2(Op2::Intersect, d, hi_r);
-        }
-        let mut lo_reg: Option<Reg> = None;
-        for lo in lower {
-            let r = self.expr(lo, scope)?;
-            lo_reg = Some(match lo_reg {
-                Some(prev) => self.op2(Op2::Union, prev, r),
-                None => r,
-            });
-        }
-        let skip_all = self.label();
-        let stream_src = if let Some(lo) = lo_reg {
-            let ok = self.op2(Op2::Subset, lo, d);
-            self.emit(Inst::Test { cond: ok, when: false, to: skip_all });
-            self.op2(Op2::Diff, d, lo)
-        } else {
-            d
-        };
-        let outer = std::mem::replace(&mut self.span, subsets_span);
-        self.emit(Inst::IterSubsets { it, src: stream_src });
-        self.span = outer;
-        let (top, done) = (self.label(), self.label());
-        let raw = self.reg();
-        self.place(top);
-        self.emit(Inst::IterNext { it, dst: raw, done });
-        let sub = self.op2(Op2::SubsetAt, stream_src, raw);
-        let elem = match lo_reg {
-            Some(lo) => self.op2(Op2::Union, lo, sub),
-            None => sub,
-        };
-        let inner_floor = if self.hoist.can_fail(set_expr) { self.loops.len() } else { floor };
-        self.loops.push(LoopFrame { it, done });
-        scope.set_at(local, Bind::Reg(elem), self.loops.len() as u32);
-        let res = self.step(cur, scope, y, inner_floor);
-        self.loops.pop();
-        res?;
-        self.emit(Inst::Jump { to: top });
-        self.place(done);
-        self.place(skip_all);
-        Ok(Some(()))
     }
 
     /// Keep the original body for arm coverage. Hoisting a decision out of an
@@ -3363,6 +3304,31 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 let dst = self.fresh(Word::bool(!exists));
                 let out = self.label();
                 let exists = *exists;
+                if binders.len() == 1
+                    && let Some(base) = self.subset_domain_base(&binders[0].1)
+                    && let Some((guards, rem_body)) =
+                        self.extract_subset_guards_quant(exists, binders[0].0, body)
+                {
+                    let local = binders[0].0;
+                    self.each_bind_subsets_narrowed(base, &guards, scope, None, |c, scope, elem, _, _| {
+                        scope.set(local, Bind::Reg(elem));
+                        if let Some(rem) = &rem_body {
+                            let b = c.expr(rem, scope)?;
+                            let skip = c.label();
+                            c.emit(Inst::Test { cond: b, when: !exists, to: skip });
+                            c.emit(Inst::Const { dst, w: Word::bool(exists) });
+                            c.emit(Inst::Jump { to: out });
+                            c.place(skip);
+                        } else {
+                            // `exists r in D.subsets() { G(r) }`: any narrowed element witnesses it.
+                            c.emit(Inst::Const { dst, w: Word::bool(exists) });
+                            c.emit(Inst::Jump { to: out });
+                        }
+                        Ok(())
+                    })?;
+                    self.place(out);
+                    return Ok(dst);
+                }
                 // A domain is evaluated in full before the quantifier starts.
                 // A failing body or dependent domain also observes canonical set order.
                 let ordered = self.hoist.can_fail(body)
@@ -3407,16 +3373,37 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 }
                 let dst = self.reg();
                 let found = self.label();
-                self.each(domain, scope, |c, scope, elem| {
-                    scope.set(*local, Bind::Reg(elem));
-                    let b = c.expr(body, scope)?;
-                    let skip = c.label();
-                    c.emit(Inst::Test { cond: b, when: false, to: skip });
-                    c.emit(Inst::Move { dst, src: elem });
-                    c.emit(Inst::Jump { to: found });
-                    c.place(skip);
-                    Ok(())
-                })?;
+                if let Some(base) = self.subset_domain_base(domain)
+                    && let Some((guards, rem_body)) =
+                        self.extract_subset_guards_expr(*local, body, true)
+                {
+                    self.each_bind_subsets_narrowed(base, &guards, scope, None, |c, scope, elem, _, _| {
+                        scope.set(*local, Bind::Reg(elem));
+                        if let Some(rem) = &rem_body {
+                            let b = c.expr(rem, scope)?;
+                            let skip = c.label();
+                            c.emit(Inst::Test { cond: b, when: false, to: skip });
+                            c.emit(Inst::Move { dst, src: elem });
+                            c.emit(Inst::Jump { to: found });
+                            c.place(skip);
+                        } else {
+                            c.emit(Inst::Move { dst, src: elem });
+                            c.emit(Inst::Jump { to: found });
+                        }
+                        Ok(())
+                    })?;
+                } else {
+                    self.each(domain, scope, |c, scope, elem| {
+                        scope.set(*local, Bind::Reg(elem));
+                        let b = c.expr(body, scope)?;
+                        let skip = c.label();
+                        c.emit(Inst::Test { cond: b, when: false, to: skip });
+                        c.emit(Inst::Move { dst, src: elem });
+                        c.emit(Inst::Jump { to: found });
+                        c.place(skip);
+                        Ok(())
+                    })?;
+                }
                 self.fail("choose found no element for which its condition holds");
                 self.place(found);
                 dst
@@ -3461,21 +3448,42 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                     return self.expr(ds, scope);
                 }
                 self.emit(Inst::BuildStart { b });
-                let mut push_elem = |c: &mut Self, scope: &mut Scope| {
-                    let skip = c.label();
-                    if let Some(filter) = filter {
-                        let t = c.expr(filter, scope)?;
-                        c.emit(Inst::Test { cond: t, when: false, to: skip });
-                    }
-                    let v = c.expr(value, scope)?;
-                    c.emit(Inst::BuildPush { b, src: v });
-                    c.place(skip);
-                    Ok(())
-                };
-                if pure_body {
-                    self.nest_unordered(binders, &[], scope, &mut push_elem)?;
+                if binders.len() == 1
+                    && let Some(flt) = filter.as_deref()
+                    && let Some(base) = self.subset_domain_base(&binders[0].1)
+                    && let Some((guards, rem_filter)) =
+                        self.extract_subset_guards_expr(binders[0].0, flt, true)
+                {
+                    let local = binders[0].0;
+                    self.each_bind_subsets_narrowed(base, &guards, scope, None, |c, scope, elem, _, _| {
+                        scope.set(local, Bind::Reg(elem));
+                        let skip = c.label();
+                        if let Some(rem) = &rem_filter {
+                            let t = c.expr(rem, scope)?;
+                            c.emit(Inst::Test { cond: t, when: false, to: skip });
+                        }
+                        let v = c.expr(value, scope)?;
+                        c.emit(Inst::BuildPush { b, src: v });
+                        c.place(skip);
+                        Ok(())
+                    })?;
                 } else {
-                    self.nest(binders, scope, &mut push_elem)?;
+                    let mut push_elem = |c: &mut Self, scope: &mut Scope| {
+                        let skip = c.label();
+                        if let Some(filter) = filter {
+                            let t = c.expr(filter, scope)?;
+                            c.emit(Inst::Test { cond: t, when: false, to: skip });
+                        }
+                        let v = c.expr(value, scope)?;
+                        c.emit(Inst::BuildPush { b, src: v });
+                        c.place(skip);
+                        Ok(())
+                    };
+                    if pure_body {
+                        self.nest_unordered(binders, &[], scope, &mut push_elem)?;
+                    } else {
+                        self.nest(binders, scope, &mut push_elem)?;
+                }
                 }
                 let dst = self.reg();
                 self.emit(Inst::BuildFinish { b, dst, kind: Build::Set });
@@ -7255,6 +7263,716 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         }
         self.emit(Inst::Jump { to: top });
         self.place(done);
+        Ok(())
+    }
+
+    fn expr_is_infallible(&mut self, e: &Expr) -> bool {
+        !self.hoist.can_fail(e) || self.known_int(e).is_some() || self.is_literal(e)
+    }
+
+    fn const_set_word(&mut self, e: &Expr) -> Option<Word> {
+        match &e.kind {
+            ExprKind::Const(id) => self.consts.get(id.index()).copied(),
+            _ if self.is_literal(e) => Some(self.literal(e)),
+            _ => None,
+        }
+    }
+
+    fn domain_is_infallible(&mut self, domain: &Domain) -> bool {
+        match domain {
+            Domain::Type(ty) => self.type_cardinality(*ty).is_ok(),
+            Domain::Set(set) => match &set.kind {
+                ExprKind::Builtin(Builtin::RangeSet | Builtin::RangeSetExcl, args) => {
+                    self.expr_is_infallible(&args[0]) && self.expr_is_infallible(&args[1])
+                }
+                ExprKind::Builtin(Builtin::Maps, args) => {
+                    if let (Some(k), Some(v)) =
+                        (self.const_set_word(&args[0]), self.const_set_word(&args[1]))
+                    {
+                        self.heap.maps_count(k, v).is_ok()
+                    } else {
+                        false
+                    }
+                }
+                ExprKind::Builtin(Builtin::Subsets, args) => {
+                    if let Some(s) = self.const_set_word(&args[0]) {
+                        self.heap.subsets_count(s).is_ok()
+                    } else {
+                        false
+                    }
+                }
+                _ => self.expr_is_infallible(set),
+            },
+        }
+    }
+
+    fn subset_domain_base<'e>(&self, domain: &'e Domain) -> Option<SubsetBase<'e>> {
+        match domain {
+            Domain::Set(set) => match &set.kind {
+                ExprKind::Builtin(Builtin::Subsets, args) if args.len() == 1 => {
+                    Some(SubsetBase::Expr(&args[0], set.span))
+                }
+                _ => None,
+            },
+            Domain::Type(ty) => match *self.p.ty(*ty) {
+                Type::Set(elem_ty) => Some(SubsetBase::TypeSet(*ty, elem_ty)),
+                _ => None,
+            },
+        }
+    }
+
+    fn subset_guard_infallible(&mut self, g: &SubsetGuard<'_>) -> bool {
+        match g {
+            SubsetGuard::Upper(e)
+            | SubsetGuard::Lower(e)
+            | SubsetGuard::Member(e)
+            | SubsetGuard::NotMember(e)
+            | SubsetGuard::Card(_, e) => self.expr_is_infallible(e),
+            SubsetGuard::NonEmpty | SubsetGuard::Empty => true,
+        }
+    }
+
+    fn parse_subset_guard_atom<'e>(&self, e: &'e Expr, target: LocalId) -> Option<SubsetGuard<'e>> {
+        let is_target = |n: &Expr| matches!(n.kind, ExprKind::Local(l) if l == target);
+        let is_target_len = |n: &Expr| matches!(&n.kind, ExprKind::Builtin(Builtin::Len, args) if args.len() == 1 && is_target(&args[0]));
+        let is_empty_set = |n: &Expr| matches!(&n.kind, ExprKind::Set(xs) if xs.is_empty());
+        let is_zero = |n: &Expr| self.known_int(n) == Some(0);
+        let swap_card = |op: CardOp| match op {
+            CardOp::Eq => CardOp::Eq,
+            CardOp::Le => CardOp::Ge,
+            CardOp::Ge => CardOp::Le,
+            CardOp::Lt => CardOp::Gt,
+            CardOp::Gt => CardOp::Lt,
+        };
+        let to_card = |op: BinOp| match op {
+            BinOp::Eq => Some(CardOp::Eq),
+            BinOp::Le => Some(CardOp::Le),
+            BinOp::Ge => Some(CardOp::Ge),
+            BinOp::Lt => Some(CardOp::Lt),
+            BinOp::Gt => Some(CardOp::Gt),
+            _ => None,
+        };
+        match &e.kind {
+            ExprKind::Binary(BinOp::Subset, a, b) => {
+                if is_target(a) && !expr_mentions_local(b, target) {
+                    Some(SubsetGuard::Upper(b))
+                } else if is_target(b) && !expr_mentions_local(a, target) {
+                    Some(SubsetGuard::Lower(a))
+                } else {
+                    None
+                }
+            }
+            ExprKind::Binary(BinOp::In, x, s) => {
+                (is_target(s) && !expr_mentions_local(x, target)).then_some(SubsetGuard::Member(x))
+            }
+            ExprKind::Unary(UnOp::Not, inner) => match &inner.kind {
+                ExprKind::Binary(BinOp::In, x, s)
+                    if is_target(s) && !expr_mentions_local(x, target) =>
+                {
+                    Some(SubsetGuard::NotMember(x))
+                }
+                ExprKind::Binary(BinOp::Eq, a, b)
+                    if (is_target_len(a) && is_zero(b))
+                        || (is_zero(a) && is_target_len(b))
+                        || (is_target(a) && is_empty_set(b))
+                        || (is_empty_set(a) && is_target(b)) =>
+                {
+                    Some(SubsetGuard::NonEmpty)
+                }
+                ExprKind::Binary(BinOp::Ne, a, b)
+                    if (is_target_len(a) && is_zero(b))
+                        || (is_zero(a) && is_target_len(b))
+                        || (is_target(a) && is_empty_set(b))
+                        || (is_empty_set(a) && is_target(b)) =>
+                {
+                    Some(SubsetGuard::Empty)
+                }
+                ExprKind::Binary(op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), a, b) => {
+                    let negated = match op {
+                        BinOp::Lt => CardOp::Ge,
+                        BinOp::Le => CardOp::Gt,
+                        BinOp::Gt => CardOp::Le,
+                        BinOp::Ge => CardOp::Lt,
+                        _ => unreachable!(),
+                    };
+                    if is_target_len(a) && !expr_mentions_local(b, target) {
+                        Some(SubsetGuard::Card(negated, b))
+                    } else if is_target_len(b) && !expr_mentions_local(a, target) {
+                        Some(SubsetGuard::Card(swap_card(negated), a))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            },
+            ExprKind::Binary(BinOp::Eq, a, b) => {
+                if (is_target(a) && is_empty_set(b)) || (is_empty_set(a) && is_target(b)) {
+                    Some(SubsetGuard::Empty)
+                } else if is_target_len(a) && !expr_mentions_local(b, target) {
+                    Some(SubsetGuard::Card(CardOp::Eq, b))
+                } else if is_target_len(b) && !expr_mentions_local(a, target) {
+                    Some(SubsetGuard::Card(CardOp::Eq, a))
+                } else {
+                    None
+                }
+            }
+            ExprKind::Binary(BinOp::Ne, a, b) => {
+                if (is_target(a) && is_empty_set(b))
+                    || (is_empty_set(a) && is_target(b))
+                    || (is_target_len(a) && is_zero(b))
+                    || (is_zero(a) && is_target_len(b))
+                {
+                    Some(SubsetGuard::NonEmpty)
+                } else {
+                    None
+                }
+            }
+            ExprKind::Binary(op, a, b) if let Some(cop) = to_card(*op) => {
+                if is_target_len(a) && !expr_mentions_local(b, target) {
+                    Some(SubsetGuard::Card(cop, b))
+                } else if is_target_len(b) && !expr_mentions_local(a, target) {
+                    Some(SubsetGuard::Card(swap_card(cop), a))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn split_subset_conjuncts<'e>(
+        &mut self,
+        target: LocalId,
+        conjuncts: &[&'e Expr],
+        allow_fallible: bool,
+        forbidden_local: Option<LocalId>,
+    ) -> (Vec<SubsetGuard<'e>>, Vec<&'e Expr>, bool) {
+        let mut guards = Vec::new();
+        let mut remaining = Vec::new();
+        let mut stopped = false;
+        for &c in conjuncts {
+            if stopped {
+                remaining.push(c);
+                continue;
+            }
+            let mentions_forbidden = forbidden_local.is_some_and(|fl| expr_mentions_local(c, fl));
+            if !mentions_forbidden && let Some(g) = self.parse_subset_guard_atom(c, target) {
+                let infallible = self.subset_guard_infallible(&g);
+                if infallible || (allow_fallible && remaining.is_empty()) {
+                    guards.push(g);
+                    continue;
+                }
+                remaining.push(c);
+                stopped = true;
+                continue;
+            }
+            remaining.push(c);
+            if !self.expr_is_infallible(c) {
+                stopped = true;
+            }
+        }
+        (guards, remaining, stopped)
+    }
+
+    fn extract_subset_guards_expr<'e>(
+        &mut self,
+        target: LocalId,
+        cond: &'e Expr,
+        allow_fallible: bool,
+    ) -> Option<(Vec<SubsetGuard<'e>>, Option<Expr>)> {
+        let mut conjuncts = Vec::new();
+        flatten_and(cond, &mut conjuncts);
+        let (guards, remaining, _) =
+            self.split_subset_conjuncts(target, &conjuncts, allow_fallible, None);
+        if guards.is_empty() {
+            return None;
+        }
+        Some((guards, rebuild_and(&remaining)))
+    }
+
+    fn extract_subset_guards_quant<'e>(
+        &mut self,
+        exists: bool,
+        target: LocalId,
+        body: &'e Expr,
+    ) -> Option<(Vec<SubsetGuard<'e>>, Option<Expr>)> {
+        if exists {
+            return self.extract_subset_guards_expr(target, body, true);
+        }
+        let mut ants = Vec::new();
+        let mut cons = body;
+        while let ExprKind::Binary(BinOp::Implies, a, b) = &cons.kind {
+            ants.push(a.as_ref());
+            cons = b.as_ref();
+        }
+        if ants.is_empty() {
+            return None;
+        }
+        let mut conjuncts = Vec::new();
+        for a in ants {
+            flatten_and(a, &mut conjuncts);
+        }
+        let (guards, remaining, _) = self.split_subset_conjuncts(target, &conjuncts, true, None);
+        if guards.is_empty() {
+            return None;
+        }
+        let rem_body = match rebuild_and(&remaining) {
+            None => cons.clone(),
+            Some(rem_ant) => Expr {
+                kind: ExprKind::Binary(BinOp::Implies, Box::new(rem_ant), Box::new(cons.clone())),
+                ty: body.ty,
+                span: body.span,
+            },
+        };
+        Some((guards, Some(rem_body)))
+    }
+
+    fn extract_subset_guards_step<'e>(
+        &mut self,
+        target: LocalId,
+        then: &'e Step,
+        splits: bool,
+    ) -> Option<(Vec<SubsetGuard<'e>>, Step)> {
+        let mut conjuncts = Vec::new();
+        let mut cur = then;
+        while let Step::If { cond, then: next, otherwise } = cur
+            && matches!(otherwise.as_ref(), Step::Stop)
+        {
+            flatten_and(cond, &mut conjuncts);
+            cur = next;
+        }
+        let (mut guards, remaining, stopped) =
+            self.split_subset_conjuncts(target, &conjuncts, !splits, None);
+        // Also peek through an immediately nested infallible `Step::OneOf` (such as
+        // `any corr in PROCS.subsets(), pc in maps(PROCS, {V0, V1}) { require corr.len() == k; }`)
+        // to hoist infallible outer subset guards before the inner loop.
+        let tail = if !stopped
+            && let Step::OneOf { local: inner_local, domain: inner_dom, then: inner_then } = cur
+            && *inner_local != target
+            && self.domain_is_infallible(inner_dom)
+        {
+            let mut inner_conj = Vec::new();
+            let mut inner_cur = inner_then.as_ref();
+            while let Step::If { cond, then: next, otherwise } = inner_cur
+                && matches!(otherwise.as_ref(), Step::Stop)
+            {
+                flatten_and(cond, &mut inner_conj);
+                inner_cur = next;
+            }
+            let (inner_guards, inner_rem, _) =
+                self.split_subset_conjuncts(target, &inner_conj, false, Some(*inner_local));
+            if inner_guards.is_empty() {
+                cur.clone()
+            } else {
+                guards.extend(inner_guards);
+                let rebuilt_inner = match rebuild_and(&inner_rem) {
+                    Some(cond) => Step::If {
+                        cond,
+                        then: Box::new(inner_cur.clone()),
+                        otherwise: Box::new(Step::Stop),
+                    },
+                    None => inner_cur.clone(),
+                };
+                Step::OneOf {
+                    local: *inner_local,
+                    domain: inner_dom.clone(),
+                    then: Box::new(rebuilt_inner),
+                }
+            }
+        } else {
+            cur.clone()
+        };
+        if guards.is_empty() {
+            return None;
+        }
+        let rest = match rebuild_and(&remaining) {
+            Some(cond) => Step::If { cond, then: Box::new(tail), otherwise: Box::new(Step::Stop) },
+            None => tail,
+        };
+        Some((guards, rest))
+    }
+
+    fn emit_min_reg(&mut self, a: Reg, b: Reg) -> Reg {
+        let dst = self.reg();
+        self.emit(Inst::Move { dst, src: a });
+        let lt = self.op2(Op2::Lt, b, a);
+        let keep = self.label();
+        self.emit(Inst::Test { cond: lt, when: false, to: keep });
+        self.emit(Inst::Move { dst, src: b });
+        self.place(keep);
+        dst
+    }
+
+    fn emit_max_reg(&mut self, a: Reg, b: Reg) -> Reg {
+        let dst = self.reg();
+        self.emit(Inst::Move { dst, src: a });
+        let gt = self.op2(Op2::Gt, b, a);
+        let keep = self.label();
+        self.emit(Inst::Test { cond: gt, when: false, to: keep });
+        self.emit(Inst::Move { dst, src: b });
+        self.place(keep);
+        dst
+    }
+
+    fn emit_subset_nonempty_check(
+        &mut self,
+        lo_reg: Option<Reg>,
+        hi_reg: Reg,
+        card_lo_reg: Option<Reg>,
+        card_hi_reg: Option<Reg>,
+        d_dom: SetDom,
+        skip_all: Label,
+    ) {
+        if let Some(lo) = lo_reg {
+            let ok = self.op2_hint(Op2::Subset, lo, hi_reg, d_dom);
+            self.emit(Inst::Test { cond: ok, when: false, to: skip_all });
+        }
+        if card_lo_reg.is_some() || card_hi_reg.is_some() {
+            let lo_len = match lo_reg {
+                Some(lo) => self.op1_hint(Op1::Len, lo, d_dom),
+                None => self.konst(Word::int(0)),
+            };
+            let hi_len = self.op1_hint(Op1::Len, hi_reg, d_dom);
+            let eff_lo = match card_lo_reg {
+                Some(cl) => self.emit_max_reg(lo_len, cl),
+                None => lo_len,
+            };
+            let eff_hi = match card_hi_reg {
+                Some(ch) => self.emit_min_reg(hi_len, ch),
+                None => hi_len,
+            };
+            let ok = self.op2(Op2::Le, eff_lo, eff_hi);
+            self.emit(Inst::Test { cond: ok, when: false, to: skip_all });
+        }
+    }
+
+    /// Unified subset bound narrowing for `D.subsets()` and `Domain::Type(Set<T>)`:
+    /// handles `r <= hi`, `lo <= r`, `x in r`, `!(x in r)`, and Pascal cardinality rank
+    /// intervals (`r.len() <op> k`, `r != {}`, `r == {}`) in exact canonical order,
+    /// preserving `Split`/`Unsplit` parity and exact fallible-guard evaluation order.
+    fn each_bind_subsets_narrowed(
+        &mut self,
+        base: SubsetBase<'_>,
+        guards: &[SubsetGuard<'_>],
+        scope: &mut Scope,
+        split: Option<(u32, bool)>,
+        body: impl FnOnce(&mut Self, &mut Scope, Reg, u32, Label) -> R<()>,
+    ) -> R<()> {
+        const MAX_BITS: i32 = 54;
+        // Reserve the main loop iterator first so `split_it` and `self.loops` align.
+        let it = self.code.iters;
+        self.code.iters += 1;
+
+        let (d_reg, d_dom, subsets_span, const_m) = match base {
+            SubsetBase::TypeSet(ty, elem_ty) => {
+                let n = self.type_cardinality(elem_ty)?;
+                if n > MAX_SET_ELEMENTS as u64 {
+                    return Err(self.error(format!(
+                        "{} has 2^{} values, more than spock enumerates",
+                        self.p.show(ty),
+                        n
+                    )));
+                }
+                let w = self.type_values(elem_ty)?;
+                let r = self.konst(w);
+                (r, self.elem_set_dom(elem_ty), self.span, Some(n))
+            }
+            SubsetBase::Expr(dom_expr, span) => {
+                let const_m = self
+                    .const_set_word(dom_expr)
+                    .map(|w| crate::rt::set_len(self.heap.store, w) as u64);
+                let r = self.expr(dom_expr, scope)?;
+                (r, self.set_dom_of(dom_expr.ty), span, const_m)
+            }
+        };
+
+        // Compile-time constant Pascal fast path when the base set size and all cardinality
+        // bounds are known constants and there are no set-bound/membership guards.
+        if let Some(m) = const_m
+            && m <= MAX_BITS as u64
+            && guards.iter().all(|g| {
+                matches!(g, SubsetGuard::NonEmpty | SubsetGuard::Empty)
+                    || matches!(g, SubsetGuard::Card(_, e) if self.known_int(e).is_some())
+            })
+        {
+            let mut a: i128 = 0;
+            let mut b: i128 = i128::from(m);
+            for g in guards {
+                match g {
+                    SubsetGuard::NonEmpty => a = a.max(1),
+                    SubsetGuard::Empty => b = b.min(0),
+                    SubsetGuard::Card(op, e) => {
+                        let k = i128::from(self.known_int(e).unwrap_or(0));
+                        match op {
+                            CardOp::Eq => {
+                                a = a.max(k);
+                                b = b.min(k);
+                            }
+                            CardOp::Le => b = b.min(k),
+                            CardOp::Ge => a = a.max(k),
+                            CardOp::Lt => b = b.min(k - 1),
+                            CardOp::Gt => a = a.max(k + 1),
+                        }
+                    }
+                    _ => unreachable!("verified above"),
+                }
+            }
+            let (rank_lo, rank_hi) = if b < 0 || a > b || a > i128::from(m) {
+                (0u64, 0u64)
+            } else {
+                pascal_rank_interval(m, a as u64, b as u64).unwrap_or_default()
+            };
+            let lo_w = self.heap.int(rank_lo as i64);
+            let hi_w = self.heap.int(rank_hi as i64);
+            let (lo_r, hi_r) = (self.konst(lo_w), self.konst(hi_w));
+            self.emit(Inst::IterRange { it, lo: lo_r, hi: hi_r, inclusive: false });
+            let (top, done) = (self.label(), self.label());
+            let raw = self.reg();
+            self.place(top);
+            self.emit(Inst::IterNext { it, dst: raw, done });
+            let skip = split.map(|(split_it, nested)| {
+                let skip = self.label();
+                self.emit(Inst::Split { it: split_it, nested, skip });
+                skip
+            });
+            let elem = self.op2(Op2::SubsetAt, d_reg, raw);
+            body(self, scope, elem, it, done)?;
+            if let Some(skip) = skip {
+                self.emit(Inst::Unsplit);
+                self.place(skip);
+            }
+            self.emit(Inst::Jump { to: top });
+            self.place(done);
+            return Ok(());
+        }
+
+        // Enforce `|D| <= 54` (`MAX_STREAMED_SUBSET_BITS`) before evaluating any guards so
+        // `SubsetAt` never sees a base > 54 elements and error order matches `IterSubsets`.
+        if !matches!(const_m, Some(m) if m <= MAX_BITS as u64) {
+            let d_len = self.op1_hint(Op1::Len, d_reg, d_dom);
+            let max_k = self.konst(Word::int(MAX_BITS));
+            let ok = self.op2(Op2::Le, d_len, max_k);
+            let bits_ok = self.label();
+            self.emit(Inst::Test { cond: ok, when: true, to: bits_ok });
+            let outer_span = std::mem::replace(&mut self.span, subsets_span);
+            self.emit(Inst::IterSubsets { it, src: d_reg });
+            self.span = outer_span;
+            self.place(bits_ok);
+        }
+
+        let skip_all = self.label();
+        let mut hi_reg = d_reg;
+        let mut lo_reg: Option<Reg> = None;
+        let mut card_lo_reg: Option<Reg> = None;
+        let mut card_hi_reg: Option<Reg> = None;
+        let zero_k = self.konst(Word::int(0));
+        let one_k = self.konst(Word::int(1));
+        let max_k = self.konst(Word::int(MAX_BITS));
+
+        for (idx, g) in guards.iter().enumerate() {
+            if idx > 0 && !self.subset_guard_infallible(g) {
+                self.emit_subset_nonempty_check(
+                    lo_reg,
+                    hi_reg,
+                    card_lo_reg,
+                    card_hi_reg,
+                    d_dom,
+                    skip_all,
+                );
+            }
+            match g {
+                SubsetGuard::Upper(hi_expr) => {
+                    let r = self.expr(hi_expr, scope)?;
+                    hi_reg = self.op2_hint(Op2::Intersect, hi_reg, r, d_dom);
+                }
+                SubsetGuard::Lower(lo_expr) => {
+                    let r = self.expr(lo_expr, scope)?;
+                    lo_reg = Some(match lo_reg {
+                        Some(prev) => self.op2_hint(Op2::Union, prev, r, d_dom),
+                        None => r,
+                    });
+                }
+                SubsetGuard::Member(x_expr) => {
+                    let x = self.expr(x_expr, scope)?;
+                    let prev = lo_reg.unwrap_or_else(|| self.konst(Word::EMPTY_SET));
+                    lo_reg = Some(self.op2_hint(Op2::With, prev, x, d_dom));
+                }
+                SubsetGuard::NotMember(x_expr) => {
+                    let x = self.expr(x_expr, scope)?;
+                    hi_reg = self.op2_hint(Op2::Without, hi_reg, x, d_dom);
+                }
+                SubsetGuard::NonEmpty => {
+                    let cl = *card_lo_reg.get_or_insert_with(|| self.fresh(Word::int(0)));
+                    let lt = self.op2(Op2::Lt, cl, one_k);
+                    let keep = self.label();
+                    self.emit(Inst::Test { cond: lt, when: false, to: keep });
+                    self.emit(Inst::Move { dst: cl, src: one_k });
+                    self.place(keep);
+                }
+                SubsetGuard::Empty => {
+                    let ch = *card_hi_reg.get_or_insert_with(|| self.fresh(Word::int(MAX_BITS)));
+                    self.emit(Inst::Move { dst: ch, src: zero_k });
+                }
+                SubsetGuard::Card(op, k_expr) => {
+                    let k = self.expr(k_expr, scope)?;
+                    // Overflow-proof clamping into `[0, 54]` before any `k ± 1` arithmetic.
+                    match op {
+                        CardOp::Ge => {
+                            let over = self.op2(Op2::Gt, k, max_k);
+                            self.emit(Inst::Test { cond: over, when: true, to: skip_all });
+                            let cl = *card_lo_reg.get_or_insert_with(|| self.fresh(Word::int(0)));
+                            let better = self.op2(Op2::Gt, k, cl);
+                            let keep = self.label();
+                            self.emit(Inst::Test { cond: better, when: false, to: keep });
+                            self.emit(Inst::Move { dst: cl, src: k });
+                            self.place(keep);
+                        }
+                        CardOp::Gt => {
+                            let cl = *card_lo_reg.get_or_insert_with(|| self.fresh(Word::int(0)));
+                            let over = self.op2(Op2::Ge, k, max_k);
+                            self.emit(Inst::Test { cond: over, when: true, to: skip_all });
+                            let nonneg = self.op2(Op2::Ge, k, zero_k);
+                            let skip_upd = self.label();
+                            self.emit(Inst::Test { cond: nonneg, when: false, to: skip_upd });
+                            let kp1 = self.op2(Op2::Add, k, one_k);
+                            let better = self.op2(Op2::Gt, kp1, cl);
+                            self.emit(Inst::Test { cond: better, when: false, to: skip_upd });
+                            self.emit(Inst::Move { dst: cl, src: kp1 });
+                            self.place(skip_upd);
+                        }
+                        CardOp::Le => {
+                            let ch =
+                                *card_hi_reg.get_or_insert_with(|| self.fresh(Word::int(MAX_BITS)));
+                            let under = self.op2(Op2::Lt, k, zero_k);
+                            self.emit(Inst::Test { cond: under, when: true, to: skip_all });
+                            let better = self.op2(Op2::Lt, k, ch);
+                            let keep = self.label();
+                            self.emit(Inst::Test { cond: better, when: false, to: keep });
+                            self.emit(Inst::Move { dst: ch, src: k });
+                            self.place(keep);
+                        }
+                        CardOp::Lt => {
+                            let ch =
+                                *card_hi_reg.get_or_insert_with(|| self.fresh(Word::int(MAX_BITS)));
+                            let under = self.op2(Op2::Le, k, zero_k);
+                            self.emit(Inst::Test { cond: under, when: true, to: skip_all });
+                            let in_range = self.op2(Op2::Le, k, max_k);
+                            let skip_upd = self.label();
+                            self.emit(Inst::Test { cond: in_range, when: false, to: skip_upd });
+                            let km1 = self.op2(Op2::Sub, k, one_k);
+                            let better = self.op2(Op2::Lt, km1, ch);
+                            self.emit(Inst::Test { cond: better, when: false, to: skip_upd });
+                            self.emit(Inst::Move { dst: ch, src: km1 });
+                            self.place(skip_upd);
+                        }
+                        CardOp::Eq => {
+                            let cl = *card_lo_reg.get_or_insert_with(|| self.fresh(Word::int(0)));
+                            let ch =
+                                *card_hi_reg.get_or_insert_with(|| self.fresh(Word::int(MAX_BITS)));
+                            let under = self.op2(Op2::Lt, k, zero_k);
+                            self.emit(Inst::Test { cond: under, when: true, to: skip_all });
+                            let over = self.op2(Op2::Gt, k, max_k);
+                            self.emit(Inst::Test { cond: over, when: true, to: skip_all });
+                            let better_lo = self.op2(Op2::Gt, k, cl);
+                            let keep_lo = self.label();
+                            self.emit(Inst::Test { cond: better_lo, when: false, to: keep_lo });
+                            self.emit(Inst::Move { dst: cl, src: k });
+                            self.place(keep_lo);
+                            let better_hi = self.op2(Op2::Lt, k, ch);
+                            let keep_hi = self.label();
+                            self.emit(Inst::Test { cond: better_hi, when: false, to: keep_hi });
+                            self.emit(Inst::Move { dst: ch, src: k });
+                            self.place(keep_hi);
+                        }
+                    }
+                }
+            }
+        }
+
+        let (stream_src, lo_len) = if let Some(lo) = lo_reg {
+            let ok = self.op2_hint(Op2::Subset, lo, hi_reg, d_dom);
+            self.emit(Inst::Test { cond: ok, when: false, to: skip_all });
+            let diff = self.op2_hint(Op2::Diff, hi_reg, lo, d_dom);
+            let len = self.op1_hint(Op1::Len, lo, d_dom);
+            (diff, len)
+        } else {
+            (hi_reg, zero_k)
+        };
+
+        if card_lo_reg.is_some() || card_hi_reg.is_some() {
+            let m = self.op1_hint(Op1::Len, stream_src, d_dom);
+            let hi_len = self.op2(Op2::Add, lo_len, m);
+            let eff_lo = match card_lo_reg {
+                Some(cl) => self.emit_max_reg(lo_len, cl),
+                None => lo_len,
+            };
+            let eff_hi = match card_hi_reg {
+                Some(ch) => self.emit_min_reg(hi_len, ch),
+                None => hi_len,
+            };
+            let ok = self.op2(Op2::Le, eff_lo, eff_hi);
+            self.emit(Inst::Test { cond: ok, when: false, to: skip_all });
+            let a_adj = self.op2(Op2::Sub, eff_lo, lo_len);
+            let b_adj = self.op2(Op2::Sub, eff_hi, lo_len);
+            // Compute Pascal prefix sums `[sum_{i<a_adj} C(m,i), sum_{i<=b_adj} C(m,i))`
+            // in one pass (`0 <= a_adj <= b_adj <= m <= 54`; `C(54,26)*28 < i64::MAX`).
+            let pascal_it = self.code.iters;
+            self.code.iters += 1;
+            let sum = self.fresh(Word::int(0));
+            let term = self.fresh(Word::int(1));
+            let rank_lo = self.fresh(Word::int(0));
+            self.emit(Inst::IterRange { it: pascal_it, lo: zero_k, hi: b_adj, inclusive: true });
+            let (ptop, pdone) = (self.label(), self.label());
+            let idx_r = self.reg();
+            self.place(ptop);
+            self.emit(Inst::IterNext { it: pascal_it, dst: idx_r, done: pdone });
+            let at_a = self.op2(Op2::Eq, idx_r, a_adj);
+            let not_a = self.label();
+            self.emit(Inst::Test { cond: at_a, when: false, to: not_a });
+            self.emit(Inst::Move { dst: rank_lo, src: sum });
+            self.place(not_a);
+            let next_sum = self.op2(Op2::Add, sum, term);
+            self.emit(Inst::Move { dst: sum, src: next_sum });
+            let more = self.op2(Op2::Lt, idx_r, b_adj);
+            let skip_term = self.label();
+            self.emit(Inst::Test { cond: more, when: false, to: skip_term });
+            let numer_f = self.op2(Op2::Sub, m, idx_r);
+            let prod = self.op2(Op2::Mul, term, numer_f);
+            let denom = self.op2(Op2::Add, idx_r, one_k);
+            let next_term = self.op2(Op2::Div, prod, denom);
+            self.emit(Inst::Move { dst: term, src: next_term });
+            self.place(skip_term);
+            self.emit(Inst::Jump { to: ptop });
+            self.place(pdone);
+            self.emit(Inst::IterRange { it, lo: rank_lo, hi: sum, inclusive: false });
+        } else {
+            let outer_span = std::mem::replace(&mut self.span, subsets_span);
+            self.emit(Inst::IterSubsets { it, src: stream_src });
+            self.span = outer_span;
+        }
+
+        let (top, done) = (self.label(), self.label());
+        let raw = self.reg();
+        self.place(top);
+        self.emit(Inst::IterNext { it, dst: raw, done });
+        let skip = split.map(|(split_it, nested)| {
+            let skip = self.label();
+            self.emit(Inst::Split { it: split_it, nested, skip });
+            skip
+        });
+        let sub = self.op2(Op2::SubsetAt, stream_src, raw);
+        let elem = match lo_reg {
+            Some(lo) => self.op2_hint(Op2::Union, lo, sub, d_dom),
+            None => sub,
+        };
+        body(self, scope, elem, it, done)?;
+        if let Some(skip) = skip {
+            self.emit(Inst::Unsplit);
+            self.place(skip);
+        }
+        self.emit(Inst::Jump { to: top });
+        self.place(done);
+        self.place(skip_all);
         Ok(())
     }
 
