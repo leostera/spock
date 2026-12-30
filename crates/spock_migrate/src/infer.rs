@@ -1680,6 +1680,62 @@ fn infer_layout(
                     struct_sum_upgrades.insert(vname, union);
                     reset_needed = true;
                 }
+                // Also handle message bags (`Map<Struct, Int>`) whose key structs clashed
+                // in `unify` with pairwise distinct field sets (e.g. Raft's `messages` bag
+                // with model-value-tagged message records that cannot form a string TaggedEnum).
+                if struct_sum_upgrades.is_empty() {
+                    let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+                    for (sa, sb) in &clashes {
+                        adj.entry(sa.clone()).or_default().insert(sb.clone());
+                        adj.entry(sb.clone()).or_default().insert(sa.clone());
+                    }
+                    let mut visited = HashSet::new();
+                    let mut components: Vec<BTreeSet<String>> = Vec::new();
+                    for start in adj.keys() {
+                        if !visited.insert(start.clone()) {
+                            continue;
+                        }
+                        let mut comp = BTreeSet::new();
+                        let mut q = vec![start.clone()];
+                        comp.insert(start.clone());
+                        while let Some(u) = q.pop() {
+                            if let Some(ns) = adj.get(&u) {
+                                for v in ns {
+                                    if visited.insert(v.clone()) {
+                                        comp.insert(v.clone());
+                                        q.push(v.clone());
+                                    }
+                                }
+                            }
+                        }
+                        if comp.len() >= 2 {
+                            let mut field_sets: HashSet<Vec<String>> = HashSet::new();
+                            let all_distinct_shapes = comp.iter().all(|sn| {
+                                env.structs.get(sn).is_some_and(|sd| {
+                                    let mut fs: Vec<String> =
+                                        sd.fields.iter().map(|(k, _)| k.clone()).collect();
+                                    fs.sort();
+                                    field_sets.insert(fs)
+                                })
+                            });
+                            if all_distinct_shapes {
+                                components.push(comp);
+                            }
+                        }
+                    }
+                    for vname in &module.variables {
+                        let resolved = solver.resolve(&env.vars[vname]);
+                        if let Ty::Map(k, _) = &resolved
+                            && let Ty::Struct(sn) = k.as_ref()
+                            && let Some(comp) = components.iter().find(|c| c.contains(sn))
+                        {
+                            let parts = comp.iter().cloned().map(Ty::Struct).collect();
+                            let union = find_or_create_sum_from_parts(parts, "DataMsg", &mut env);
+                            struct_sum_upgrades.insert(vname.clone(), union);
+                            reset_needed = true;
+                        }
+                    }
+                }
             }
         }
         if pass == 0 && !solver.value_set_clashes.is_empty() {
@@ -1746,7 +1802,11 @@ fn infer_layout(
                     }
                 }
                 if let Some(ty) = struct_sum_upgrades.get(vname) {
-                    *vty = Ty::Set(Box::new(ty.clone()));
+                    *vty = match pre_reset_vars.get(vname) {
+                        Some(Ty::Map(_, val_ty)) => Ty::Map(Box::new(ty.clone()), val_ty.clone()),
+                        Some(Ty::Seq(_)) => Ty::Seq(Box::new(ty.clone())),
+                        _ => Ty::Set(Box::new(ty.clone())),
+                    };
                 }
             }
             for def in &module.defs {
@@ -6683,6 +6743,259 @@ fn collect_bare_model_value_atoms(
     }
     for a in &module.assumes {
         walk_mv(&a.expr, &bare_mvs, env, &mut mv_sets, &mut atom_attachments);
+    }
+
+    // Also link bare model values that co-occur in the same state-variable slot,
+    // record field, IF/CASE result, or operator argument position so a model value
+    // only seen in assignments/comparisons (e.g. `Leader` alongside `{Follower, Candidate}`)
+    // shares the same carrier type instead of splitting into ModelVal1 vs ModelVal2.
+    struct MvCooccur<'a> {
+        bare_mvs: &'a HashMap<String, String>,
+        env: &'a TypeEnv,
+        var_set: &'a HashSet<String>,
+        var_slot_mvs: BTreeMap<(String, usize), BTreeSet<String>>,
+        field_mvs: BTreeMap<String, BTreeSet<String>>,
+        param_mvs: BTreeMap<(String, usize), BTreeSet<String>>,
+        mv_sets: &'a mut Vec<BTreeSet<String>>,
+    }
+    impl MvCooccur<'_> {
+        fn bare_mv_ident(&self, e: &Expr) -> Option<String> {
+            if let ExprKind::Ident(n) = &e.kind
+                && self.bare_mvs.contains_key(n)
+                && !self.env.sentinels.contains_key(n)
+            {
+                Some(n.clone())
+            } else {
+                None
+            }
+        }
+        fn collect_from_set(&self, e: &Expr) -> BTreeSet<String> {
+            let mut out = BTreeSet::new();
+            if let ExprKind::SetLit(items) = &e.kind {
+                for it in items {
+                    if let Some(mv) = self.bare_mv_ident(it) {
+                        out.insert(mv);
+                    }
+                }
+            }
+            out
+        }
+        fn peel_var_index(&self, mut e: &Expr) -> Option<(String, usize)> {
+            let mut depth = 0usize;
+            loop {
+                match &e.kind {
+                    ExprKind::Ident(v) if self.var_set.contains(v) => return Some((v.clone(), depth)),
+                    ExprKind::Postfix(PostfixOp::Prime, inner) => e = inner,
+                    ExprKind::FuncApply { base, .. } => {
+                        depth += 1;
+                        e = base;
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        fn walk(&mut self, expr: &Expr) {
+            match &expr.kind {
+                ExprKind::Infix(InfixOp::Eq | InfixOp::Neq, lhs, rhs) => {
+                    if let Some((v, d)) = self.peel_var_index(lhs) {
+                        if let Some(mv) = self.bare_mv_ident(rhs) {
+                            self.var_slot_mvs.entry((v.clone(), d)).or_default().insert(mv);
+                        } else if let ExprKind::FuncLit { bounds, body } = &rhs.kind
+                            && let Some(mv) = self.bare_mv_ident(body)
+                        {
+                            self.var_slot_mvs.entry((v, d + bounds.len())).or_default().insert(mv);
+                        }
+                    } else if let Some((v, d)) = self.peel_var_index(rhs)
+                        && let Some(mv) = self.bare_mv_ident(lhs)
+                    {
+                        self.var_slot_mvs.entry((v, d)).or_default().insert(mv);
+                    }
+                    if let ExprKind::FieldAccess(_, f) = &lhs.kind
+                        && let Some(mv) = self.bare_mv_ident(rhs)
+                    {
+                        self.field_mvs.entry(f.clone()).or_default().insert(mv);
+                    } else if let ExprKind::FieldAccess(_, f) = &rhs.kind
+                        && let Some(mv) = self.bare_mv_ident(lhs)
+                    {
+                        self.field_mvs.entry(f.clone()).or_default().insert(mv);
+                    }
+                    self.walk(lhs);
+                    self.walk(rhs);
+                }
+                ExprKind::Infix(InfixOp::In | InfixOp::NotIn, lhs, rhs) => {
+                    if let Some((v, d)) = self.peel_var_index(lhs) {
+                        let mvs = self.collect_from_set(rhs);
+                        if !mvs.is_empty() {
+                            self.var_slot_mvs.entry((v, d)).or_default().extend(mvs);
+                        }
+                    } else if let ExprKind::FieldAccess(_, f) = &lhs.kind {
+                        let mvs = self.collect_from_set(rhs);
+                        if !mvs.is_empty() {
+                            self.field_mvs.entry(f.clone()).or_default().extend(mvs);
+                        }
+                    }
+                    self.walk(lhs);
+                    self.walk(rhs);
+                }
+                ExprKind::RecordLit(fs) => {
+                    for (f, val) in fs {
+                        if let Some(mv) = self.bare_mv_ident(val) {
+                            self.field_mvs.entry(f.clone()).or_default().insert(mv);
+                        }
+                        self.walk(val);
+                    }
+                }
+                ExprKind::RecordSet(fs) => {
+                    for (f, dom) in fs {
+                        let mvs = self.collect_from_set(dom);
+                        if !mvs.is_empty() {
+                            self.field_mvs.entry(f.clone()).or_default().extend(mvs);
+                        }
+                        self.walk(dom);
+                    }
+                }
+                ExprKind::Except { base, updates } => {
+                    let base_var = self.peel_var_index(base);
+                    for u in updates {
+                        if let Some(mv) = self.bare_mv_ident(&u.value) {
+                            if u.path.iter().all(|s| matches!(s, ExceptStep::Index(_)))
+                                && let Some((v, d)) = &base_var
+                            {
+                                self.var_slot_mvs
+                                    .entry((v.clone(), d + u.path.len()))
+                                    .or_default()
+                                    .insert(mv);
+                            } else if let Some(ExceptStep::Field(f)) = u.path.last() {
+                                self.field_mvs.entry(f.clone()).or_default().insert(mv);
+                            }
+                        }
+                        self.walk(&u.value);
+                    }
+                    self.walk(base);
+                }
+                ExprKind::Apply { callee, args } => {
+                    if let ExprKind::Ident(op_name) = &callee.kind {
+                        for (idx, a) in args.iter().enumerate() {
+                            if let Some(mv) = self.bare_mv_ident(a) {
+                                self.param_mvs
+                                    .entry((op_name.clone(), idx))
+                                    .or_default()
+                                    .insert(mv);
+                            }
+                        }
+                    }
+                    self.walk(callee);
+                    for a in args {
+                        self.walk(a);
+                    }
+                }
+                ExprKind::If { cond, then_br, else_br } => {
+                    if let (Some(m1), Some(m2)) =
+                        (self.bare_mv_ident(then_br), self.bare_mv_ident(else_br))
+                    {
+                        self.mv_sets.push(BTreeSet::from([m1, m2]));
+                    }
+                    self.walk(cond);
+                    self.walk(then_br);
+                    self.walk(else_br);
+                }
+                ExprKind::Case { arms, other } => {
+                    let mut branch_mvs = BTreeSet::new();
+                    for (g, v) in arms {
+                        if let Some(mv) = self.bare_mv_ident(v) {
+                            branch_mvs.insert(mv);
+                        }
+                        self.walk(g);
+                        self.walk(v);
+                    }
+                    if let Some(o) = other {
+                        if let Some(mv) = self.bare_mv_ident(o) {
+                            branch_mvs.insert(mv);
+                        }
+                        self.walk(o);
+                    }
+                    if branch_mvs.len() >= 2 {
+                        self.mv_sets.push(branch_mvs);
+                    }
+                }
+                ExprKind::Infix(_, a, b) => {
+                    self.walk(a);
+                    self.walk(b);
+                }
+                ExprKind::Prefix(_, e) | ExprKind::Postfix(_, e) | ExprKind::FieldAccess(e, _) => {
+                    self.walk(e);
+                }
+                ExprKind::ConjList(xs)
+                | ExprKind::DisjList(xs)
+                | ExprKind::SetLit(xs)
+                | ExprKind::TupleLit(xs) => {
+                    for x in xs {
+                        self.walk(x);
+                    }
+                }
+                ExprKind::Quant { bounds, body, .. }
+                | ExprKind::SetMap { bounds, expr: body }
+                | ExprKind::FuncLit { bounds, body } => {
+                    for b in bounds {
+                        self.walk(&b.domain);
+                    }
+                    self.walk(body);
+                }
+                ExprKind::UnboundedQuant { body, .. } | ExprKind::TemporalQuant { body, .. } => {
+                    self.walk(body);
+                }
+                ExprKind::Choose { domain, body, .. } => {
+                    if let Some(d) = domain {
+                        self.walk(d);
+                    }
+                    self.walk(body);
+                }
+                ExprKind::Let { defs, body } => {
+                    for d in defs {
+                        self.walk(&d.body);
+                    }
+                    self.walk(body);
+                }
+                ExprKind::SetFilter { bound, filter } => {
+                    self.walk(&bound.domain);
+                    self.walk(filter);
+                }
+                ExprKind::FuncSet { domain, codomain } => {
+                    self.walk(domain);
+                    self.walk(codomain);
+                }
+                ExprKind::FuncApply { base, args } => {
+                    self.walk(base);
+                    for a in args {
+                        self.walk(a);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let var_set: HashSet<String> = module.variables.iter().cloned().collect();
+    let mut cooccur = MvCooccur {
+        bare_mvs: &bare_mvs,
+        env,
+        var_set: &var_set,
+        var_slot_mvs: BTreeMap::new(),
+        field_mvs: BTreeMap::new(),
+        param_mvs: BTreeMap::new(),
+        mv_sets: &mut mv_sets,
+    };
+    for d in &module.defs {
+        cooccur.walk(&d.body);
+    }
+    let MvCooccur { var_slot_mvs, field_mvs, param_mvs, .. } = cooccur;
+    for mvs in var_slot_mvs
+        .into_values()
+        .chain(field_mvs.into_values())
+        .chain(param_mvs.into_values())
+    {
+        if mvs.len() >= 2 {
+            mv_sets.push(mvs);
+        }
     }
 
     // A fixed model value compared with a configured domain may also
