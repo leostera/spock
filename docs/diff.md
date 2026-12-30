@@ -42,6 +42,11 @@ spock diff --base HEAD~1 --json
 - `--depth <K>` — maximum BFS depth per side.
 - `--structural` — report only structural changes (fields, actions, guards, properties,
   constants) without running behavioural exploration.
+- `--workers <N>` — worker thread budget for parallel exploration (default: `$SPOCK_WORKERS`,
+  else one per core; must be `>= 1`). When `>= 2`, side A and side B transition systems (and
+  two-sided temporal property rechecks) are explored concurrently with byte-identical output
+  and deterministic side-A-first error precedence; pass `--workers 1` for strictly sequential
+  exploration on the current thread.
 - `--quiet` — suppress human output and report only via exit code.
 
 ## Verdicts and exit codes
@@ -119,8 +124,9 @@ Practical guidance:
 When running `spock mcp`, agents can call `spock_diff` with either:
 
 - Pair mode: `{ "a": "old.spock", "b": "new.spock" }` (plus optional `a_cfg`, `b_cfg`,
-  `model`, `max_states`, `depth`, `structural`), or
-- Git mode: `{}` (plus optional `base`, `model`, `max_states`, `depth`, `structural`).
+  `model`, `max_states`, `depth`, `structural`, `workers`), or
+- Git mode: `{}` (plus optional `base`, `model`, `max_states`, `depth`, `structural`,
+  `workers`).
 
 For the complete formal contract and JSON schema, see
 [RFD0028](rfds/RFD0028-diff.md).

@@ -69,6 +69,7 @@ spock diff [OPTIONS] [ARGS...]
 | `--max-states <N>` | `100_000` | Maximum distinct reachable states explored per side. |
 | `--depth <K>` | unlimited | Maximum BFS depth explored per side (1-indexed, matching TLC / `spock check`). |
 | `--structural` | off | Compute structural diff only; skip behavioural exploration (verdict is `unknown`). |
+| `--workers <N>` | `$SPOCK_WORKERS` else per-core | Worker thread budget (`>= 1`). With `>= 2`, explores side A and side B concurrently (preserving byte-identical JSON and A-first error precedence); `1` runs strictly sequentially. |
 | `--quiet` | off | Suppress human-readable output; exit code still reflects the worst verdict. |
 
 ### Exit codes
@@ -142,6 +143,12 @@ Exploration also tracks `complete_depth`: the highest BFS level whose states wer
 expanded. If exploration truncates, witnesses are only accepted up to `complete_depth + 1`
 states (where the opponent graph is guaranteed complete).
 
+When `--workers` (or `$SPOCK_WORKERS` / default per-core parallelism) is `>= 2`, side A and
+side B `explore_graph` runs — and two-sided temporal property rechecks — execute concurrently
+under a `std::thread::scope` barrier. Results are joined and inspected in strict A-then-B order
+so verdicts, notes, witnesses, and error precedence remain byte-identical to `--workers 1`
+regardless of thread completion order.
+
 ### TLA+ lowering
 
 Any `.tla` side is lowered through `spock_migrate::migrate_file` (or `migrate_str` in git mode)
@@ -197,5 +204,5 @@ typechecked, and explored identically to native `.spock` specs.
 
 `spock mcp` exposes the `spock_diff` tool supporting both pair mode (`a`, optional `a_cfg`, `b`,
 optional `b_cfg`) and git mode (omitting `a` and `b`, with optional `base`), plus `model`,
-`max_states`, `depth`, and `structural`. All file paths enforce the MCP server's workspace-root
-containment policy.
+`max_states`, `depth`, `structural`, and `workers`. All file paths enforce the MCP server's
+workspace-root containment policy.
