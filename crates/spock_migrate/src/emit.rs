@@ -1090,6 +1090,50 @@ impl<'a> Emitter<'a> {
         if let Some(al) = &self.cfg.alias {
             skip.insert(al.clone());
         }
+        // Skip overridden base operators (`SubBag <- MCSubBag`) once all references
+        // have been redirected to the override target (no remaining uses outside itself).
+        for (orig, target) in &self.env.cfg_overrides {
+            if orig != target && self.defs.contains_key(target.as_str()) {
+                let referenced = self
+                    .module
+                    .defs
+                    .iter()
+                    .filter(|d| d.name != *orig)
+                    .any(|d| {
+                        let mut ids = HashSet::new();
+                        free_idents(&d.body, &mut ids);
+                        ids.contains(orig)
+                    })
+                    || self.module.assumes.iter().any(|a| {
+                        let mut ids = HashSet::new();
+                        free_idents(&a.expr, &mut ids);
+                        ids.contains(orig)
+                    });
+                if !referenced {
+                    skip.insert(orig.clone());
+                }
+            }
+        }
+        // Skip 0-arg infinite set definitions (e.g. `LogType == [type : ..., min_index : Nat]`)
+        // that are only ever unfolded on the RHS of membership / structural set definitions.
+        for d in &self.module.defs {
+            if d.params.is_empty()
+                && !d.is_recursive
+                && !self.cfg.invariants.contains(&d.name)
+                && !self.cfg.properties.contains(&d.name)
+                && !self.cfg.constraints.contains(&d.name)
+                && !self.cfg.action_constraints.contains(&d.name)
+                && self.env.ops.get(&d.name).is_some_and(|s| {
+                    !s.is_action
+                        && !s.is_temporal
+                        && matches!(s.ret, Ty::Set(_) | Ty::Map(_, _))
+                })
+                && self.expr_has_unbounded_infinite_set(&d.body)
+                && self.only_used_in_set_membership(&d.name)
+            {
+                skip.insert(d.name.clone());
+            }
+        }
         let has_cfg_roots = self.cfg.specification.is_some()
             || self.cfg.init.is_some()
             || self.cfg.next.is_some()
@@ -1729,6 +1773,10 @@ impl<'a> Emitter<'a> {
             ExprKind::IntSet | ExprKind::NatSet | ExprKind::StrSet | ExprKind::BoolSet => true,
             ExprKind::SetFilter { bound, .. } if self.integer_filter(bound) => true,
             ExprKind::Prefix(PrefixOp::Powerset, _) | ExprKind::RecordSet(_) => true,
+            ExprKind::Prefix(PrefixOp::Domain, inner) => self
+                .func_domain_expr(inner)
+                .is_some_and(|dom| self.is_structural_set_rhs(&dom, lhs_ty, depth + 1)),
+            ExprKind::Infix(InfixOp::CartProd, _, _) => matches!(eff_ty, Some(Ty::Tuple(_))),
             ExprKind::Prefix(PrefixOp::Union, inner) => {
                 matches!(&inner.kind, ExprKind::SetLit(items) if !items.is_empty())
                     || matches!(&inner.kind, ExprKind::SetMap { .. })
@@ -1768,7 +1816,16 @@ impl<'a> Emitter<'a> {
                     d.params.is_empty() && self.is_structural_set_rhs(&d.body, lhs_ty, depth + 1)
                 })
             }
-            ExprKind::Infix(InfixOp::Cup, _, _) => {
+            ExprKind::Let { defs, body }
+                if defs.iter().all(|d| d.params.is_empty() && !d.is_recursive) =>
+            {
+                let mut subst = body.as_ref().clone();
+                for d in defs.iter().rev() {
+                    subst = subst_expr(&subst, &HashMap::from([(d.name.clone(), d.body.clone())]));
+                }
+                self.is_structural_set_rhs(&subst, lhs_ty, depth + 1)
+            }
+            ExprKind::Infix(InfixOp::Cup, a, b) => {
                 if matches!(eff_ty, Some(Ty::Option(_) | Ty::Sum(_))) {
                     return true;
                 }
@@ -1782,7 +1839,12 @@ impl<'a> Emitter<'a> {
                 {
                     return true;
                 }
-                false
+                self.is_structural_set_rhs(a, lhs_ty, depth + 1)
+                    || self.is_structural_set_rhs(b, lhs_ty, depth + 1)
+            }
+            ExprKind::Infix(InfixOp::Cap | InfixOp::SetMinus, a, b) => {
+                self.is_structural_set_rhs(a, lhs_ty, depth + 1)
+                    || self.is_structural_set_rhs(b, lhs_ty, depth + 1)
             }
             ExprKind::SetLit(items) => {
                 if matches!(eff_ty, Some(Ty::Option(_)))
@@ -2105,8 +2167,160 @@ impl<'a> Emitter<'a> {
             ExprKind::StrSet if matches!(eff_ty, Some(Ty::Str | Ty::Enum(_))) => {
                 return "true".into();
             }
+            ExprKind::StrSet
+                if matches!(eff_ty, Some(Ty::Int | Ty::Nat | Ty::Bool | Ty::Range { .. })) =>
+            {
+                let tmp = fresh_local_name("_not_str", scope);
+                return format!("{{ let {tmp} = {lhs_str}; {} }}", missing_field_value(&Ty::Bool));
+            }
             ExprKind::BoolSet if matches!(eff_ty, Some(Ty::Bool)) => return "true".into(),
             _ => {}
+        }
+
+        // 1b. Unwrap `LET` on the RHS of membership (`x \in (LET S == ... IN S \cup ...)`).
+        if let ExprKind::Let { defs, body } = &rhs.kind
+            && defs.iter().all(|d| d.params.is_empty() && !d.is_recursive)
+        {
+            let mut subst = body.as_ref().clone();
+            for d in defs.iter().rev() {
+                subst = subst_expr(&subst, &HashMap::from([(d.name.clone(), d.body.clone())]));
+            }
+            return self.emit_typed_membership_with_recv(
+                lhs_str,
+                lhs_recv,
+                lhs_ty,
+                &subst,
+                scope,
+                depth + 1,
+            );
+        }
+
+        // 1c. `x \in DOMAIN f` where `f` is a function literal (or 0-arg def of one).
+        if let ExprKind::Prefix(PrefixOp::Domain, inner) = &rhs.kind
+            && let Some(dom) = self.func_domain_expr(inner)
+        {
+            return self.emit_typed_membership_with_recv(
+                lhs_str,
+                lhs_recv,
+                lhs_ty,
+                &dom,
+                scope,
+                depth + 1,
+            );
+        }
+
+        // 1d. `x \in A \X B \X ...` when `x` is a tuple.
+        if let ExprKind::Infix(InfixOp::CartProd, _, _) = &rhs.kind
+            && let Some(Ty::Tuple(ts)) = eff_ty
+        {
+            let mut factors = Vec::new();
+            flatten_cart_prod(rhs, &mut factors);
+            if factors.len() != ts.len() {
+                return "false".into();
+            }
+            let tup_local = fresh_local_name("_tup", scope);
+            let mut inner = scope.clone();
+            inner.reserved_locals.insert(tup_local.clone());
+            let mut checks = Vec::new();
+            for (i, (f, et)) in factors.iter().zip(ts.iter()).enumerate() {
+                let elem = format!("{tup_local}.{i}");
+                let chk = self.emit_typed_membership_with_recv(
+                    &elem,
+                    &elem,
+                    Some(et),
+                    f,
+                    &inner,
+                    depth + 1,
+                );
+                if chk != "true" {
+                    checks.push(chk);
+                }
+            }
+            return if checks.is_empty() {
+                "true".into()
+            } else {
+                format!("({{ let {tup_local} = {lhs_str}; {} }})", checks.join(" && "))
+            };
+        }
+
+        // 1e. Set union / intersection / difference with structural operands
+        //     (e.g. `x \in Nat \cup {-1}`, `x \in Nat \ {0}`).
+        if let ExprKind::Infix(InfixOp::SetMinus, a, b) = &rhs.kind
+            && (self.is_structural_set_rhs(a, lhs_ty, depth + 1)
+                || self.is_structural_set_rhs(b, lhs_ty, depth + 1))
+        {
+            let ca = self.emit_typed_membership_with_recv(
+                lhs_str,
+                lhs_recv,
+                lhs_ty,
+                a,
+                scope,
+                depth + 1,
+            );
+            let cb = self.emit_typed_membership_with_recv(
+                lhs_str,
+                lhs_recv,
+                lhs_ty,
+                b,
+                scope,
+                depth + 1,
+            );
+            return if ca == "true" {
+                format!("!({cb})")
+            } else {
+                format!("({ca} && !({cb}))")
+            };
+        }
+        if let ExprKind::Infix(InfixOp::Cap, a, b) = &rhs.kind
+            && (self.is_structural_set_rhs(a, lhs_ty, depth + 1)
+                || self.is_structural_set_rhs(b, lhs_ty, depth + 1))
+        {
+            let ca = self.emit_typed_membership_with_recv(
+                lhs_str,
+                lhs_recv,
+                lhs_ty,
+                a,
+                scope,
+                depth + 1,
+            );
+            let cb = self.emit_typed_membership_with_recv(
+                lhs_str,
+                lhs_recv,
+                lhs_ty,
+                b,
+                scope,
+                depth + 1,
+            );
+            return if ca == "true" {
+                cb
+            } else if cb == "true" {
+                ca
+            } else {
+                format!("({ca} && {cb})")
+            };
+        }
+        if let ExprKind::Infix(InfixOp::Cup, _, _) = &rhs.kind
+            && !matches!(eff_ty, Some(Ty::Option(_) | Ty::Sum(_) | Ty::Struct(_) | Ty::TaggedEnum(_)))
+        {
+            let arms = flatten_cup(rhs);
+            if arms.iter().any(|arm| self.is_structural_set_rhs(arm, lhs_ty, depth + 1)) {
+                let mut clauses = Vec::new();
+                for arm in arms {
+                    let chk = self.emit_typed_membership_with_recv(
+                        lhs_str,
+                        lhs_recv,
+                        lhs_ty,
+                        arm,
+                        scope,
+                        depth + 1,
+                    );
+                    if chk == "true" {
+                        return "true".into();
+                    }
+                    clauses.push(chk);
+                }
+                return format!("({})", clauses.join(" || "));
+            }
         }
 
         // 2. Unfold 0-arg named set defs ONLY when their body is structural.
@@ -2258,6 +2472,38 @@ impl<'a> Emitter<'a> {
 
         // 4. `FuncSet` `[Dom -> Cod]`: recursively decompose nested maps/records/seqs!
         if let ExprKind::FuncSet { domain, codomain } = &rhs.kind
+            && let Some(Ty::Tuple(ts)) = eff_ty
+        {
+            let keys_match = if let ExprKind::Infix(InfixOp::Range, lo, hi) = &domain.kind
+                && matches!(lo.kind, ExprKind::Int(1))
+            {
+                let hi_s = self.emit_expr(hi, scope, Some(&Ty::Int));
+                format!("{} == (if {hi_s} >= 0 {{ {hi_s} }} else {{ 0 }})", ts.len())
+            } else {
+                let keys = self.emit_set_value(domain, scope);
+                format!("(1..={}) == ({keys})", ts.len())
+            };
+            let tup_local = fresh_local_name("_tup", scope);
+            let mut inner = scope.clone();
+            inner.reserved_locals.insert(tup_local.clone());
+            let mut checks = vec![keys_match];
+            for (i, et) in ts.iter().enumerate() {
+                let elem = format!("{tup_local}.{i}");
+                let chk = self.emit_typed_membership_with_recv(
+                    &elem,
+                    &elem,
+                    Some(et),
+                    codomain,
+                    &inner,
+                    depth + 1,
+                );
+                if chk != "true" {
+                    checks.push(chk);
+                }
+            }
+            return format!("({{ let {tup_local} = {lhs_str}; {} }})", checks.join(" && "));
+        }
+        if let ExprKind::FuncSet { domain, codomain } = &rhs.kind
             && let Some(Ty::Seq(et)) = eff_ty
         {
             let keys_match = if let ExprKind::Infix(InfixOp::Range, lo, hi) = &domain.kind
@@ -2295,7 +2541,7 @@ impl<'a> Emitter<'a> {
             };
         }
         if let ExprKind::FuncSet { domain, codomain } = &rhs.kind
-            && !matches!(eff_ty, Some(Ty::Seq(_)))
+            && !matches!(eff_ty, Some(Ty::Seq(_) | Ty::Tuple(_)))
         {
             let kv = fresh_local_name("_k", scope);
             let k_dom = self.emit_set_value(domain, scope);
@@ -2330,6 +2576,46 @@ impl<'a> Emitter<'a> {
             && args.len() == 1
             && !self.env.cfg_overrides.contains_key("Seq")
         {
+            if let Some(Ty::Option(inner)) = eff_ty {
+                let ov = fresh_local_name("_ov", scope);
+                let mut inner_scope = scope.clone();
+                inner_scope.locals.insert(ov.clone(), ov.clone());
+                inner_scope.local_tys.insert(ov.clone(), (**inner).clone());
+                let chk = self.emit_typed_membership_with_recv(
+                    &ov,
+                    &ov,
+                    Some(inner.as_ref()),
+                    rhs,
+                    &inner_scope,
+                    depth + 1,
+                );
+                return format!("(match {lhs_str} {{ None => false, Some({ov}) => {chk} }})");
+            }
+            if let Some(Ty::Tuple(ts)) = eff_ty {
+                let tup_local = fresh_local_name("_tup", scope);
+                let mut inner = scope.clone();
+                inner.reserved_locals.insert(tup_local.clone());
+                let mut checks = Vec::new();
+                for (i, et) in ts.iter().enumerate() {
+                    let elem = format!("{tup_local}.{i}");
+                    let chk = self.emit_typed_membership_with_recv(
+                        &elem,
+                        &elem,
+                        Some(et),
+                        &args[0],
+                        &inner,
+                        depth + 1,
+                    );
+                    if chk != "true" {
+                        checks.push(chk);
+                    }
+                }
+                return if checks.is_empty() {
+                    "true".into()
+                } else {
+                    format!("({{ let {tup_local} = {lhs_str}; {} }})", checks.join(" && "))
+                };
+            }
             if let Some(Ty::Map(kt, vt)) = eff_ty {
                 let kv = fresh_local_name("_k", scope);
                 let mut inner_scope = scope.clone();
@@ -4749,6 +5035,31 @@ impl<'a> Emitter<'a> {
                     }
                 };
                 return format!("any {{ {}, {} }}", wrap(arm_t), wrap(arm_f));
+            }
+            if let Some(sidx) = conjs
+                .iter()
+                .position(|c| matches!(&c.kind, ExprKind::Stutter { no_stutter: true, .. }))
+            {
+                let ExprKind::Stutter { action: st_act, vars: st_vars, .. } = &conjs[sidx].kind
+                else {
+                    unreachable!()
+                };
+                let mut expanded: Vec<Expr> = Vec::with_capacity(conjs.len() + 1);
+                for (i, c) in conjs.iter().enumerate() {
+                    if i == sidx {
+                        expanded.push((**st_act).clone());
+                        let unchanged =
+                            Expr::new(ExprKind::Prefix(PrefixOp::Unchanged, st_vars.clone()), c.span);
+                        expanded.push(Expr::new(
+                            ExprKind::Prefix(PrefixOp::Not, Box::new(unchanged)),
+                            c.span,
+                        ));
+                    } else {
+                        expanded.push((*c).clone());
+                    }
+                }
+                return self
+                    .emit_action_expr(&Expr::new(ExprKind::ConjList(expanded), expr.span), scope);
             }
         }
 
@@ -7340,6 +7651,7 @@ impl<'a> Emitter<'a> {
                             || empty_literal
                             || depends_on_lazy
                             || (body_has_if && self.expr_may_choose(&ld.body, 0))
+                            || self.expr_has_unbounded_infinite_set(&ld.body)
                         {
                             let subst_rhs = if lazy_map.is_empty() {
                                 ld.body.clone()
@@ -7604,6 +7916,16 @@ impl<'a> Emitter<'a> {
                 format!("maps({d}, {c})")
             }
             ExprKind::FuncApply { base, args } => {
+                // Direct application of an inline infinite-domain function literal
+                // (e.g. `[i \in Int |-> i + 2][3]`, `[p \in Nat \X Int |-> p[1] - 2*p[2]][2, -3]`):
+                // beta-reduce with a symbolic domain check instead of enumerating `Int`/`Nat`.
+                if let ExprKind::FuncLit { bounds, body } = &base.kind
+                    && bounds.iter().any(|b| self.expr_has_unbounded_infinite_set(&b.domain))
+                    && let Some(reduced) =
+                        self.try_emit_applied_infinite_func_lit(bounds, body, args, scope, expected)
+                {
+                    return reduced;
+                }
                 // `st[s + 1][k]` with constant k: the outer index selects a
                 // component, and only some components have element k.
                 if let ExprKind::FuncApply { base: inner, args: inner_args } = &base.kind
@@ -8372,6 +8694,26 @@ impl<'a> Emitter<'a> {
             ExprKind::ModuleRef { prefix, op } => {
                 self.emit_module_ref(prefix, op, scope, expected)
             }
+            ExprKind::Stutter { no_stutter, action, vars } => {
+                let unchanged_e =
+                    Expr::new(ExprKind::Prefix(PrefixOp::Unchanged, vars.clone()), expr.span);
+                let lowered = if *no_stutter {
+                    let changed_e = Expr::new(
+                        ExprKind::Prefix(PrefixOp::Not, Box::new(unchanged_e)),
+                        expr.span,
+                    );
+                    Expr::new(
+                        ExprKind::Infix(InfixOp::And, action.clone(), Box::new(changed_e)),
+                        expr.span,
+                    )
+                } else {
+                    Expr::new(
+                        ExprKind::Infix(InfixOp::Or, action.clone(), Box::new(unchanged_e)),
+                        expr.span,
+                    )
+                };
+                self.emit_expr(&lowered, scope, Some(&Ty::Bool))
+            }
             ExprKind::Unsupported(txt) => {
                 self.unresolved_expr(format!("unsupported TLA+ expression {txt}"))
             }
@@ -8451,6 +8793,14 @@ impl<'a> Emitter<'a> {
             {
                 return "true".into();
             }
+            if sig.is_action
+                && !scope.primed_locals.is_empty()
+                && let Some(&def) = self.defs.get(name)
+                && def.params.is_empty()
+            {
+                let rendered = self.emit_expr(&def.body, scope, Some(&Ty::Bool));
+                return format!("({rendered})");
+            }
             return if sig.uses_state && scope.in_state_method {
                 format!("self.{sp}()")
             } else if sig.params.is_empty() {
@@ -8498,6 +8848,280 @@ impl<'a> Emitter<'a> {
             })
             .collect();
         Some(format!("{{{}}}", nums.join(", ")))
+    }
+
+    fn expr_has_unbounded_infinite_set(&self, expr: &Expr) -> bool {
+        let nat_inf =
+            self.env.nat_override.is_none() && !self.cfg.constants.iter().any(|c| c.name == "Nat");
+        let seq_inf = !self.env.cfg_overrides.contains_key("Seq");
+        fn walk(expr: &Expr, nat_inf: bool, seq_inf: bool) -> bool {
+            match &expr.kind {
+                ExprKind::IntSet | ExprKind::StrSet => true,
+                ExprKind::NatSet => nat_inf,
+                ExprKind::Apply { callee, args } => {
+                    if seq_inf
+                        && matches!(&callee.kind, ExprKind::Ident(n) if n == "Seq")
+                        && args.len() == 1
+                    {
+                        return true;
+                    }
+                    walk(callee, nat_inf, seq_inf)
+                        || args.iter().any(|a| walk(a, nat_inf, seq_inf))
+                }
+                ExprKind::Prefix(_, inner)
+                | ExprKind::Postfix(_, inner)
+                | ExprKind::FieldAccess(inner, _) => walk(inner, nat_inf, seq_inf),
+                ExprKind::Infix(InfixOp::In | InfixOp::NotIn, lhs, _) => {
+                    walk(lhs, nat_inf, seq_inf)
+                }
+                ExprKind::Infix(_, a, b) => {
+                    walk(a, nat_inf, seq_inf) || walk(b, nat_inf, seq_inf)
+                }
+                ExprKind::ConjList(xs)
+                | ExprKind::DisjList(xs)
+                | ExprKind::SetLit(xs)
+                | ExprKind::TupleLit(xs) => xs.iter().any(|x| walk(x, nat_inf, seq_inf)),
+                ExprKind::FuncSet { domain, codomain } => {
+                    walk(domain, nat_inf, seq_inf) || walk(codomain, nat_inf, seq_inf)
+                }
+                ExprKind::RecordLit(fs) | ExprKind::RecordSet(fs) => {
+                    fs.iter().any(|(_, v)| walk(v, nat_inf, seq_inf))
+                }
+                ExprKind::SetFilter { bound, filter } => {
+                    walk(&bound.domain, nat_inf, seq_inf) || walk(filter, nat_inf, seq_inf)
+                }
+                ExprKind::SetMap { expr, bounds } | ExprKind::FuncLit { bounds, body: expr } => {
+                    walk(expr, nat_inf, seq_inf)
+                        || bounds.iter().any(|b| walk(&b.domain, nat_inf, seq_inf))
+                }
+                ExprKind::Let { defs, body } => {
+                    defs.iter().any(|d| walk(&d.body, nat_inf, seq_inf))
+                        || walk(body, nat_inf, seq_inf)
+                }
+                _ => false,
+            }
+        }
+        walk(expr, nat_inf, seq_inf)
+    }
+
+    fn func_domain_expr(&self, expr: &Expr) -> Option<Expr> {
+        let target = match &expr.kind {
+            ExprKind::Ident(n) => self
+                .defs
+                .get(n.as_str())
+                .filter(|d| d.params.is_empty() && !d.is_recursive)
+                .map(|d| &d.body)?,
+            _ => expr,
+        };
+        let ExprKind::FuncLit { bounds, .. } = &target.kind else {
+            return None;
+        };
+        let mut factors: Vec<Expr> = Vec::new();
+        for b in bounds {
+            for _ in &b.pats {
+                factors.push(b.domain.clone());
+            }
+        }
+        let mut iter = factors.into_iter();
+        let first = iter.next()?;
+        Some(iter.fold(first, |acc, dom| {
+            let sp = dom.span;
+            Expr::new(ExprKind::Infix(InfixOp::CartProd, Box::new(acc), Box::new(dom)), sp)
+        }))
+    }
+
+    fn only_used_in_set_membership(&self, name: &str) -> bool {
+        fn walk(expr: &Expr, name: &str, in_membership_rhs: bool) -> bool {
+            match &expr.kind {
+                ExprKind::Ident(n) if n == name => in_membership_rhs,
+                ExprKind::Infix(InfixOp::In | InfixOp::NotIn, lhs, rhs) => {
+                    walk(lhs, name, false) && walk(rhs, name, true)
+                }
+                ExprKind::Infix(
+                    InfixOp::Cup | InfixOp::Cap | InfixOp::SetMinus | InfixOp::CartProd,
+                    a,
+                    b,
+                ) => walk(a, name, in_membership_rhs) && walk(b, name, in_membership_rhs),
+                ExprKind::Prefix(PrefixOp::Powerset | PrefixOp::Union | PrefixOp::Domain, inner) => {
+                    walk(inner, name, in_membership_rhs)
+                }
+                ExprKind::FuncSet { domain, codomain } => {
+                    walk(domain, name, in_membership_rhs) && walk(codomain, name, in_membership_rhs)
+                }
+                ExprKind::RecordSet(fs) => fs.iter().all(|(_, v)| walk(v, name, in_membership_rhs)),
+                ExprKind::Apply { callee, args } => {
+                    if matches!(&callee.kind, ExprKind::Ident(f) if f == "Seq") && args.len() == 1 {
+                        return walk(&args[0], name, in_membership_rhs);
+                    }
+                    walk(callee, name, false) && args.iter().all(|a| walk(a, name, false))
+                }
+                ExprKind::FuncApply { base, args } => {
+                    walk(base, name, false) && args.iter().all(|a| walk(a, name, false))
+                }
+                ExprKind::Prefix(_, inner)
+                | ExprKind::Postfix(_, inner)
+                | ExprKind::FieldAccess(inner, _) => walk(inner, name, false),
+                ExprKind::Infix(_, a, b) => walk(a, name, false) && walk(b, name, false),
+                ExprKind::ConjList(xs)
+                | ExprKind::DisjList(xs)
+                | ExprKind::SetLit(xs)
+                | ExprKind::TupleLit(xs) => xs.iter().all(|x| walk(x, name, false)),
+                ExprKind::Quant { bounds, body, .. } => {
+                    bounds.iter().all(|b| walk(&b.domain, name, false)) && walk(body, name, false)
+                }
+                ExprKind::UnboundedQuant { body, .. } | ExprKind::TemporalQuant { body, .. } => {
+                    walk(body, name, false)
+                }
+                ExprKind::Choose { domain, body, .. } => {
+                    domain.as_ref().is_none_or(|d| walk(d, name, false)) && walk(body, name, false)
+                }
+                ExprKind::If { cond, then_br, else_br } => {
+                    walk(cond, name, false)
+                        && walk(then_br, name, false)
+                        && walk(else_br, name, false)
+                }
+                ExprKind::Case { arms, other } => {
+                    arms.iter().all(|(g, v)| walk(g, name, false) && walk(v, name, false))
+                        && other.as_ref().is_none_or(|o| walk(o, name, false))
+                }
+                ExprKind::Let { defs, body } => {
+                    defs.iter().all(|d| walk(&d.body, name, in_membership_rhs))
+                        && walk(body, name, in_membership_rhs)
+                }
+                ExprKind::SetFilter { bound, filter } => {
+                    walk(&bound.domain, name, false) && walk(filter, name, false)
+                }
+                ExprKind::SetMap { expr, bounds } | ExprKind::FuncLit { bounds, body: expr } => {
+                    bounds.iter().all(|b| walk(&b.domain, name, false)) && walk(expr, name, false)
+                }
+                ExprKind::RecordLit(fs) => fs.iter().all(|(_, v)| walk(v, name, false)),
+                ExprKind::Except { base, updates } => {
+                    walk(base, name, false)
+                        && updates.iter().all(|u| {
+                            walk(&u.value, name, false)
+                                && u.path.iter().all(|s| match s {
+                                    ExceptStep::Index(xs) => xs.iter().all(|x| walk(x, name, false)),
+                                    ExceptStep::Field(_) => true,
+                                })
+                        })
+                }
+                ExprKind::Fairness { vars, action, .. } | ExprKind::Stutter { vars, action, .. } => {
+                    walk(vars, name, false) && walk(action, name, false)
+                }
+                _ => true,
+            }
+        }
+        self.module
+            .defs
+            .iter()
+            .filter(|d| d.name != name)
+            .all(|d| walk(&d.body, name, false))
+            && self.module.assumes.iter().all(|a| walk(&a.expr, name, false))
+    }
+
+    fn try_emit_applied_infinite_func_lit(
+        &mut self,
+        bounds: &[QuantBound],
+        body: &Expr,
+        args: &[Expr],
+        scope: &Scope,
+        expected: Option<&Ty>,
+    ) -> Option<String> {
+        let flat_pats: Vec<(&BoundPat, &Expr)> = bounds
+            .iter()
+            .flat_map(|b| b.pats.iter().map(move |p| (p, &b.domain)))
+            .collect();
+        if flat_pats.is_empty() {
+            return None;
+        }
+        let arg_exprs: Vec<Expr> = if flat_pats.len() == 1 && args.len() > 1 {
+            vec![Expr::new(ExprKind::TupleLit(args.to_vec()), args[0].span)]
+        } else if flat_pats.len() == args.len() {
+            args.to_vec()
+        } else if flat_pats.len() > 1 && args.len() == 1 {
+            if let ExprKind::TupleLit(items) = &args[0].kind
+                && items.len() == flat_pats.len()
+            {
+                items.clone()
+            } else {
+                return None;
+            }
+        } else {
+            return None;
+        };
+
+        let mut inner = scope.clone();
+        let mut stmts: Vec<String> = Vec::new();
+        let mut checks: Vec<String> = Vec::new();
+        for ((pat, dom), arg) in flat_pats.iter().zip(arg_exprs.iter()) {
+            let arg_ty = self.guess_expr_ty(arg, scope);
+            let arg_s = self.emit_expr(arg, scope, None);
+            match pat {
+                BoundPat::Ident(n) => {
+                    let local = fresh_local_name(n, &inner);
+                    stmts.push(format!("let {local} = {arg_s};"));
+                    inner.locals.insert(n.clone(), local.clone());
+                    inner.reserved_locals.insert(local.clone());
+                    if let Some(t) = arg_ty.clone() {
+                        inner.local_tys.insert(n.clone(), t);
+                    }
+                    let chk = self.emit_typed_membership_with_recv(
+                        &local,
+                        &local,
+                        arg_ty.as_ref(),
+                        dom,
+                        &inner,
+                        0,
+                    );
+                    if chk != "true" {
+                        checks.push(chk);
+                    }
+                }
+                BoundPat::Tuple(names) => {
+                    let tup = fresh_local_name("_arg_tup", &inner);
+                    stmts.push(format!("let {tup} = {arg_s};"));
+                    inner.reserved_locals.insert(tup.clone());
+                    let chk = self.emit_typed_membership_with_recv(
+                        &tup,
+                        &tup,
+                        arg_ty.as_ref(),
+                        dom,
+                        &inner,
+                        0,
+                    );
+                    if chk != "true" {
+                        checks.push(chk);
+                    }
+                    for (idx, n) in names.iter().enumerate() {
+                        let local = fresh_local_name(n, &inner);
+                        stmts.push(format!("let {local} = {tup}.{idx};"));
+                        inner.locals.insert(n.clone(), local.clone());
+                        inner.reserved_locals.insert(local);
+                        if let Some(Ty::Tuple(ts)) = &arg_ty
+                            && let Some(et) = ts.get(idx)
+                        {
+                            inner.local_tys.insert(n.clone(), et.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let res_ty = expected
+            .filter(|t| !matches!(t, Ty::Unknown(_)))
+            .cloned()
+            .or_else(|| self.guess_expr_ty(body, &inner).filter(|t| !matches!(t, Ty::Unknown(_))))
+            .unwrap_or(Ty::Int);
+        let body_s = self.emit_expr(body, &inner, Some(&res_ty));
+        let tail = if checks.is_empty() {
+            body_s
+        } else {
+            format!(
+                "if {} {{ {body_s} }} else {{ {} }}",
+                checks.join(" && "),
+                missing_field_value(&res_ty)
+            )
+        };
+        Some(format!("{{ {} {tail} }}", stmts.join(" ")))
     }
 
     fn is_applied_nat_function(&self, name: &str) -> bool {
@@ -10376,7 +11000,10 @@ impl<'a> Emitter<'a> {
                 && let ExprKind::Ident(sn) = &callee.kind
                 && sn == "Seq"
                 && !self.env.cfg_overrides.contains_key("Seq")
-                && !matches!(self.guess_expr_ty(lhs, scope), Some(Ty::Seq(_)))
+                && !matches!(
+                    self.guess_expr_ty(lhs, scope),
+                    Some(Ty::Seq(_) | Ty::Option(_) | Ty::Tuple(_))
+                )
             {
                 let l = self.emit_expr(lhs, scope, None);
                 let l_recv = wrap_recv(&l, lhs);
@@ -11847,19 +12474,39 @@ impl<'a> Emitter<'a> {
                         );
                     }
                     let seq_hint = Ty::Seq(Box::new(Ty::Unknown("seq_elem".into())));
-                    let exp = matches!(args[0].kind, ExprKind::TupleLit(_)).then_some(&seq_hint);
+                    let exp = match (&ty, &args[0].kind) {
+                        (Some(Ty::Option(inner)), _) if matches!(inner.as_ref(), Ty::Seq(_)) => {
+                            Some(inner.as_ref())
+                        }
+                        (_, ExprKind::TupleLit(_)) => Some(&seq_hint),
+                        _ => None,
+                    };
                     let s = self.emit_expr(&args[0], scope, exp);
                     return format!("{}.len()", wrap_recv(&s, &args[0]));
                 }
                 "Head" if args.len() == 1 && !self.defs.contains_key(fname.as_str()) => {
+                    let ty = self.guess_expr_ty(&args[0], scope);
                     let seq_hint = Ty::Seq(Box::new(Ty::Unknown("seq_elem".into())));
-                    let exp = matches!(args[0].kind, ExprKind::TupleLit(_)).then_some(&seq_hint);
+                    let exp = match (&ty, &args[0].kind) {
+                        (Some(Ty::Option(inner)), _) if matches!(inner.as_ref(), Ty::Seq(_)) => {
+                            Some(inner.as_ref())
+                        }
+                        (_, ExprKind::TupleLit(_)) => Some(&seq_hint),
+                        _ => None,
+                    };
                     let s = self.emit_expr(&args[0], scope, exp);
                     return format!("{}.head()", wrap_recv(&s, &args[0]));
                 }
                 "Tail" if args.len() == 1 => {
+                    let ty = self.guess_expr_ty(&args[0], scope);
                     let seq_hint = Ty::Seq(Box::new(Ty::Unknown("seq_elem".into())));
-                    let exp = matches!(args[0].kind, ExprKind::TupleLit(_)).then_some(&seq_hint);
+                    let exp = match (&ty, &args[0].kind) {
+                        (Some(Ty::Option(inner)), _) if matches!(inner.as_ref(), Ty::Seq(_)) => {
+                            Some(inner.as_ref())
+                        }
+                        (_, ExprKind::TupleLit(_)) => Some(&seq_hint),
+                        _ => None,
+                    };
                     let s = self.emit_expr(&args[0], scope, exp);
                     return format!("{}.tail()", wrap_recv(&s, &args[0]));
                 }
@@ -11868,12 +12515,23 @@ impl<'a> Emitter<'a> {
                         let value = self.emit_expr(&args[1], scope, None);
                         return format!("[{value}]");
                     }
+                    let ty = self.guess_expr_ty(&args[0], scope);
                     let seq_hint = Ty::Seq(Box::new(Ty::Unknown("seq_elem".into())));
-                    let exp = matches!(args[0].kind, ExprKind::TupleLit(_)).then_some(&seq_hint);
+                    let exp = match (&ty, &args[0].kind) {
+                        (Some(Ty::Option(inner)), _) if matches!(inner.as_ref(), Ty::Seq(_)) => {
+                            Some(inner.as_ref())
+                        }
+                        (_, ExprKind::TupleLit(_)) => Some(&seq_hint),
+                        _ => None,
+                    };
                     let s = self.emit_expr(&args[0], scope, exp);
                     let recv = wrap_recv(&s, &args[0]);
-                    let seq_elem_ty = match self.guess_expr_ty(&args[0], scope) {
+                    let seq_elem_ty = match ty {
                         Some(Ty::Seq(e)) => Some(*e),
+                        Some(Ty::Option(inner)) => match *inner {
+                            Ty::Seq(e) => Some(*e),
+                            _ => None,
+                        },
                         _ => None,
                     };
                     let val_ty = self.guess_expr_ty(&args[1], scope);
@@ -11917,9 +12575,19 @@ impl<'a> Emitter<'a> {
                 }
                 // `Range(f)` from TLCExt/Functions: `f.elements()` for Seq, `{ f[_k] for _k in f.keys() }` for Map.
                 "Range" if args.len() == 1 => {
-                    let s = self.emit_expr(&args[0], scope, None);
+                    let ty = self.guess_expr_ty(&args[0], scope);
+                    let unwrapped = match &ty {
+                        Some(Ty::Option(inner))
+                            if matches!(inner.as_ref(), Ty::Seq(_) | Ty::Map(_, _)) =>
+                        {
+                            Some(inner.as_ref())
+                        }
+                        _ => None,
+                    };
+                    let eff = unwrapped.or(ty.as_ref());
+                    let s = self.emit_expr(&args[0], scope, unwrapped);
                     let recv = wrap_recv(&s, &args[0]);
-                    if matches!(self.guess_expr_ty(&args[0], scope), Some(Ty::Seq(_))) {
+                    if matches!(eff, Some(Ty::Seq(_))) {
                         return format!("{recv}.elements()");
                     }
                     return format!("{{ {recv}[_k] for _k in {recv}.keys() }}");
@@ -11937,9 +12605,19 @@ impl<'a> Emitter<'a> {
                             wrap_recv(&ss, &inner_a[0])
                         );
                     }
-                    let ss = self.emit_expr(&args[0], scope, None);
+                    let ty = self.guess_expr_ty(&args[0], scope);
+                    let unwrapped = match &ty {
+                        Some(Ty::Option(inner))
+                            if matches!(inner.as_ref(), Ty::Seq(_) | Ty::Map(_, _)) =>
+                        {
+                            Some(inner.as_ref())
+                        }
+                        _ => None,
+                    };
+                    let eff = unwrapped.or(ty.as_ref());
+                    let ss = self.emit_expr(&args[0], scope, unwrapped);
                     let recv = wrap_recv(&ss, &args[0]);
-                    if matches!(self.guess_expr_ty(&args[0], scope), Some(Ty::Map(_, _))) {
+                    if matches!(eff, Some(Ty::Map(_, _))) {
                         return format!("{{ {recv}[_k] for _k in {recv}.keys() }}");
                     }
                     return format!("{recv}.elements()");
