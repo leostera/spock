@@ -1,0 +1,379 @@
+// Formal model of the `spock diff` content-addressed migration cache.
+//
+// Models root spec content, transitive EXTENDS/import dependency content, earlier-search-dir
+// shadowing (negative probe), running binary BuildId, --no-cache bypass, and on-disk corruption.
+// Proves CacheHitExact, NoCacheBypass, and CorruptFallback via both exhaustive model checking
+// (`spock check`) and inductive SMT proof (`spock prove --solver z3`), plus a negative model
+// proving that omitting negative-probe verification breaks CacheHitExact when a shadow appears.
+
+const CHECK_NEGATIVE_PROBES: Bool;
+
+fn expected_result(
+    root_ver: Int,
+    dep_ver: Int,
+    shadow_present: Bool,
+    shadow_ver: Int,
+    build_id: Int,
+) -> Int {
+    if shadow_present {
+        build_id * 1000 + root_ver * 100 + 10 + shadow_ver
+    } else {
+        build_id * 1000 + root_ver * 100 + dep_ver
+    }
+}
+
+struct MigrateCache {
+    root_ver: 0..=1,
+    dep_ver: 0..=1,
+    shadow_present: Bool,
+    shadow_ver: 0..=1,
+    build_id: 0..=1,
+    entry_present: Bool,
+    entry_corrupt: Bool,
+    entry_build: 0..=1,
+    entry_root_ver: 0..=1,
+    entry_dep_ver: 0..=1,
+    entry_shadow_was_absent: Bool,
+    entry_shadow_ver: 0..=1,
+    entry_result: Int,
+    last_was_hit: Bool,
+    last_no_cache: Bool,
+    last_corrupt_seen: Bool,
+    last_panicked: Bool,
+    last_output: Int,
+    last_expected: Int,
+}
+
+impl MigrateCache {
+    action init() -> MigrateCache {
+        MigrateCache {
+            root_ver: 0,
+            dep_ver: 0,
+            shadow_present: false,
+            shadow_ver: 0,
+            build_id: 0,
+            entry_present: false,
+            entry_corrupt: false,
+            entry_build: 0,
+            entry_root_ver: 0,
+            entry_dep_ver: 0,
+            entry_shadow_was_absent: true,
+            entry_shadow_ver: 0,
+            entry_result: 0,
+            last_was_hit: false,
+            last_no_cache: false,
+            last_corrupt_seen: false,
+            last_panicked: false,
+            last_output: 0,
+            last_expected: 0,
+        }
+    }
+
+    fn manifest_matches(self) -> Bool {
+        if self.entry_shadow_was_absent {
+            self.entry_dep_ver == self.dep_ver && (!CHECK_NEGATIVE_PROBES || !self.shadow_present)
+        } else {
+            self.shadow_present && self.entry_shadow_ver == self.shadow_ver
+        }
+    }
+
+    fn can_hit(self) -> Bool {
+        self.entry_present
+        && !self.entry_corrupt
+        && self.entry_build == self.build_id
+        && self.entry_root_ver == self.root_ver
+        && self.manifest_matches()
+    }
+
+    action migrate_cached(self) -> MigrateCache {
+        let exp = expected_result(
+            self.root_ver,
+            self.dep_ver,
+            self.shadow_present,
+            self.shadow_ver,
+            self.build_id,
+        );
+        if self.can_hit() {
+            MigrateCache {
+                ..self,
+                last_was_hit: true,
+                last_no_cache: false,
+                last_corrupt_seen: false,
+                last_panicked: false,
+                last_output: self.entry_result,
+                last_expected: exp,
+            }
+        } else {
+            let saw_corrupt = self.entry_present && self.entry_corrupt;
+            MigrateCache {
+                ..self,
+                entry_present: true,
+                entry_corrupt: false,
+                entry_build: self.build_id,
+                entry_root_ver: self.root_ver,
+                entry_dep_ver: self.dep_ver,
+                entry_shadow_was_absent: !self.shadow_present,
+                entry_shadow_ver: self.shadow_ver,
+                entry_result: exp,
+                last_was_hit: false,
+                last_no_cache: false,
+                last_corrupt_seen: saw_corrupt,
+                last_panicked: false,
+                last_output: exp,
+                last_expected: exp,
+            }
+        }
+    }
+
+    action migrate_no_cache(self) -> MigrateCache {
+        let exp = expected_result(
+            self.root_ver,
+            self.dep_ver,
+            self.shadow_present,
+            self.shadow_ver,
+            self.build_id,
+        );
+        MigrateCache {
+            ..self,
+            last_was_hit: false,
+            last_no_cache: true,
+            last_corrupt_seen: self.entry_present && self.entry_corrupt,
+            last_panicked: false,
+            last_output: exp,
+            last_expected: exp,
+        }
+    }
+
+    action edit_root(self, ver: 0..=1) -> MigrateCache {
+        require ver != self.root_ver;
+        MigrateCache {
+            ..self,
+            root_ver: ver,
+            last_was_hit: false,
+            last_no_cache: false,
+            last_corrupt_seen: false,
+            last_panicked: false,
+            last_output: 0,
+            last_expected: 0,
+        }
+    }
+
+    action edit_dep(self, ver: 0..=1) -> MigrateCache {
+        require ver != self.dep_ver;
+        MigrateCache {
+            ..self,
+            dep_ver: ver,
+            last_was_hit: false,
+            last_no_cache: false,
+            last_corrupt_seen: false,
+            last_panicked: false,
+            last_output: 0,
+            last_expected: 0,
+        }
+    }
+
+    action add_shadow(self, ver: 0..=1) -> MigrateCache {
+        require !self.shadow_present;
+        MigrateCache {
+            ..self,
+            shadow_present: true,
+            shadow_ver: ver,
+            last_was_hit: false,
+            last_no_cache: false,
+            last_corrupt_seen: false,
+            last_panicked: false,
+            last_output: 0,
+            last_expected: 0,
+        }
+    }
+
+    action edit_shadow(self, ver: 0..=1) -> MigrateCache {
+        require self.shadow_present && ver != self.shadow_ver;
+        MigrateCache {
+            ..self,
+            shadow_ver: ver,
+            last_was_hit: false,
+            last_no_cache: false,
+            last_corrupt_seen: false,
+            last_panicked: false,
+            last_output: 0,
+            last_expected: 0,
+        }
+    }
+
+    action remove_shadow(self) -> MigrateCache {
+        require self.shadow_present;
+        MigrateCache {
+            ..self,
+            shadow_present: false,
+            shadow_ver: 0,
+            last_was_hit: false,
+            last_no_cache: false,
+            last_corrupt_seen: false,
+            last_panicked: false,
+            last_output: 0,
+            last_expected: 0,
+        }
+    }
+
+    action upgrade_build(self, build: 0..=1) -> MigrateCache {
+        require build != self.build_id;
+        MigrateCache {
+            ..self,
+            build_id: build,
+            last_was_hit: false,
+            last_no_cache: false,
+            last_corrupt_seen: false,
+            last_panicked: false,
+            last_output: 0,
+            last_expected: 0,
+        }
+    }
+
+    action corrupt_cache(self) -> MigrateCache {
+        require self.entry_present && !self.entry_corrupt;
+        MigrateCache {
+            ..self,
+            entry_corrupt: true,
+            entry_result: -1,
+            last_was_hit: false,
+            last_no_cache: false,
+            last_corrupt_seen: false,
+            last_panicked: false,
+            last_output: 0,
+            last_expected: 0,
+        }
+    }
+
+    action evict_cache(self) -> MigrateCache {
+        require self.entry_present;
+        MigrateCache {
+            ..self,
+            entry_present: false,
+            entry_corrupt: false,
+            entry_build: 0,
+            entry_root_ver: 0,
+            entry_dep_ver: 0,
+            entry_shadow_was_absent: true,
+            entry_shadow_ver: 0,
+            entry_result: 0,
+            last_was_hit: false,
+            last_no_cache: false,
+            last_corrupt_seen: false,
+            last_panicked: false,
+            last_output: 0,
+            last_expected: 0,
+        }
+    }
+
+    action next(self) -> MigrateCache {
+        any {
+            self.migrate_cached(),
+            self.migrate_no_cache(),
+            any v in 0..=1 {
+                self.edit_root(v)
+            },
+            any v in 0..=1 {
+                self.edit_dep(v)
+            },
+            any v in 0..=1 {
+                self.add_shadow(v)
+            },
+            any v in 0..=1 {
+                self.edit_shadow(v)
+            },
+            self.remove_shadow(),
+            any b in 0..=1 {
+                self.upgrade_build(b)
+            },
+            self.corrupt_cache(),
+            self.evict_cache(),
+        }
+    }
+
+    fn stored_entry_exact(self) -> Bool {
+        (self.entry_present && !self.entry_corrupt)
+        ==> self.entry_result == expected_result(
+            self.entry_root_ver,
+            self.entry_dep_ver,
+            !self.entry_shadow_was_absent,
+            self.entry_shadow_ver,
+            self.entry_build,
+        )
+    }
+
+    fn well_formed(self) -> Bool {
+        let cur_exp = expected_result(
+            self.root_ver,
+            self.dep_ver,
+            self.shadow_present,
+            self.shadow_ver,
+            self.build_id,
+        );
+        let idle = self.last_output == 0
+        && self.last_expected == 0
+        && !self.last_was_hit
+        && !self.last_no_cache
+        && !self.last_corrupt_seen;
+        let synced_entry = self.entry_present
+        && !self.entry_corrupt
+        && self.entry_build == self.build_id
+        && self.entry_root_ver == self.root_ver
+        && self.entry_dep_ver == self.dep_ver
+        && self.entry_shadow_was_absent == !self.shadow_present
+        && self.entry_shadow_ver == self.shadow_ver;
+        (!self.shadow_present ==> self.shadow_ver == 0)
+        && (self.entry_shadow_was_absent ==> self.entry_shadow_ver == 0)
+        && (
+            !self.entry_present
+            ==> (
+                !self.entry_corrupt
+                && self.entry_build == 0
+                && self.entry_root_ver == 0
+                && self.entry_dep_ver == 0
+                && self.entry_shadow_was_absent
+                && self.entry_shadow_ver == 0
+                && self.entry_result == 0
+            )
+        )
+        && (!self.last_was_hit ==> self.last_output == self.last_expected)
+        && (idle || self.last_expected == cur_exp)
+        && ((!idle && !self.last_was_hit && !self.last_no_cache) ==> synced_entry)
+    }
+
+    fn cache_hit_exact(self) -> Bool {
+        self.last_was_hit ==> self.last_output == self.last_expected
+    }
+
+    fn no_cache_bypass(self) -> Bool {
+        self.last_no_cache ==> !self.last_was_hit
+    }
+
+    fn corrupt_fallback(self) -> Bool {
+        !self.last_panicked
+        && (
+            self.last_corrupt_seen
+            ==> (!self.last_was_hit && self.last_output == self.last_expected)
+        )
+    }
+}
+
+model spock_migrate_cache_sound {
+    const CHECK_NEGATIVE_PROBES = true;
+    init = MigrateCache::init;
+    next = MigrateCache::next;
+    invariants = [
+        MigrateCache::stored_entry_exact,
+        MigrateCache::well_formed,
+        MigrateCache::cache_hit_exact,
+        MigrateCache::no_cache_bypass,
+        MigrateCache::corrupt_fallback,
+    ];
+    deadlock = false;
+}
+
+model spock_migrate_cache_bug_no_neg_probe {
+    ..spock_migrate_cache_sound;
+    const CHECK_NEGATIVE_PROBES = false;
+    expect = invariant(MigrateCache::cache_hit_exact);
+}
