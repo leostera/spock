@@ -20,7 +20,7 @@ pub use structural::{ActionChange, ActionsDiff, AddedRemovedDiff, NameChangeDiff
 pub use witness::{PropertyStatus, PropertyVerdict, Witness};
 
 use crate::{
-    bisim::{BisimResult, check_bisimulation, check_completed_simulation},
+    bisim::{BisimLabels, BisimResult, check_bisimulation, check_completed_simulation},
     canonical::{CommonFields, project_labels},
     isomorphism::{IsoResult, check_isomorphism},
     load::{
@@ -324,10 +324,16 @@ pub fn diff_programs(
 
         // 2. Proven observable bisimulation / completed simulation (when common fields exist).
         if let Some(proj) = &projected {
+            let render_label =
+                |id: u32| proj.render_predicate(id, &common, prog_a, &ga, prog_b, &gb);
             match check_bisimulation(
                 &ga,
                 &gb,
-                Some((&proj.a_labels, &proj.b_labels, &proj.label_predicates)),
+                Some(BisimLabels {
+                    a_labels: &proj.a_labels,
+                    b_labels: &proj.b_labels,
+                    render_label: &render_label,
+                }),
             ) {
                 BisimResult::Bisimilar => {
                     notes.push(format!(

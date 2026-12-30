@@ -3,10 +3,19 @@
 //! Because `spock_ir::Value` embeds program-local `TypeId`s and field/ctor indices, values from
 //! two different compiled programs cannot be compared directly with `==`. This module normalizes
 //! values by resolved names so cross-program comparison and label interning are exact.
+//!
+//! To keep peak RSS bounded on large graphs, [`project_labels`] never retains per-state
+//! `Vec<CanonicalValue>` keys or eager predicate strings: it projects into a single reusable
+//! scratch buffer, resolves hash collisions by lazily decoding only the stored representative
+//! `(Side, state_id)` into a second reusable buffer, and formats HML predicate strings on demand
+//! via [`ProjectedLabels::render_predicate`].
 
-use std::fmt::Write as _;
+use std::{
+    fmt::Write as _,
+    hash::{Hash, Hasher},
+};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHasher};
 use spock_engine::ExploredGraph;
 use spock_ir::{Program, TypeDefKind, Value, abstract_atom};
 
@@ -180,13 +189,170 @@ impl CommonFields {
     }
 }
 
+/// Which side of a diff owns a canonical label's representative state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    A,
+    B,
+}
+
+/// Compact pointer to the first discovered state carrying a canonical observable valuation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LabelRep {
+    pub side: Side,
+    pub state_id: u32,
+}
+
 /// Projects both explored graphs onto their common fields, assigning dense `u32` label IDs
 /// so equal observable state valuations have identical IDs across A and B.
+///
+/// Retains only compact `Vec<u32>` label maps and one [`LabelRep`] per distinct label; human-
+/// readable HML predicate strings are formatted lazily on demand via [`Self::render_predicate`].
+#[derive(Clone, Debug)]
 pub struct ProjectedLabels {
     pub a_labels: Vec<u32>,
     pub b_labels: Vec<u32>,
-    /// Human-readable Spock predicate string for each label ID (e.g. `x == 0 && y == 1`).
-    pub label_predicates: Vec<String>,
+    /// First discovered representative state for each dense label ID `0..reps.len()`.
+    pub reps: Vec<LabelRep>,
+}
+
+impl ProjectedLabels {
+    /// Number of distinct observable valuations discovered across side A and side B.
+    pub fn label_count(&self) -> usize {
+        self.reps.len()
+    }
+
+    /// Lazily formats the Spock predicate string for `label_id` (e.g. `x == 0 && y == 1`).
+    pub fn render_predicate(
+        &self,
+        label_id: u32,
+        common: &CommonFields,
+        prog_a: &Program,
+        graph_a: &ExploredGraph,
+        prog_b: &Program,
+        graph_b: &ExploredGraph,
+    ) -> String {
+        let Some(rep) = self.reps.get(label_id as usize) else {
+            return format!("label#{label_id}");
+        };
+        let (prog, graph, indices) = match rep.side {
+            Side::A => (prog_a, graph_a, common.a_indices.as_slice()),
+            Side::B => (prog_b, graph_b, common.b_indices.as_slice()),
+        };
+        format_projected_predicate(common, prog, graph, rep.state_id as usize, indices)
+    }
+
+    /// Approximate heap bytes occupied by this projection (`a_labels`, `b_labels`, `reps`).
+    pub fn compact_storage_bytes(&self) -> usize {
+        self.a_labels.capacity() * std::mem::size_of::<u32>()
+            + self.b_labels.capacity() * std::mem::size_of::<u32>()
+            + self.reps.capacity() * std::mem::size_of::<LabelRep>()
+    }
+}
+
+fn format_projected_predicate(
+    common: &CommonFields,
+    prog: &Program,
+    graph: &ExploredGraph,
+    state_id: usize,
+    indices: &[usize],
+) -> String {
+    let mut out = String::new();
+    for (i, (name, &idx)) in common.names.iter().zip(indices).enumerate() {
+        if i > 0 {
+            out.push_str(" && ");
+        }
+        if let Some(val) = graph.decode_field(state_id, idx) {
+            let _ = write!(out, "{name} == {}", val.show(prog));
+        }
+    }
+    out
+}
+
+fn project_state_into(
+    prog: &Program,
+    graph: &ExploredGraph,
+    state_id: usize,
+    indices: &[usize],
+    out: &mut Vec<CanonicalValue>,
+) {
+    out.clear();
+    for &idx in indices {
+        let val = graph
+            .decode_field(state_id, idx)
+            .expect("state_id and common field index are in bounds");
+        out.push(CanonicalValue::from_ir(prog, &val));
+    }
+}
+
+#[inline]
+fn hash_canonical(vals: &[CanonicalValue]) -> u64 {
+    let mut hasher = FxHasher::default();
+    vals.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Compact open-addressing hash index over [`LabelRep`] entries.
+///
+/// Each occupied slot packs `(tag << 32) | label_id` where `tag = ((hash >> 32) as u32) | 1` is
+/// always non-zero (`0` marks an empty slot). Bucket matches are ALWAYS verified by decoding the
+/// stored representative and checking full `Vec<CanonicalValue>` equality.
+struct LabelIndex {
+    slots: Vec<u64>,
+    len: usize,
+}
+
+impl LabelIndex {
+    const INITIAL_CAPACITY: usize = 64;
+
+    fn new() -> Self {
+        Self { slots: vec![0; Self::INITIAL_CAPACITY], len: 0 }
+    }
+
+    #[inline]
+    fn tag(hash: u64) -> u32 {
+        ((hash >> 32) as u32) | 1
+    }
+
+    #[inline]
+    fn pack(tag: u32, label_id: u32) -> u64 {
+        (u64::from(tag) << 32) | u64::from(label_id)
+    }
+
+    fn grow(&mut self, rep_hashes: &[u64]) {
+        let new_cap = self.slots.len() * 2;
+        let mask = new_cap - 1;
+        let mut new_slots = vec![0u64; new_cap];
+        for &slot in &self.slots {
+            if slot == 0 {
+                continue;
+            }
+            let label_id = slot as u32;
+            let h = rep_hashes[label_id as usize];
+            let packed = Self::pack(Self::tag(h), label_id);
+            let mut pos = (h as usize) & mask;
+            while new_slots[pos] != 0 {
+                pos = (pos + 1) & mask;
+            }
+            new_slots[pos] = packed;
+        }
+        self.slots = new_slots;
+    }
+
+    #[inline]
+    fn insert_new(&mut self, label_id: u32, hash: u64, rep_hashes: &[u64]) {
+        if (self.len + 1) * 10 >= self.slots.len() * 7 {
+            self.grow(rep_hashes);
+        }
+        let mask = self.slots.len() - 1;
+        let packed = Self::pack(Self::tag(hash), label_id);
+        let mut pos = (hash as usize) & mask;
+        while self.slots[pos] != 0 {
+            pos = (pos + 1) & mask;
+        }
+        self.slots[pos] = packed;
+        self.len += 1;
+    }
 }
 
 pub fn project_labels(
@@ -196,43 +362,80 @@ pub fn project_labels(
     prog_b: &Program,
     graph_b: &ExploredGraph,
 ) -> ProjectedLabels {
-    let mut table: FxHashMap<Vec<CanonicalValue>, u32> = FxHashMap::default();
-    let mut label_predicates: Vec<String> = Vec::new();
+    project_labels_with_hash(common, prog_a, graph_a, prog_b, graph_b, hash_canonical)
+}
 
-    let mut intern =
-        |prog: &Program, graph: &ExploredGraph, state_id: usize, indices: &[usize]| -> u32 {
-            let values: Vec<Value> = indices
-                .iter()
-                .map(|&idx| {
-                    graph
-                        .decode_field(state_id, idx)
-                        .expect("state_id and common field index are in bounds")
-                })
-                .collect();
-            let key: Vec<CanonicalValue> =
-                values.iter().map(|v| CanonicalValue::from_ir(prog, v)).collect();
-            if let Some(&id) = table.get(&key) {
+pub(crate) fn project_labels_with_hash(
+    common: &CommonFields,
+    prog_a: &Program,
+    graph_a: &ExploredGraph,
+    prog_b: &Program,
+    graph_b: &ExploredGraph,
+    hash_fn: impl Fn(&[CanonicalValue]) -> u64,
+) -> ProjectedLabels {
+    let mut index = LabelIndex::new();
+    let mut reps: Vec<LabelRep> = Vec::new();
+    // Temporary 64-bit hashes per representative for fast table growth without re-decoding;
+    // dropped before returning `ProjectedLabels`.
+    let mut rep_hashes: Vec<u64> = Vec::new();
+
+    let field_count = common.names.len();
+    let mut cur_buf: Vec<CanonicalValue> = Vec::with_capacity(field_count);
+    let mut rep_buf: Vec<CanonicalValue> = Vec::with_capacity(field_count);
+
+    let mut intern = |side: Side, state_id: usize| -> u32 {
+        let (prog, graph, indices) = match side {
+            Side::A => (prog_a, graph_a, common.a_indices.as_slice()),
+            Side::B => (prog_b, graph_b, common.b_indices.as_slice()),
+        };
+        project_state_into(prog, graph, state_id, indices, &mut cur_buf);
+        let h = hash_fn(&cur_buf);
+        let tag = LabelIndex::tag(h);
+        let mask = index.slots.len() - 1;
+        let mut pos = (h as usize) & mask;
+
+        loop {
+            let slot = index.slots[pos];
+            if slot == 0 {
+                let id = reps.len() as u32;
+                reps.push(LabelRep { side, state_id: state_id as u32 });
+                rep_hashes.push(h);
+                index.insert_new(id, h, &rep_hashes);
                 return id;
             }
-            let id = label_predicates.len() as u32;
-            let pred = common
-                .names
-                .iter()
-                .zip(&values)
-                .map(|(name, val)| format!("{name} == {}", val.show(prog)))
-                .collect::<Vec<_>>()
-                .join(" && ");
-            label_predicates.push(pred);
-            table.insert(key, id);
-            id
-        };
+            if (slot >> 32) as u32 == tag {
+                let cand_id = slot as u32;
+                if rep_hashes[cand_id as usize] == h {
+                    let rep = reps[cand_id as usize];
+                    let (r_prog, r_graph, r_indices) = match rep.side {
+                        Side::A => (prog_a, graph_a, common.a_indices.as_slice()),
+                        Side::B => (prog_b, graph_b, common.b_indices.as_slice()),
+                    };
+                    project_state_into(
+                        r_prog,
+                        r_graph,
+                        rep.state_id as usize,
+                        r_indices,
+                        &mut rep_buf,
+                    );
+                    if rep_buf == cur_buf {
+                        return cand_id;
+                    }
+                }
+            }
+            pos = (pos + 1) & mask;
+        }
+    };
 
-    let a_labels = (0..graph_a.state_count())
-        .map(|id| intern(prog_a, graph_a, id, &common.a_indices))
-        .collect();
-    let b_labels = (0..graph_b.state_count())
-        .map(|id| intern(prog_b, graph_b, id, &common.b_indices))
-        .collect();
+    let mut a_labels = Vec::with_capacity(graph_a.state_count());
+    for id in 0..graph_a.state_count() {
+        a_labels.push(intern(Side::A, id));
+    }
+    let mut b_labels = Vec::with_capacity(graph_b.state_count());
+    for id in 0..graph_b.state_count() {
+        b_labels.push(intern(Side::B, id));
+    }
 
-    ProjectedLabels { a_labels, b_labels, label_predicates }
+    reps.shrink_to_fit();
+    ProjectedLabels { a_labels, b_labels, reps }
 }
