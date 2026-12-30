@@ -8,6 +8,8 @@ Test harness and metamorphic refactoring suite for validating `spock diff` again
 - `pairs/` — 17 small (2–8 state) `.spock` metamorphic/refactor fixture pairs + `expectations.json`. Every `.spock` fixture is verified to compile and check cleanly with `spock check --exact`.
 - `run_pairs.py` — Runs all fixture pairs against any `--binary`, validating JSON schema, verdict, contract exit code, witness kind, structural diff expectations, deadlocks, and truncation flags.
 - `run_diff_corpus.py` — Resumable corpus runner over `~/stla-diff-corpus/corpus.tsv`: shallow-fetches each repo at commit, runs `<bin> migrate <module> <cfg> -o <tmp>/migrated.spock`, then `<bin> diff <module> <cfg> <tmp>/migrated.spock --json`, writing one JSON line per row into `~/stla-diff-corpus/diff-results.jsonl`. Records `unsupported` cleanly if `<bin>` has no `diff` subcommand.
+- `run_parity.py` — Resumable correctness-parity runner over `~/stla-diff-corpus/corpus.tsv`: migrates each TLA+ module + cfg to `.spock`, runs `<bin> check --exact --workers 1 --no-config --no-cache --max-distinct <N>`, and grades each row against TLC's recorded exit code and distinct state count. Supports `--resume`, `--redo-outcomes`, and `--filter`.
+- `compare_parity.py` — Summarizes a `run_parity.py` JSONL into an outcome histogram, parity rate over TLC-verdict rows, clustered `migrate_error` and `error` failures, every `verdict_mismatch` and `count_mismatch`, and optional `--json` output.
 - `git_mode_test.sh` — End-to-end git-mode integration test: creates a temp git repo with 2 specs, edits one, runs `<bin> diff --json` (working tree), `<bin> diff --base HEAD~1 --json` (committed), and clean-tree check.
 
 ## Quick Start Commands
@@ -54,6 +56,30 @@ scripts/diff-corpus/run_diff_corpus.py \
 
 # Resume an interrupted run (skips keys already in diff-results.jsonl)
 scripts/diff-corpus/run_diff_corpus.py --binary target/release/spock --resume --workers 4
+```
+
+### 4. Run the TLC correctness-parity corpus
+
+```bash
+# Run full 1,336-row parity sweep (resumable)
+scripts/diff-corpus/run_parity.py \
+  --binary ~/.cache/spock/spock-<sha> \
+  --out ~/stla-diff-corpus/parity-baseline.jsonl \
+  --workers 10 \
+  --max-distinct 200000 \
+  --migrate-timeout 60 \
+  --check-timeout 60 \
+  --resume
+
+# Re-run only specific outcomes (e.g. timeouts and errors) on resume
+scripts/diff-corpus/run_parity.py \
+  --binary ~/.cache/spock/spock-<sha> \
+  --out ~/stla-diff-corpus/parity-baseline.jsonl \
+  --resume \
+  --redo-outcomes timeout,error
+
+# Print histogram, parity rate, failure clusters, and mismatches (or `--json`)
+scripts/diff-corpus/compare_parity.py ~/stla-diff-corpus/parity-baseline.jsonl
 ```
 
 ## Verdicts & Exit Codes
