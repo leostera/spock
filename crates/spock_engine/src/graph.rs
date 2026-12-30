@@ -1163,3 +1163,229 @@ fn compact_live_store(
     }
     Some(Arc::new(dst))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load_spec(source: &str, model: &str) -> Program {
+        spock_types::load("graph_unit.spock", source, Some(model))
+            .unwrap_or_else(|d| panic!("{}", d.render("graph_unit.spock", source)))
+    }
+
+    fn assert_same_graph(a: &ExploredGraph, b: &ExploredGraph) {
+        assert_eq!(a.state_count(), b.state_count());
+        assert_eq!(a.word_width(), b.word_width());
+        assert_eq!(a.field_names(), b.field_names());
+        assert_eq!(a.edge_count(), b.edge_count());
+        assert_eq!(a.initial_count, b.initial_count);
+        assert_eq!(a.depth, b.depth);
+        assert_eq!(a.complete_depth, b.complete_depth);
+        assert_eq!(a.generated, b.generated);
+        assert_eq!(a.deadlocks, b.deadlocks);
+        assert_eq!(a.deadlock_states, b.deadlock_states);
+        assert_eq!(a.truncated, b.truncated);
+        assert_eq!(a.truncation_reason, b.truncation_reason);
+        assert_eq!(a.stopped_reason, b.stopped_reason);
+        assert_eq!(a.assumptions_failed, b.assumptions_failed);
+        assert_eq!(a.invariant_violations, b.invariant_violations);
+        assert_eq!(a.type_violations, b.type_violations);
+        assert_eq!(a.step_property_violations, b.step_property_violations);
+        for u in 0..a.state_count() {
+            assert_eq!(a.successors(u), b.successors(u), "successors differ at state {u}");
+            assert_eq!(a.depth_of(u), b.depth_of(u), "depth differs at state {u}");
+            assert_eq!(a.parent_state(u), b.parent_state(u), "parent differs at state {u}");
+            assert_eq!(a.decode_state(u), b.decode_state(u), "decoded state differs at state {u}");
+            assert_eq!(a.state_words(u).len(), a.word_width());
+        }
+    }
+
+    #[test]
+    fn word_arena_index_forced_zero_hash_collision_never_merges() {
+        let const_hash = |_: &[Word]| -> u64 { 0 };
+        let width = 3;
+        let mut arena: Vec<Word> = Vec::new();
+        let mut index = WordArenaIndex::new();
+
+        // Insert 300 distinct width-3 rows under constant hash 0, triggering multiple grows
+        // (64 -> 128 -> 256 -> 512) while every entry lands in slot 0 first.
+        for i in 0..300u32 {
+            let row =
+                [Word::int(i as i32), Word::int((i as i32) * 3 - 7), Word::bool((i & 1) == 1)];
+            assert_eq!(index.get(&arena, width, &row, const_hash(&row)), None);
+            arena.extend_from_slice(&row);
+            index.insert(&arena, width, i, const_hash(&row), &const_hash);
+        }
+
+        assert_eq!(index.len, 300);
+        for i in 0..300u32 {
+            let row =
+                [Word::int(i as i32), Word::int((i as i32) * 3 - 7), Word::bool((i & 1) == 1)];
+            assert_eq!(index.get(&arena, width, &row, const_hash(&row)), Some(i));
+        }
+
+        // Uninserted rows that still hash to 0 must NOT match any stored row.
+        let missing = [Word::int(999), Word::int(0), Word::FALSE];
+        assert_eq!(index.get(&arena, width, &missing, const_hash(&missing)), None);
+
+        // Width-0 empty slices must also deduplicate cleanly without dividing by zero.
+        let mut empty_index = WordArenaIndex::new();
+        let empty_arena: Vec<Word> = Vec::new();
+        assert_eq!(empty_index.get(&empty_arena, 0, &[], 0), None);
+        empty_index.insert(&empty_arena, 0, 0, 0, &const_hash);
+        assert_eq!(empty_index.get(&empty_arena, 0, &[], 0), Some(0));
+    }
+
+    #[test]
+    fn explore_graph_forced_zero_hash_matches_normal_for_unkeyed_symmetry_and_view() {
+        let rich_unkeyed = r#"
+type Proc;
+struct Meta { label: String, ok: Bool }
+struct State {
+    x: 0..=5,
+    scores: Map<Proc, Int>,
+    seen: Set<Int>,
+    log: Seq<Int>,
+    meta: Meta,
+}
+impl State {
+    action init() -> State {
+        State {
+            x: 0,
+            scores: { p -> 0 for p: Proc },
+            seen: {},
+            log: [],
+            meta: Meta { label: "init", ok: true },
+        }
+    }
+    action next(self) -> State {
+        any p: Proc {
+            require self.x < 5;
+            State {
+                x: self.x + 1,
+                scores: self.scores.update(p, self.x + 1),
+                seen: self.seen | {self.x},
+                log: self.log.push(self.x),
+                meta: Meta { label: "step", ok: self.x % 2 == 0 },
+            }
+        }
+    }
+}
+model m {
+    type Proc = {a, b};
+    init = State::init;
+    next = State::next;
+}
+"#;
+        let sym_and_view = r#"
+type Proc;
+type Pc = | Idle | Wait | Crit
+struct State { pc: Map<Proc, Pc>, clk: 0..=3 }
+impl State {
+    action init() -> State {
+        State { pc: { p -> Idle for p: Proc }, clk: 0 }
+    }
+    action step(self, p: Proc) -> State {
+        any {
+            {
+                require self.pc[p] == Idle;
+                State { pc: self.pc.update(p, Wait), clk: (self.clk + 1) % 4 }
+            },
+            {
+                require self.pc[p] == Wait && all q: Proc { self.pc[q] != Crit };
+                State { pc: self.pc.update(p, Crit), clk: (self.clk + 1) % 4 }
+            },
+            {
+                require self.pc[p] == Crit;
+                State { pc: self.pc.update(p, Idle), clk: (self.clk + 1) % 4 }
+            },
+        }
+    }
+    action next(self) -> State {
+        any p: Proc { self.step(p) }
+    }
+    fn v(self) -> Map<Proc, Pc> { self.pc }
+}
+model exact { type Proc = {a, b, c}; init = State::init; next = State::next; }
+model sym { ..exact; symmetry = [Proc]; }
+model vw { ..exact; view = State::v; }
+model sym_vw { ..exact; symmetry = [Proc]; view = State::v; }
+"#;
+
+        let cases = [
+            (rich_unkeyed, "m"),
+            (sym_and_view, "exact"),
+            (sym_and_view, "sym"),
+            (sym_and_view, "vw"),
+            (sym_and_view, "sym_vw"),
+        ];
+        let opts = GraphOptions::default();
+        for (src, model) in cases {
+            let prog = load_spec(src, model);
+            let normal = explore_graph(&prog, &opts).expect("normal explore_graph");
+            let collided =
+                explore_here_with_hash(&prog, &opts, |_| 0).expect("collided explore_graph");
+            assert!(normal.state_count() > 0);
+            assert_same_graph(&normal, &collided);
+        }
+    }
+
+    #[test]
+    fn compact_live_store_preserves_tuple_domains_and_rich_compound_values() {
+        let source = r#"
+type Proc;
+struct Info { tag: String, n: Int }
+struct State {
+    grid: Map<(Proc, Bool), Int>,
+    bag: Set<Info>,
+    nums: Seq<Int>,
+    big: Int,
+}
+impl State {
+    action init() -> State {
+        let tmp = { Info { tag: "discard", n: k } for k in 0..=20 };
+        require tmp.len() == 21;
+        State {
+            grid: { (p, b) -> 0 for p: Proc, b: Bool },
+            bag: { Info { tag: "keep", n: 1 } },
+            nums: [10, 20],
+            big: 1000000000000000000,
+        }
+    }
+    action next(self) -> State {
+        any p: Proc {
+            require self.nums.len() < 3;
+            State {
+                grid: self.grid.update((p, true), 42),
+                bag: self.bag | { Info { tag: "next", n: 2 } },
+                nums: self.nums.push(30),
+                big: self.big + 7,
+            }
+        }
+    }
+}
+model m {
+    type Proc = {p1, p2};
+    init = State::init;
+    next = State::next;
+}
+"#;
+        let prog = load_spec(source, "m");
+        let g = explore_graph(&prog, &GraphOptions::default()).expect("explore_graph");
+        assert_eq!(g.state_count(), 3);
+        assert_eq!(g.field_names(), &["grid", "bag", "nums", "big"]);
+
+        let s0 = g.decode_state(0);
+        assert_eq!(s0[3], Value::Int(1_000_000_000_000_000_000));
+        let grid0 = g.decode_field(0, 0).expect("grid field").show(&prog);
+        assert!(grid0.contains("(p1, false) -> 0") && grid0.contains("(p2, true) -> 0"), "{grid0}");
+        let bag0 = g.decode_field(0, 1).expect("bag field").show(&prog);
+        assert!(bag0.contains("keep"), "{bag0}");
+
+        let s1 = g.decode_state(1);
+        assert_eq!(s1[3], Value::Int(1_000_000_000_000_000_007));
+        let grid1 = g.decode_field(1, 0).expect("grid field").show(&prog);
+        assert!(grid1.contains("-> 42"), "{grid1}");
+        assert_eq!(g.decode_field(1, 2).expect("nums").show(&prog), "[10, 20, 30]");
+    }
+}

@@ -439,3 +439,161 @@ pub(crate) fn project_labels_with_hash(
     reps.shrink_to_fit();
     ProjectedLabels { a_labels, b_labels, reps }
 }
+
+#[cfg(test)]
+mod tests {
+    use spock_engine::{GraphOptions, explore_graph};
+
+    use super::*;
+
+    fn load_model(src: &str, model: &str) -> Program {
+        spock_types::load("canon_unit.spock", src, Some(model))
+            .unwrap_or_else(|d| panic!("{}", d.render("canon_unit.spock", src)))
+    }
+
+    fn eager_reference(
+        common: &CommonFields,
+        prog_a: &Program,
+        graph_a: &ExploredGraph,
+        prog_b: &Program,
+        graph_b: &ExploredGraph,
+    ) -> (Vec<u32>, Vec<u32>, Vec<String>) {
+        let mut table: FxHashMap<Vec<CanonicalValue>, u32> = FxHashMap::default();
+        let mut preds: Vec<String> = Vec::new();
+        let mut intern =
+            |prog: &Program, graph: &ExploredGraph, id: usize, idxs: &[usize]| -> u32 {
+                let vals: Vec<Value> = idxs
+                    .iter()
+                    .map(|&f| graph.decode_field(id, f).expect("field in bounds"))
+                    .collect();
+                let key: Vec<CanonicalValue> =
+                    vals.iter().map(|v| CanonicalValue::from_ir(prog, v)).collect();
+                if let Some(&lbl) = table.get(&key) {
+                    return lbl;
+                }
+                let lbl = preds.len() as u32;
+                let pred = common
+                    .names
+                    .iter()
+                    .zip(&vals)
+                    .map(|(n, v)| format!("{n} == {}", v.show(prog)))
+                    .collect::<Vec<_>>()
+                    .join(" && ");
+                preds.push(pred);
+                table.insert(key, lbl);
+                lbl
+            };
+        let a_labels = (0..graph_a.state_count())
+            .map(|id| intern(prog_a, graph_a, id, &common.a_indices))
+            .collect();
+        let b_labels = (0..graph_b.state_count())
+            .map(|id| intern(prog_b, graph_b, id, &common.b_indices))
+            .collect();
+        (a_labels, b_labels, preds)
+    }
+
+    #[test]
+    fn forced_zero_hash_collision_matches_eager_reference_and_never_merges() {
+        // 200 distinct states on side A and 220 states on side B (200 overlapping + 20 B-only),
+        // crossing multiple LabelIndex growth thresholds (64 -> 128 -> 256 -> 512) under constant
+        // hash 0.
+        let src_a = r#"
+struct State { y: Int, x: Int, extra_a: Bool }
+impl State {
+    action init() -> State { State { y: 0, x: 0, extra_a: false } }
+    action next(self) -> State {
+        any {
+            {
+                require self.x < 19;
+                State { y: self.y, x: self.x + 1, extra_a: !self.extra_a }
+            },
+            {
+                require self.y < 9;
+                State { y: self.y + 1, x: self.x, extra_a: self.extra_a }
+            },
+        }
+    }
+}
+model m { init = State::init; next = State::next; }
+"#;
+        let src_b = r#"
+struct State { x: Int, y: Int, extra_b: Int }
+impl State {
+    action init() -> State { State { x: 0, y: 0, extra_b: 1 } }
+    action next(self) -> State {
+        any {
+            {
+                require self.x < 21;
+                State { x: self.x + 1, y: self.y, extra_b: (self.extra_b + 1) % 2 }
+            },
+            {
+                require self.y < 9;
+                State { x: self.x, y: self.y + 1, extra_b: self.extra_b }
+            },
+        }
+    }
+}
+model m { init = State::init; next = State::next; }
+"#;
+        let prog_a = load_model(src_a, "m");
+        let prog_b = load_model(src_b, "m");
+        let ga = explore_graph(&prog_a, &GraphOptions::default()).expect("explore A");
+        let gb = explore_graph(&prog_b, &GraphOptions::default()).expect("explore B");
+        let common = CommonFields::compute(&prog_a, &prog_b);
+
+        let normal = project_labels(&common, &prog_a, &ga, &prog_b, &gb);
+        let collided = project_labels_with_hash(&common, &prog_a, &ga, &prog_b, &gb, |_| 0);
+        let (exp_a, exp_b, exp_preds) = eager_reference(&common, &prog_a, &ga, &prog_b, &gb);
+
+        assert_eq!(normal.a_labels, exp_a);
+        assert_eq!(normal.b_labels, exp_b);
+        assert_eq!(normal.label_count(), 220);
+        assert_eq!(collided.a_labels, exp_a);
+        assert_eq!(collided.b_labels, exp_b);
+        assert_eq!(collided.reps, normal.reps);
+
+        for (lbl, expected_pred) in exp_preds.iter().enumerate() {
+            assert_eq!(
+                collided.render_predicate(lbl as u32, &common, &prog_a, &ga, &prog_b, &gb),
+                *expected_pred
+            );
+        }
+    }
+
+    #[test]
+    fn mutation_single_field_difference_never_collides_under_constant_hash() {
+        let src_a = r#"
+struct State { x: Int, tag: String }
+impl State {
+    action init() -> State { State { x: 1, tag: "alpha" } }
+    action next(self) -> State { self }
+}
+model m { init = State::init; next = State::next; }
+"#;
+        let src_b = r#"
+struct State { x: Int, tag: String }
+impl State {
+    action init() -> State { State { x: 1, tag: "beta" } }
+    action next(self) -> State { self }
+}
+model m { init = State::init; next = State::next; }
+"#;
+        let prog_a = load_model(src_a, "m");
+        let prog_b = load_model(src_b, "m");
+        let ga = explore_graph(&prog_a, &GraphOptions::default()).expect("explore A");
+        let gb = explore_graph(&prog_b, &GraphOptions::default()).expect("explore B");
+        let common = CommonFields::compute(&prog_a, &prog_b);
+
+        let proj = project_labels_with_hash(&common, &prog_a, &ga, &prog_b, &gb, |_| 0);
+        assert_eq!(proj.label_count(), 2);
+        assert_ne!(proj.a_labels[0], proj.b_labels[0]);
+        assert_eq!(
+            proj.render_predicate(proj.a_labels[0], &common, &prog_a, &ga, &prog_b, &gb),
+            "tag == \"alpha\" && x == 1"
+        );
+        assert_eq!(
+            proj.render_predicate(proj.b_labels[0], &common, &prog_a, &ga, &prog_b, &gb),
+            "tag == \"beta\" && x == 1"
+        );
+    }
+}
