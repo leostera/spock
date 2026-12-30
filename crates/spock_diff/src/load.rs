@@ -6,11 +6,14 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    time::{Duration, Instant},
 };
 
 use spock_ir::Program;
 use spock_migrate::MigrateOptions;
 use spock_types::{Constants, Disk, Entry, Files, SourceRoot};
+
+use crate::{MigrationCacheStatus, SideLoadTiming, migrate_cache::LazyMigrateCache};
 
 /// Identifies one side of a diff pair on disk or in git.
 #[derive(Clone, Debug)]
@@ -73,8 +76,24 @@ impl Files for GitFiles {
     }
 }
 
-/// Loads one side from a file path on disk (`.spock` or `.tla`, with optional explicit `.cfg`).
+/// Loads one side from a file path on disk (`.spock`, `.tla`, or `.qnt`, with optional explicit
+/// `.cfg`), bypassing the migration cache.
 pub fn load_side_from_disk(path: &Path, cfg: Option<&Path>) -> InspectedSide {
+    let mut cache = LazyMigrateCache::new(true, None);
+    load_side_from_disk_cached(path, cfg, &mut cache).side
+}
+
+pub(crate) struct LoadedSideWithTiming {
+    pub side: InspectedSide,
+    pub timing: SideLoadTiming,
+}
+
+pub(crate) fn load_side_from_disk_cached(
+    path: &Path,
+    cfg: Option<&Path>,
+    cache: &mut LazyMigrateCache,
+) -> LoadedSideWithTiming {
+    let total_start = Instant::now();
     let display_path = path.display().to_string();
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
 
@@ -85,7 +104,11 @@ pub fn load_side_from_disk(path: &Path, cfg: Option<&Path>) -> InspectedSide {
         });
         let cfg_str = resolved_cfg.as_ref().map(|p| p.display().to_string());
         let opts = MigrateOptions::default();
-        match spock_migrate::migrate_file(path, resolved_cfg.as_deref(), &opts) {
+        let mig_start = Instant::now();
+        let outcome = cache.migrate_file(path, resolved_cfg.as_deref(), &opts);
+        let migrate_duration = mig_start.elapsed();
+        let cache_status = outcome.cache_status;
+        let side = match outcome.result {
             Ok(res) => {
                 let mut notes = Vec::new();
                 if !res.typecheck_errors.is_empty() {
@@ -96,7 +119,7 @@ pub fn load_side_from_disk(path: &Path, cfg: Option<&Path>) -> InspectedSide {
                 }
                 let models = list_models_in_spock_str(&display_path, &res.code, None, &Disk);
                 InspectedSide {
-                    path: display_path,
+                    path: display_path.clone(),
                     cfg: cfg_str,
                     is_tla: true,
                     notes: notes.clone(),
@@ -105,21 +128,30 @@ pub fn load_side_from_disk(path: &Path, cfg: Option<&Path>) -> InspectedSide {
                 }
             }
             Err(err) => InspectedSide {
-                path: display_path,
+                path: display_path.clone(),
                 cfg: cfg_str,
                 is_tla: true,
                 notes: Vec::new(),
                 models: Err(format!("TLA+ migration failed: {err}")),
                 source: LoadedSource::Absent,
             },
+        };
+        LoadedSideWithTiming {
+            side,
+            timing: SideLoadTiming {
+                path: display_path,
+                cache_status,
+                migrate_duration,
+                total_load_duration: total_start.elapsed(),
+            },
         }
     } else {
-        match fs::read_to_string(path) {
+        let side = match fs::read_to_string(path) {
             Ok(source) => {
                 let root = SourceRoot::infer_on_disk(&display_path).ok();
                 let models = list_models_in_spock_str(&display_path, &source, root.as_ref(), &Disk);
                 InspectedSide {
-                    path: display_path,
+                    path: display_path.clone(),
                     cfg: cfg.map(|p| p.display().to_string()),
                     is_tla: false,
                     notes: Vec::new(),
@@ -128,19 +160,40 @@ pub fn load_side_from_disk(path: &Path, cfg: Option<&Path>) -> InspectedSide {
                 }
             }
             Err(err) => InspectedSide {
-                path: display_path,
+                path: display_path.clone(),
                 cfg: cfg.map(|p| p.display().to_string()),
                 is_tla: false,
                 notes: Vec::new(),
                 models: Err(format!("cannot read `{}`: {err}", path.display())),
                 source: LoadedSource::Absent,
             },
+        };
+        LoadedSideWithTiming {
+            side,
+            timing: SideLoadTiming {
+                path: display_path,
+                cache_status: MigrationCacheStatus::NotApplicable,
+                migrate_duration: Duration::ZERO,
+                total_load_duration: total_start.elapsed(),
+            },
         }
     }
 }
 
-/// Loads a `.spock` or `.tla` file from a git revision `<rev>:<rel_path>`.
+/// Loads a `.spock` or `.tla` file from a git revision `<rev>:<rel_path>`, bypassing the migration
+/// cache.
 pub fn load_side_from_git(repo_root: &Path, rev: &str, rel_path: &str) -> InspectedSide {
+    let mut cache = LazyMigrateCache::new(true, None);
+    load_side_from_git_cached(repo_root, rev, rel_path, &mut cache).side
+}
+
+pub(crate) fn load_side_from_git_cached(
+    repo_root: &Path,
+    rev: &str,
+    rel_path: &str,
+    cache: &mut LazyMigrateCache,
+) -> LoadedSideWithTiming {
+    let total_start = Instant::now();
     let display_path = format!("{rev}:{rel_path}");
     let ext =
         Path::new(rel_path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -153,12 +206,17 @@ pub fn load_side_from_git(repo_root: &Path, rev: &str, rel_path: &str) -> Inspec
                 let cfg_content = git_show(repo_root, rev, &cfg_rel).ok();
                 let cfg_display = cfg_content.as_ref().map(|_| format!("{rev}:{cfg_rel}"));
                 let opts = MigrateOptions::default();
-                match spock_migrate::migrate_str(&content, cfg_content.as_deref(), &opts) {
+                let mig_start = Instant::now();
+                let outcome =
+                    cache.migrate_git_tla(rev, rel_path, &content, cfg_content.as_deref(), &opts);
+                let migrate_duration = mig_start.elapsed();
+                let cache_status = outcome.cache_status;
+                let side = match outcome.result {
                     Ok(res) => {
                         let models =
                             list_models_in_spock_str(&display_path, &res.code, None, &Disk);
                         InspectedSide {
-                            path: display_path,
+                            path: display_path.clone(),
                             cfg: cfg_display,
                             is_tla: true,
                             notes: Vec::new(),
@@ -170,12 +228,21 @@ pub fn load_side_from_git(repo_root: &Path, rev: &str, rel_path: &str) -> Inspec
                         }
                     }
                     Err(err) => InspectedSide {
-                        path: display_path,
+                        path: display_path.clone(),
                         cfg: cfg_display,
                         is_tla: true,
                         notes: Vec::new(),
                         models: Err(format!("TLA+ migration failed for {rev}:{rel_path}: {err}")),
                         source: LoadedSource::Absent,
+                    },
+                };
+                LoadedSideWithTiming {
+                    side,
+                    timing: SideLoadTiming {
+                        path: display_path,
+                        cache_status,
+                        migrate_duration,
+                        total_load_duration: total_start.elapsed(),
                     },
                 }
             } else {
@@ -185,8 +252,8 @@ pub fn load_side_from_git(repo_root: &Path, rev: &str, rel_path: &str) -> Inspec
                 let full_str = full_virtual.display().to_string();
                 let root = SourceRoot::infer(&full_str);
                 let models = list_models_in_spock_str(&full_str, &content, Some(&root), &git_files);
-                InspectedSide {
-                    path: display_path,
+                let side = InspectedSide {
+                    path: display_path.clone(),
                     cfg: None,
                     is_tla: false,
                     notes: Vec::new(),
@@ -197,16 +264,33 @@ pub fn load_side_from_git(repo_root: &Path, rev: &str, rel_path: &str) -> Inspec
                         rel_path: rel_path.to_owned(),
                         source: content,
                     },
+                };
+                LoadedSideWithTiming {
+                    side,
+                    timing: SideLoadTiming {
+                        path: display_path,
+                        cache_status: MigrationCacheStatus::NotApplicable,
+                        migrate_duration: Duration::ZERO,
+                        total_load_duration: total_start.elapsed(),
+                    },
                 }
             }
         }
-        Err(_) => InspectedSide {
-            path: display_path,
-            cfg: None,
-            is_tla: ext == "tla",
-            notes: vec![format!("file absent in {rev}")],
-            models: Ok(Vec::new()),
-            source: LoadedSource::Absent,
+        Err(_) => LoadedSideWithTiming {
+            side: InspectedSide {
+                path: display_path.clone(),
+                cfg: None,
+                is_tla: ext == "tla",
+                notes: vec![format!("file absent in {rev}")],
+                models: Ok(Vec::new()),
+                source: LoadedSource::Absent,
+            },
+            timing: SideLoadTiming {
+                path: display_path,
+                cache_status: MigrationCacheStatus::NotApplicable,
+                migrate_duration: Duration::ZERO,
+                total_load_duration: total_start.elapsed(),
+            },
         },
     }
 }

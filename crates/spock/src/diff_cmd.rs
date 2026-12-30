@@ -3,10 +3,12 @@
 use std::{
     path::{Path, PathBuf},
     process::ExitCode,
+    time::Duration,
 };
 
 use spock_diff::{
-    DEFAULT_MAX_STATES, DiffOptions, diff_git, diff_pair_paths, format_human, worst_exit_code,
+    DEFAULT_MAX_STATES, DiffOptions, DiffTimings, diff_git_with_timings,
+    diff_pair_paths_with_timings, format_human, worst_exit_code,
 };
 
 /// Exit code for CLI usage errors.
@@ -52,6 +54,55 @@ pub struct DiffArgs {
     /// Suppress human-readable output (still exits with the semantic verdict exit code).
     #[arg(long)]
     quiet: bool,
+
+    /// Bypass the on-disk TLA+/Quint migration cache (disables both cache reads and writes).
+    #[arg(long)]
+    no_cache: bool,
+}
+
+fn timings_enabled() -> bool {
+    matches!(
+        std::env::var("SPOCK_TIMINGS").ok().as_deref(),
+        Some("1" | "true" | "TRUE" | "yes" | "YES")
+    )
+}
+
+fn fmt_ms(d: Duration) -> String {
+    format!("{:.2}ms", d.as_secs_f64() * 1_000.0)
+}
+
+fn print_timings(timings: &DiffTimings) {
+    eprintln!("[spock diff timings]");
+    for load in &timings.side_a_loads {
+        eprintln!(
+            "  load side a ({}): migrate={} (cache={}), total={}",
+            load.path,
+            fmt_ms(load.migrate_duration),
+            load.cache_status.as_str(),
+            fmt_ms(load.total_load_duration),
+        );
+    }
+    for load in &timings.side_b_loads {
+        eprintln!(
+            "  load side b ({}): migrate={} (cache={}), total={}",
+            load.path,
+            fmt_ms(load.migrate_duration),
+            load.cache_status.as_str(),
+            fmt_ms(load.total_load_duration),
+        );
+    }
+    for pair in &timings.pairs {
+        let ma = pair.model_a.as_deref().unwrap_or("-");
+        let mb = pair.model_b.as_deref().unwrap_or("-");
+        eprintln!(
+            "  pair ({ma} vs {mb}): lower={}, explore_a={}, explore_b={}, compare={}",
+            fmt_ms(pair.lower_duration),
+            fmt_ms(pair.explore_a_duration),
+            fmt_ms(pair.explore_b_duration),
+            fmt_ms(pair.compare_duration),
+        );
+    }
+    eprintln!("  total: {}", fmt_ms(timings.total_duration));
 }
 
 fn is_cfg(path: &Path) -> bool {
@@ -111,17 +162,17 @@ pub fn run(args: DiffArgs) -> ExitCode {
         }
     };
 
-    #[expect(clippy::needless_update)]
     let opts = DiffOptions {
         max_states: args.max_states,
         depth: args.depth,
         structural_only: args.structural,
         model: args.model.clone(),
         workers: Some(workers),
+        no_cache: args.no_cache,
         ..Default::default()
     };
 
-    let reports = if args.files.is_empty() {
+    let output = if args.files.is_empty() {
         let cwd = match std::env::current_dir() {
             Ok(d) => d,
             Err(err) => {
@@ -129,8 +180,8 @@ pub fn run(args: DiffArgs) -> ExitCode {
                 return ExitCode::from(SPEC_ERROR);
             }
         };
-        match diff_git(&cwd, args.base.as_deref(), &opts) {
-            Ok(r) => r,
+        match diff_git_with_timings(&cwd, args.base.as_deref(), &opts) {
+            Ok(out) => out,
             Err(err) => {
                 eprintln!("spock diff: {err}");
                 return ExitCode::from(SPEC_ERROR);
@@ -148,8 +199,14 @@ pub fn run(args: DiffArgs) -> ExitCode {
                 return ExitCode::from(USAGE_ERROR);
             }
         };
-        diff_pair_paths(pair.a, pair.a_cfg, pair.b, pair.b_cfg, &opts)
+        diff_pair_paths_with_timings(pair.a, pair.a_cfg, pair.b, pair.b_cfg, &opts)
     };
+
+    if timings_enabled() {
+        print_timings(&output.timings);
+    }
+
+    let reports = output.reports;
 
     if args.json {
         for report in &reports {

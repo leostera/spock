@@ -507,6 +507,9 @@ struct DiffToolArgs {
     structural: bool,
     /// Worker thread budget for parallel exploration (`>= 1`; default: auto per-core).
     workers: Option<usize>,
+    /// Bypass the on-disk TLA+/Quint migration cache.
+    #[serde(default)]
+    no_cache: bool,
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -1396,6 +1399,7 @@ impl SpockMcpServer {
             structural_only: args.structural,
             model: args.model.clone(),
             workers: args.workers,
+            no_cache: args.no_cache,
             ..Default::default()
         };
         if let Some(max_states) = args.max_states {
