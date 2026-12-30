@@ -7515,13 +7515,22 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                     let (lo_w, hi_w) = (self.consts[lo.index()], self.consts[hi.index()]);
                     let (lo_i, hi_i) =
                         (int_of(self.heap.store, lo_w), int_of(self.heap.store, hi_w));
-                    if i128::from(hi_i) - i128::from(lo_i) + 1 > MAX_ELEMENTS as i128 {
+                    let count = i128::from(hi_i) - i128::from(lo_i) + 1;
+                    if count > MAX_ELEMENTS as i128 {
                         return Err(self.error(format!(
                             "the set {lo_i}..={hi_i} has more elements than spock builds"
                         )));
                     }
-                    let (lo_r, hi_r) = (self.konst(lo_w), self.konst(hi_w));
-                    self.emit(Inst::IterRange { it, lo: lo_r, hi: hi_r, inclusive: true });
+                    if count > 64 {
+                        let (lo_r, hi_r) = (self.konst(lo_w), self.konst(hi_w));
+                        self.emit(Inst::IterRange { it, lo: lo_r, hi: hi_r, inclusive: true });
+                    } else {
+                        let w = self.type_values(*ty)?;
+                        let src = self.konst(w);
+                        let s_dom = self.elem_set_dom(*ty);
+                        self.emit(Inst::IterStart { it, src });
+                        self.hint_last(s_dom);
+                    }
                     Lazy::Direct
                 }
                 Type::Set(elem_ty) => {
@@ -7533,10 +7542,19 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                             n
                         )));
                     }
-                    let base = self.type_values(elem_ty)?;
-                    let src = self.konst(base);
-                    self.emit(Inst::IterSubsets { it, src });
-                    Lazy::Subset { src }
+                    if n > 6 {
+                        let base = self.type_values(elem_ty)?;
+                        let src = self.konst(base);
+                        self.emit(Inst::IterSubsets { it, src });
+                        Lazy::Subset { src }
+                    } else {
+                        let w = self.type_values(*ty)?;
+                        let src = self.konst(w);
+                        let s_dom = self.elem_set_dom(*ty);
+                        self.emit(Inst::IterStart { it, src });
+                        self.hint_last(s_dom);
+                        Lazy::Direct
+                    }
                 }
                 _ => {
                     let w = self.type_values(*ty)?;
