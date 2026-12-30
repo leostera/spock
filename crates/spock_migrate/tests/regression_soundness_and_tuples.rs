@@ -153,3 +153,46 @@ CHECK_DEADLOCK FALSE
 "#;
     assert_eq!(run_check(tla, cfg), Outcome::Ok);
 }
+
+#[test]
+fn record_set_with_nested_tuple_and_anonymous_record_literal_migrates_cleanly() {
+    // Regression for informalsystems/modelator-py TlcMultipleTraceParse:
+    // `[a : 1..2, c : {<<1, "cat", [dog |-> 3]>>}]` must register the nested
+    // anonymous record `[dog |-> 3]` as a struct in `env.structs`.
+    let tla = r#"
+---- MODULE NestedAnonRec ----
+EXTENDS Naturals, Sequences
+VARIABLE z
+
+Init == z = [a : 1..2, b : {"foo", "bar"}, c : {<<1, "cat", [dog |-> 3]>>}]
+Next == UNCHANGED z
+====
+"#;
+    let cfg = r#"
+INIT Init
+NEXT Next
+CHECK_DEADLOCK FALSE
+"#;
+    assert_eq!(run_check(tla, cfg), Outcome::Ok);
+}
+
+#[test]
+fn domain_of_sequence_infers_set_of_int() {
+    let tla = r#"
+---- MODULE SeqDomain ----
+EXTENDS Naturals, Sequences
+VARIABLE xs
+
+Init == xs = <<10, 20>>
+Next == UNCHANGED xs
+Inv == \A i \in DOMAIN xs : xs[i] >= 10
+====
+"#;
+    let cfg = r#"
+INIT Init
+NEXT Next
+INVARIANT Inv
+CHECK_DEADLOCK FALSE
+"#;
+    assert_eq!(run_check(tla, cfg), Outcome::Ok);
+}

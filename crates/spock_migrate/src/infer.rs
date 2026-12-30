@@ -4040,6 +4040,88 @@ fn type_from_set_expr(
             {
                 return ci.ty.clone();
             }
+            // Handle literal records/tuples inside set literals (e.g. `{<<1, "cat", [dog |-> 3]>>}`
+            // inside a RecordSet in TlcMultipleTraceParse) so anonymous structs get registered!
+            fn type_from_lit_item(
+                e: &Expr,
+                defs: &HashMap<String, &OpDef>,
+                env: &mut TypeEnv,
+                solver: &mut Solver,
+            ) -> Ty {
+                match &e.kind {
+                    ExprKind::Int(_) => Ty::Int,
+                    ExprKind::Bool(_) => Ty::Bool,
+                    ExprKind::Str(s) => env
+                        .resolve_enum_lit(s, None)
+                        .map(|(en, _)| Ty::Enum(en))
+                        .unwrap_or(Ty::Str),
+                    ExprKind::Ident(n) => env
+                        .consts
+                        .get(n)
+                        .map(|ci| ci.ty.clone())
+                        .or_else(|| env.atom_members.get(n).map(|at| Ty::Atom(at.clone())))
+                        .unwrap_or_else(|| solver.fresh()),
+                    ExprKind::TupleLit(xs) if xs.is_empty() => Ty::Seq(Box::new(solver.fresh())),
+                    ExprKind::TupleLit(xs) if xs.len() == 1 => {
+                        Ty::Seq(Box::new(type_from_lit_item(&xs[0], defs, env, solver)))
+                    }
+                    ExprKind::TupleLit(xs) => Ty::Tuple(
+                        xs.iter().map(|x| type_from_lit_item(x, defs, env, solver)).collect(),
+                    ),
+                    ExprKind::RecordLit(fields) if !fields.is_empty() => {
+                        let fts: Vec<(String, Ty)> = fields
+                            .iter()
+                            .map(|(k, v)| (k.clone(), type_from_lit_item(v, defs, env, solver)))
+                            .collect();
+                        if let Some((te, _)) = env.match_tagged_record(fields) {
+                            return Ty::TaggedEnum(te.name.clone());
+                        }
+                        if let Some(sd) = env.match_struct(fields) {
+                            let sname = sd.name.clone();
+                            let sfields = sd.fields.clone();
+                            for (fk, ft) in &sfields {
+                                if let Some((_, et)) = fts.iter().find(|(k, _)| k == fk) {
+                                    solver.unify_field(ft, et, env);
+                                }
+                            }
+                            return Ty::Struct(sname);
+                        }
+                        let mut idx = 1usize;
+                        let mut sname = format!("Rec{idx}");
+                        while env.structs.contains_key(&sname)
+                            || env.enums.contains_key(&sname)
+                            || env.tagged_enums.contains_key(&sname)
+                            || env.aliases.contains_key(&sname)
+                            || env.atom_types.values().any(|a| a.spock_name == sname)
+                        {
+                            idx += 1;
+                            sname = format!("Rec{idx}");
+                        }
+                        let sfields: Vec<(String, Ty)> =
+                            fts.into_iter().map(|(k, t)| (k, solver.resolve(&t))).collect();
+                        solver.literal_structs.insert(sname.clone());
+                        env.structs
+                            .insert(sname.clone(), StructDef { name: sname.clone(), fields: sfields });
+                        Ty::Struct(sname)
+                    }
+                    ExprKind::SetLit(_) => {
+                        Ty::Set(Box::new(type_from_set_expr(e, "elem", defs, env, solver)))
+                    }
+                    _ => solver.fresh(),
+                }
+            }
+            if !items.is_empty()
+                && items
+                    .iter()
+                    .any(|it| matches!(it.kind, ExprKind::TupleLit(_) | ExprKind::RecordLit(_)))
+            {
+                let mut acc = solver.fresh();
+                for it in items {
+                    let t = type_from_lit_item(it, defs, env, solver);
+                    acc = solver.unify(&acc, &t);
+                }
+                return solver.resolve(&acc);
+            }
             solver.fresh()
         }
         ExprKind::RecordSet(fields) => {
@@ -4626,13 +4708,21 @@ fn infer_expr(
                 }
                 PrefixOp::Domain => {
                     let r_res = solver.resolve(&rt);
-                    if matches!(r_res, Ty::Struct(_)) {
+                    let unwrapped = match &r_res {
+                        Ty::Option(inner) => inner.as_ref(),
+                        other => other,
+                    };
+                    if matches!(unwrapped, Ty::Struct(_)) {
                         Ty::Set(Box::new(Ty::Str))
+                    } else if matches!(unwrapped, Ty::Seq(_)) {
+                        Ty::Set(Box::new(Ty::Int))
                     } else if let Ty::Tuple(ref ts) = r_res
                         && ts.len() >= 3
                         && ts.iter().all(|x| x == &ts[0])
                     {
                         solver.unify(&rt, &Ty::Seq(Box::new(ts[0].clone())));
+                        Ty::Set(Box::new(Ty::Int))
+                    } else if matches!(unwrapped, Ty::Tuple(_)) {
                         Ty::Set(Box::new(Ty::Int))
                     } else {
                         let k = solver.fresh();
@@ -6158,6 +6248,9 @@ fn infer_expr(
                         ExceptStep::Field(f) => {
                             if index + 1 == upd.path.len() {
                                 last_was_field = true;
+                            }
+                            if let Ty::Option(inner) = cur {
+                                cur = solver.resolve_head(&inner);
                             }
                             if let Ty::Sum(name) = &cur
                                 && let Some(sum) = env.sums.get(name)
