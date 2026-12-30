@@ -65,48 +65,125 @@ impl<'p> Hoist<'p> {
     /// whose `else` stops, and the chain goes on in its `then`; after an `else if`, in its
     /// `else`, once its `then` is done, as the recursion did.
     pub(crate) fn step(&mut self, step: &Step) -> Step {
-        enum Link<'s> {
-            Let(LocalId, &'s Expr),
-            Require(&'s Expr),
-            Else(&'s Expr, Step),
+        enum Link {
+            Let(LocalId, Expr),
+            Require(Expr),
+            Else(Expr, Step),
         }
         let mut links = Vec::new();
         let mut rest = step;
         loop {
             match rest {
                 Step::Let { local, value, then } => {
-                    links.push(Link::Let(*local, value));
+                    links.push(Link::Let(*local, value.clone()));
                     rest = then;
                 }
                 Step::If { cond, then, otherwise } if matches!(**otherwise, Step::Stop) => {
                     let mut conjuncts = Vec::new();
                     split_and(cond, &mut conjuncts);
                     for c in conjuncts {
-                        links.push(Link::Require(c));
+                        links.push(Link::Require(c.clone()));
                     }
                     rest = then;
                 }
                 Step::If { cond, then, otherwise } => {
                     let then = self.step(then);
-                    links.push(Link::Else(cond, then));
+                    links.push(Link::Else(cond.clone(), then));
                     rest = otherwise;
                 }
                 _ => break,
             }
         }
         let mut out = self.step_one(rest);
-        for link in links.into_iter().rev() {
-            out = match link {
-                Link::Let(local, value) => {
-                    Step::Let { local, value: value.clone(), then: Box::new(out) }
+        // Drain any leading `let`/`require` hoisted out of `rest` (e.g. a `OneOf`) so pure
+        // outer `let`s can also sink past newly hoisted guards.
+        out = loop {
+            match out {
+                Step::Let { local, value, then } => {
+                    links.push(Link::Let(local, value));
+                    out = *then;
                 }
-                Link::Require(cond) => Step::If {
-                    cond: cond.clone(),
-                    then: Box::new(out),
-                    otherwise: Box::new(Step::Stop),
-                },
+                Step::If { cond, then, otherwise } if matches!(*otherwise, Step::Stop) => {
+                    links.push(Link::Require(cond));
+                    out = *then;
+                }
+                other => break other,
+            }
+        };
+        // Sink strictly infallible `Step::Let` bindings past independent `Require` guards and
+        // `Let` bindings within each straight-line segment (between `Else` nodes).
+        let mut sunk = Vec::with_capacity(links.len());
+        let mut seg: Vec<Link> = Vec::new();
+        let flush_segment = |hoist: &mut Self, seg: &mut Vec<Link>, dst: &mut Vec<Link>| {
+            let m = seg.len();
+            if m <= 1 {
+                dst.append(seg);
+                return;
+            }
+            let has_let = seg.iter().any(|l| matches!(l, Link::Let(..)));
+            let has_req = seg.iter().any(|l| matches!(l, Link::Require(..)));
+            if !has_let || !has_req {
+                dst.append(seg);
+                return;
+            }
+            let mut before: Vec<Vec<usize>> = vec![Vec::new(); m + 1];
+            let mut anchored = vec![false; m];
+            let mut earliest_use: HashMap<LocalId, usize> = HashMap::new();
+            for i in (0..m).rev() {
+                match &seg[i] {
+                    Link::Require(cond) => {
+                        anchored[i] = true;
+                        record_earliest_reads(cond, i, &mut earliest_use);
+                    }
+                    Link::Let(local, value) => {
+                        if hoist.can_fail(value) {
+                            anchored[i] = true;
+                            record_earliest_reads(value, i, &mut earliest_use);
+                        } else {
+                            let target = earliest_use.get(local).copied().unwrap_or(m);
+                            before[target].push(i);
+                            record_earliest_reads(value, target, &mut earliest_use);
+                        }
+                    }
+                    Link::Else(..) => unreachable!("segments exclude Else"),
+                }
+            }
+            let mut slots: Vec<Option<Link>> = seg.drain(..).map(Some).collect();
+            for slot in 0..m {
+                for &idx in before[slot].iter().rev() {
+                    if let Some(link) = slots[idx].take() {
+                        dst.push(link);
+                    }
+                }
+                if anchored[slot]
+                    && let Some(link) = slots[slot].take()
+                {
+                    dst.push(link);
+                }
+            }
+            for &idx in before[m].iter().rev() {
+                if let Some(link) = slots[idx].take() {
+                    dst.push(link);
+                }
+            }
+        };
+        for link in links {
+            if matches!(link, Link::Else(..)) {
+                flush_segment(self, &mut seg, &mut sunk);
+                sunk.push(link);
+            } else {
+                seg.push(link);
+            }
+        }
+        flush_segment(self, &mut seg, &mut sunk);
+        for link in sunk.into_iter().rev() {
+            out = match link {
+                Link::Let(local, value) => Step::Let { local, value, then: Box::new(out) },
+                Link::Require(cond) => {
+                    Step::If { cond, then: Box::new(out), otherwise: Box::new(Step::Stop) }
+                }
                 Link::Else(cond, then) => {
-                    Step::If { cond: cond.clone(), then: Box::new(then), otherwise: Box::new(out) }
+                    Step::If { cond, then: Box::new(then), otherwise: Box::new(out) }
                 }
             };
         }
@@ -666,6 +743,15 @@ fn collect_reads(e: &Expr, out: &mut HashSet<LocalId>) {
     e.visit(&mut |e| {
         if let ExprKind::Local(l) = e.kind {
             out.insert(l);
+        }
+    });
+}
+
+/// Records `at` as a use position for every local read by `e`, keeping the minimum position.
+fn record_earliest_reads(e: &Expr, at: usize, earliest: &mut HashMap<LocalId, usize>) {
+    e.visit(&mut |e| {
+        if let ExprKind::Local(l) = e.kind {
+            earliest.entry(l).and_modify(|p| *p = (*p).min(at)).or_insert(at);
         }
     });
 }

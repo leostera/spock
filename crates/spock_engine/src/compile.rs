@@ -2101,20 +2101,17 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
     /// successor through equality. Match the actual bindings, never the name
     /// of an action or parameter. A custom `changes` view needs its full call.
     fn successor_test(&self, local: LocalId, step: &Step, scope: &Scope) -> Option<SuccessorTest> {
-        // next_fields can write a slotted map into the next state. A probe
-        // must leave both states intact, including inside another action.
-        if !self.code.layout.domains.is_empty() {
-            return None;
-        }
         let Step::If { cond, then, otherwise } = step else { return None };
-        let Step::Yield(value) = &**then else { return None };
-        let bound = |e: &Expr| matches!(e.kind, ExprKind::Local(l) if l == local);
-        if !matches!(**otherwise, Step::Stop)
-            || !bound(value)
-            || *self.p.ty(value.ty) != Type::Def(self.p.state)
-        {
+        if !matches!(**otherwise, Step::Stop) {
             return None;
         }
+        let bound = |e: &Expr| matches!(e.kind, ExprKind::Local(l) if l == local);
+        let yields_state = |s: &Step| {
+            matches!(
+                s,
+                Step::Yield(value) if bound(value) && *self.p.ty(value.ty) == Type::Def(self.p.state)
+            )
+        };
         let against = |e: &Expr, op| {
             let ExprKind::Binary(actual, a, b) = &e.kind else { return None };
             if *actual != op || bound(a) == bound(b) {
@@ -2122,31 +2119,144 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             }
             self.state_of(if bound(a) { b } else { a }, scope)
         };
-        match &cond.kind {
-            ExprKind::Binary(BinOp::And, eq, ne)
-                if against(eq, BinOp::Eq) == Some(Src::Next)
-                    && against(ne, BinOp::Ne) == Some(Src::Cur) =>
-            {
-                Some(SuccessorTest::Taken)
-            }
-            _ if against(cond, BinOp::Ne) == Some(Src::Cur) => Some(SuccessorTest::Changes),
-            _ => against(cond, BinOp::Eq).map(SuccessorTest::Reaches),
+        if yields_state(then) {
+            return match &cond.kind {
+                ExprKind::Binary(BinOp::And, eq, ne)
+                    if against(eq, BinOp::Eq) == Some(Src::Next)
+                        && against(ne, BinOp::Ne) == Some(Src::Cur) =>
+                {
+                    Some(SuccessorTest::Taken)
+                }
+                _ if against(cond, BinOp::Ne) == Some(Src::Cur) => Some(SuccessorTest::Changes),
+                _ => against(cond, BinOp::Eq).map(SuccessorTest::Reaches),
+            };
         }
+        // `Hoist::step` splits `require (s == next && s != self)` into two nested `require`s.
+        if let Step::If { cond: second, then: inner_then, otherwise: inner_else } = &**then
+            && matches!(**inner_else, Step::Stop)
+            && yields_state(inner_then)
+            && against(cond, BinOp::Eq) == Some(Src::Next)
+            && against(second, BinOp::Ne) == Some(Src::Cur)
+        {
+            return Some(SuccessorTest::Taken);
+        }
+        None
     }
 
     /// Branch on any different field. All expressions making the successor
     /// have already run, including overwritten writes and later failing fields.
     fn different_fields(&mut self, fields: &[Write], other: Src, different: Label) {
-        for (i, field) in fields.iter().enumerate() {
-            let x = match field {
-                Write::Copy if other == Src::Cur => continue,
-                Write::Copy => self.load_field(Src::Cur, i as u32),
-                Write::Reg(r) => *r,
-                Write::MapAt { .. } | Write::Done => unreachable!("no slotted maps in a probe"),
-            };
-            let y = self.load_field(other, i as u32);
-            let eq = self.op2(Op2::Eq, x, y);
-            self.emit(Inst::Test { cond: eq, when: false, to: different });
+        // Check scalar fields first so mismatches exit before materializing slotted maps.
+        for slotted in [false, true] {
+            for (i, field) in fields.iter().enumerate() {
+                if self.code.layout.fields[i].keys.is_some() != slotted {
+                    continue;
+                }
+                let x = match field {
+                    Write::Copy if other == Src::Cur => continue,
+                    Write::Copy => self.load_field(Src::Cur, i as u32),
+                    Write::Reg(r) => *r,
+                    Write::MapAt { .. } | Write::Done => {
+                        unreachable!("probe_fields only produces Copy or Reg")
+                    }
+                };
+                let y = self.load_field(other, i as u32);
+                let eq = self.op2(Op2::Eq, x, y);
+                self.emit(Inst::Test { cond: eq, when: false, to: different });
+            }
+        }
+    }
+
+    /// Evaluates every field of yielded state `e` into registers without touching `vm.next`
+    /// or `next_overflow`, enabling `successor_test` on slotted-map models.
+    fn probe_fields(&mut self, e: &Expr, scope: &mut Scope) -> R<Vec<Write>> {
+        let p = self.p;
+        let n = p.state_fields().len();
+        if self.state_of(e, scope) == Some(Src::Cur) {
+            return Ok(vec![Write::Copy; n]);
+        }
+        match &e.kind {
+            ExprKind::Struct(_, fields) => fields
+                .iter()
+                .enumerate()
+                .map(|(i, f)| {
+                    if self.state_field_of(f, scope) == Some((Src::Cur, i as u32)) {
+                        Ok(Write::Copy)
+                    } else {
+                        Ok(Write::Reg(self.expr(f, scope)?))
+                    }
+                })
+                .collect(),
+            ExprKind::Update { base, updates } if self.state_of(base, scope) == Some(Src::Cur) => {
+                let mut fields = vec![Write::Copy; n];
+                for (path, value) in updates {
+                    let Some((PathStep::Field(i), rest)) = path.split_first() else {
+                        return Err(self.error("an update of the state that doesn't name a field"));
+                    };
+                    let i = *i as usize;
+                    if rest.is_empty() {
+                        fields[i] =
+                            if self.state_field_of(value, scope) == Some((Src::Cur, i as u32)) {
+                                Write::Copy
+                            } else {
+                                Write::Reg(self.expr(value, scope)?)
+                            };
+                        continue;
+                    }
+                    let current = match fields[i] {
+                        Write::Reg(r) => r,
+                        Write::Copy => self.load_field(Src::Cur, i as u32),
+                        Write::MapAt { .. } | Write::Done => {
+                            unreachable!("probe_fields only produces Copy or Reg")
+                        }
+                    };
+                    let ty = p.state_fields()[i].ty;
+                    fields[i] = Write::Reg(self.update_path(current, ty, rest, value, scope)?);
+                }
+                Ok(fields)
+            }
+            _ => {
+                let v = self.expr(e, scope)?;
+                Ok((0..n)
+                    .map(|i| {
+                        let dst = self.reg();
+                        self.emit(Inst::Field { dst, src: v, index: i as u32 });
+                        Write::Reg(dst)
+                    })
+                    .collect())
+            }
+        }
+    }
+
+    /// Evaluates only the fallible parts of a yielded state expression under `Yield::Flag`
+    /// (`test: None`), preserving runtime errors without allocating an unused state tuple.
+    fn eval_fallible_yield(&mut self, e: &Expr, scope: &mut Scope) -> R<()> {
+        match &e.kind {
+            ExprKind::Struct(_, fields) => {
+                for f in fields {
+                    if self.hoist.can_fail(f) {
+                        self.expr(f, scope)?;
+                    }
+                }
+                Ok(())
+            }
+            ExprKind::Update { base, updates }
+                if self.state_of(base, scope) == Some(Src::Cur)
+                    && updates
+                        .iter()
+                        .all(|(path, _)| matches!(path.as_slice(), [PathStep::Field(_)])) =>
+            {
+                for (_, value) in updates {
+                    if self.hoist.can_fail(value) {
+                        self.expr(value, scope)?;
+                    }
+                }
+                Ok(())
+            }
+            _ => {
+                self.expr(e, scope)?;
+                Ok(())
+            }
         }
     }
 
@@ -2202,7 +2312,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             Yield::Flag { reg, mark, done, test } => {
                 let reject = self.label();
                 if let Some(test) = test {
-                    let fields = self.next_fields(e, scope)?;
+                    let fields = self.probe_fields(e, scope)?;
                     match test {
                         SuccessorTest::Reaches(src) => self.different_fields(&fields, src, reject),
                         SuccessorTest::Changes | SuccessorTest::Taken => {
@@ -2215,9 +2325,11 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                             self.place(changed);
                         }
                     }
-                } else {
-                    // An error computing the successor is still an error in enabled.
+                } else if self.arms.is_some() {
                     self.expr(e, scope)?;
+                } else if self.hoist.can_fail(e) {
+                    // An error computing the successor is still an error in enabled.
+                    self.eval_fallible_yield(e, scope)?;
                 }
                 self.emit(Inst::Const { dst: reg, w: Word::TRUE });
                 self.emit(Inst::StackReset { src: mark });
@@ -2591,13 +2703,40 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         r
     }
 
+    /// Computes which bindings in `deferred` (in definition order) are transitively needed
+    /// by a root consumer identified by `root_uses`.
+    fn deferred_needed(
+        deferred: &[(LocalId, &Expr, Span)],
+        mut root_uses: impl FnMut(LocalId) -> bool,
+    ) -> Vec<bool> {
+        let mut need = vec![false; deferred.len()];
+        for i in (0..deferred.len()).rev() {
+            if root_uses(deferred[i].0) {
+                need[i] = true;
+            }
+            if need[i] {
+                let val = deferred[i].1;
+                for j in 0..i {
+                    if !need[j] && expr_mentions(val, deferred[j].0) {
+                        need[j] = true;
+                    }
+                }
+            }
+        }
+        need
+    }
+
     /// `e`, a `let` or an `if`. A block's lets nest each in the last, as an `if`'s `else if`s
     /// do, as deep as a spec writes them, deeper than wasm's stack holds in some engines
     /// (RFD0011), so down a chain of them in a loop, to the code the recursion would emit:
     /// each `if` moves its value into its register at the chain's end, the last `if` first.
+    ///
+    /// Strictly infallible costly `let` bindings are deferred across guards (`if` conditions
+    /// and short-circuit `&&`/`||`/`==>`) so they never run on branches that do not use them.
     fn chain(&mut self, e: &Expr, scope: &mut Scope) -> R<Reg> {
         // Each `if` passed: its register, the label after it, and its span.
         let mut ifs = Vec::new();
+        let mut deferred: Vec<(LocalId, &Expr, Span)> = Vec::new();
         let outer = scope.projections.len();
         let mut e = e;
         while matches!(e.kind, ExprKind::Let { .. } | ExprKind::If { .. }) {
@@ -2605,11 +2744,58 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             self.span = e.span;
             match &e.kind {
                 ExprKind::Let { local, value, body } => {
-                    let bind = self.bind_value(value, scope)?;
-                    scope.set(*local, bind);
+                    if !deferred.is_empty() {
+                        let need = Self::deferred_needed(&deferred, |l| expr_mentions(value, l));
+                        let mut keep = Vec::new();
+                        for (item, needed) in deferred.into_iter().zip(need) {
+                            if needed {
+                                self.span = item.2;
+                                let bind = self.bind_value(item.1, scope)?;
+                                scope.set(item.0, bind);
+                            } else {
+                                keep.push(item);
+                            }
+                        }
+                        deferred = keep;
+                        self.span = e.span;
+                    }
+                    if self.arms.is_none()
+                        && self.state_of(value, scope).is_none()
+                        && self.state_field_of(value, scope).is_none()
+                        && self.costly(value)
+                        && !self.hoist.can_fail(value)
+                    {
+                        deferred.push((*local, value, e.span));
+                    } else {
+                        let bind = self.bind_value(value, scope)?;
+                        scope.set(*local, bind);
+                    }
                     e = body;
                 }
                 ExprKind::If { cond, then, otherwise } => {
+                    let mut then_deferred = Vec::new();
+                    if !deferred.is_empty() {
+                        let need_cond =
+                            Self::deferred_needed(&deferred, |l| expr_mentions(cond, l));
+                        let need_then =
+                            Self::deferred_needed(&deferred, |l| expr_mentions(then, l));
+                        let need_else =
+                            Self::deferred_needed(&deferred, |l| expr_mentions(otherwise, l));
+                        let mut else_deferred = Vec::new();
+                        for (i, item) in deferred.into_iter().enumerate() {
+                            if need_cond[i] || (need_then[i] && need_else[i]) {
+                                self.span = item.2;
+                                let bind = self.bind_value(item.1, scope)?;
+                                scope.set(item.0, bind);
+                            } else if need_then[i] {
+                                then_deferred.push(item);
+                            } else if need_else[i] {
+                                else_deferred.push(item);
+                            }
+                        }
+                        deferred = else_deferred;
+                        self.span = e.span;
+                    }
                     let start = self.code.insts.len();
                     let c = self.expr(cond, scope)?;
                     scope.remember_prefix(&self.code.insts[start..]);
@@ -2617,7 +2803,12 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                     let (other, end) = (self.label(), self.label());
                     self.emit(Inst::Test { cond: c, when: false, to: other });
                     self.hit(cond.span, crate::report::ArmKind::If, 0, 2);
-                    let t = self.expr(then, scope)?;
+                    let t = if then_deferred.is_empty() {
+                        self.expr(then, scope)?
+                    } else {
+                        let mut then_scope = scope.clone();
+                        self.expr_with_deferred(then, then_deferred, &mut then_scope)?
+                    };
                     self.emit(Inst::Move { dst, src: t });
                     self.emit(Inst::Jump { to: end });
                     self.place(other);
@@ -2628,7 +2819,11 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 _ => unreachable!("only a `let` or an `if` is in the chain"),
             }
         }
-        let mut value = self.expr(e, scope)?;
+        let mut value = if deferred.is_empty() {
+            self.expr(e, scope)?
+        } else {
+            self.expr_with_deferred(e, deferred, scope)?
+        };
         for (dst, end, span) in ifs.into_iter().rev() {
             self.span = span;
             self.emit(Inst::Move { dst, src: value });
@@ -2636,6 +2831,71 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             value = dst;
         }
         scope.projections.truncate(outer);
+        Ok(value)
+    }
+
+    /// Evaluates `e` with strictly infallible deferred `let` bindings, sinking them past
+    /// short-circuit `&&`/`||`/`==>` left operands that do not mention them.
+    fn expr_with_deferred(
+        &mut self,
+        mut e: &Expr,
+        mut deferred: Vec<(LocalId, &Expr, Span)>,
+        scope: &mut Scope,
+    ) -> R<Reg> {
+        let used = Self::deferred_needed(&deferred, |l| expr_mentions(e, l));
+        deferred =
+            deferred.into_iter().zip(used).filter_map(|(item, u)| u.then_some(item)).collect();
+        let mut guards: Vec<(Reg, Label, Span)> = Vec::new();
+        while !deferred.is_empty()
+            && let ExprKind::Binary(op @ (BinOp::And | BinOp::Or | BinOp::Implies), lhs, rhs) =
+                &e.kind
+        {
+            let need_lhs = Self::deferred_needed(&deferred, |l| expr_mentions(lhs, l));
+            let mut rhs_deferred = Vec::new();
+            for (item, needed) in deferred.into_iter().zip(need_lhs) {
+                if needed {
+                    let saved = std::mem::replace(&mut self.span, item.2);
+                    let bind = self.bind_value(item.1, scope)?;
+                    self.span = saved;
+                    scope.set(item.0, bind);
+                } else {
+                    rhs_deferred.push(item);
+                }
+            }
+            if rhs_deferred.is_empty() {
+                deferred = rhs_deferred;
+                break;
+            }
+            let (when, short_val) = match op {
+                BinOp::And => (false, false),
+                BinOp::Or => (true, true),
+                BinOp::Implies => (false, true),
+                _ => unreachable!("short-circuit op"),
+            };
+            let saved = std::mem::replace(&mut self.span, e.span);
+            let x = self.expr(lhs, scope)?;
+            let dst = self.fresh(Word::bool(short_val));
+            let end = self.label();
+            self.emit(Inst::Test { cond: x, when, to: end });
+            self.span = saved;
+            guards.push((dst, end, e.span));
+            deferred = rhs_deferred;
+            e = rhs;
+        }
+        for item in deferred {
+            let saved = std::mem::replace(&mut self.span, item.2);
+            let bind = self.bind_value(item.1, scope)?;
+            self.span = saved;
+            scope.set(item.0, bind);
+        }
+        let mut value = self.expr(e, scope)?;
+        for (dst, end, span) in guards.into_iter().rev() {
+            let saved = std::mem::replace(&mut self.span, span);
+            self.emit(Inst::Move { dst, src: value });
+            self.place(end);
+            self.span = saved;
+            value = dst;
+        }
         Ok(value)
     }
 
