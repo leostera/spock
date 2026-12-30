@@ -577,7 +577,73 @@ impl Solver {
     }
 
     fn unify_field(&mut self, slot: &Ty, value: &Ty, env: &mut TypeEnv) -> Ty {
-        self.field_join(slot, value, env).unwrap_or_else(|| self.unify(slot, value))
+        self.field_join(slot, value, env)
+            .or_else(|| self.scalar_sum_join(slot, value, env))
+            .unwrap_or_else(|| self.unify(slot, value))
+    }
+
+    // Widen a record field or helper parameter to a disjoint sum when concrete
+    // scalar values of distinct TLA+ kinds (e.g. String vs Atom, or String vs Int)
+    // flow into the same slot.
+    fn scalar_sum_join(&mut self, slot: &Ty, value: &Ty, env: &mut TypeEnv) -> Option<Ty> {
+        if self.pass == 0 {
+            return None;
+        }
+        let Ty::Var(id) = slot else { return None };
+        let old = self.resolve_head(slot);
+        let next = self.resolve_head(value);
+        if old == next {
+            return None;
+        }
+        let norm = |t: &Ty| -> Option<Ty> {
+            match t {
+                Ty::Str | Ty::Atom(_) | Ty::Sum(_) => Some(t.clone()),
+                Ty::Int | Ty::Nat | Ty::Range { .. } => Some(Ty::Int),
+                _ => None,
+            }
+        };
+        let n_old = norm(&old)?;
+        let n_next = norm(&next)?;
+        if n_old == n_next {
+            return None;
+        }
+        let parts = sum_parts(&n_old, &n_next, env);
+        let mut saw_str = false;
+        let mut saw_int = false;
+        let mut saw_atom = false;
+        let mut kinds = 0usize;
+        for ty in &parts {
+            match ty {
+                Ty::Str if !saw_str => {
+                    saw_str = true;
+                    kinds += 1;
+                }
+                Ty::Int if !saw_int => {
+                    saw_int = true;
+                    kinds += 1;
+                }
+                Ty::Atom(_) if !saw_atom => {
+                    saw_atom = true;
+                    kinds += 1;
+                }
+                _ => return None,
+            }
+        }
+        if kinds < 2 {
+            return None;
+        }
+        let result = find_or_create_sum_from_parts(parts, "field", env);
+        if let Ty::Sum(wider) = &result {
+            for t in [&n_old, &n_next] {
+                if let Ty::Sum(n) = t
+                    && n != wider
+                {
+                    self.field_supersets.entry(n.clone()).or_default().insert(wider.clone());
+                }
+            }
+        }
+        self.bind(*id, result.clone());
+        Some(result)
     }
 
     // A record field can hold an ordinary model value or a nested
@@ -4403,8 +4469,12 @@ fn infer_expr(
                                     && !matches!(solver.resolve_head(at), Ty::Option(_))
                                     && !matches!(args.get(i).map(|e| &e.kind), Some(ExprKind::Ident(n)) if env.sentinels.contains_key(n))
                                 {
-                                    solver.unify(&pt_in, at);
+                                    if solver.scalar_sum_join(&pt_in, at, env).is_none() {
+                                        solver.unify(&pt_in, at);
+                                    }
                                     solver.resolve(pt)
+                                } else if let Some(joined) = solver.scalar_sum_join(pt, at, env) {
+                                    joined
                                 } else {
                                     solver.unify(pt, at)
                                 };
@@ -5057,6 +5127,7 @@ fn infer_expr(
             let bt = infer_expr(base, locals, defs, op_sigs, var_set, env, solver);
             for upd in updates {
                 let mut cur = solver.resolve(&bt);
+                let mut last_was_field = false;
                 for (index, step) in upd.path.iter().enumerate() {
                     // A record field can itself be a type variable bound
                     // to a record. Follow that binding on the next path step.
@@ -5071,6 +5142,21 @@ fn infer_expr(
                             let v = solver.fresh();
                             if let Ty::Seq(inner) = cur {
                                 cur = *inner;
+                            } else if let Ty::Struct(sn) = &cur
+                                && args.len() == 1
+                                && let ExprKind::Str(f) = &args[0].kind
+                                && let Some(sd) = env.structs.get(sn)
+                                && let Some((_, ft)) = sd.fields.iter().find(|(kf, _)| kf == f)
+                            {
+                                if index + 1 == upd.path.len() {
+                                    solver
+                                        .updated_fields
+                                        .entry(sn.clone())
+                                        .or_default()
+                                        .insert(f.clone());
+                                    last_was_field = true;
+                                }
+                                cur = ft.clone();
                             } else if let Ty::Tuple(fields) = &cur
                                 && args.len() == 1
                                 && !fields.is_empty()
@@ -5096,6 +5182,9 @@ fn infer_expr(
                             }
                         }
                         ExceptStep::Field(f) => {
+                            if index + 1 == upd.path.len() {
+                                last_was_field = true;
+                            }
                             if let Ty::Sum(name) = &cur
                                 && let Some(sum) = env.sums.get(name)
                             {
@@ -5140,13 +5229,13 @@ fn infer_expr(
                     && !matches!(solver.resolve_head(&vt), Ty::Option(_))
                     && !matches!(&upd.value.kind, ExprKind::Ident(n) if env.sentinels.contains_key(n))
                 {
-                    if matches!(upd.path.last(), Some(ExceptStep::Field(_))) {
+                    if last_was_field {
                         solver.unify_field(&cur_in, &vt, env);
                     } else {
                         solver.unify(&cur_in, &vt);
                     }
                     solver.resolve(&cur)
-                } else if matches!(upd.path.last(), Some(ExceptStep::Field(_))) {
+                } else if last_was_field {
                     solver.unify_field(&cur, &vt, env)
                 } else {
                     solver.unify(&cur, &vt)
