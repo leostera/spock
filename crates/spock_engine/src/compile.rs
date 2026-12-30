@@ -11018,4 +11018,82 @@ mod tests {
         assert!(diff_iter.iter().any(|i| matches!(i, Inst::Op2 { op: Op2::Diff, .. })));
         assert!(!diff_iter.iter().any(|i| matches!(i, Inst::Op2 { op: Op2::In, .. })));
     }
+
+    #[test]
+    fn pascal_rank_interval_exact_and_overflow_safe() {
+        assert_eq!(pascal_rank_interval(0, 0, 0), Some((0, 1)));
+        assert_eq!(pascal_rank_interval(0, 1, 0), Some((0, 0)));
+        assert_eq!(pascal_rank_interval(10, 8, 8), Some((968, 1013)));
+        assert_eq!(pascal_rank_interval(20, 2, 2), Some((21, 211)));
+        assert_eq!(pascal_rank_interval(5, 3, 2), Some((0, 0)));
+        assert_eq!(pascal_rank_interval(5, 6, 10), Some((0, 0)));
+        assert_eq!(pascal_rank_interval(5, 0, 100), Some((0, 32)));
+        assert_eq!(pascal_rank_interval(5, 1, 100), Some((1, 32)));
+        assert_eq!(pascal_rank_interval(54, 0, 54), Some((0, 1u64 << 54)));
+        assert_eq!(pascal_rank_interval(55, 0, 55), None);
+    }
+
+    #[test]
+    fn lazy_domains_emit_expected_zero_opcode_bytecode() {
+        // 1. Domain::Type(Range) -> IterRange, Domain::Type(Set<0..18>) -> IterSubsets.
+        let src_types = r#"
+            type BigR = 0..=10000;
+            type Elem = 0..18;
+            struct State { x: BigR, s: Set<Elem> }
+            impl State {
+                action init() -> State { State { x: 0, s: {} } }
+                action next(self) -> State {
+                    any x: BigR {
+                        require x == 0;
+                        any s: Set<Elem> {
+                            require s.len() == 2;
+                            Self { x, s }
+                        }
+                    }
+                }
+            }
+            model m { init = State::init; next = State::next; }
+        "#;
+        let prog = spock_types::load("lazy.spock", src_types, Some("m")).expect("spec loads");
+        let store = Store::new(12, 1);
+        let mut heap = Heap::new(store.writer(0));
+        let compiled = compile(&prog, &[], &[], &mut heap, Backend::Vm).expect("spec compiles");
+        let iter_ranges =
+            compiled.code.insts.iter().filter(|i| matches!(i, Inst::IterRange { .. })).count();
+        assert!(iter_ranges >= 2, "expected IterRange for both BigR and Pascal Set<Elem>");
+        assert!(
+            !compiled.code.insts.iter().any(|i| matches!(i, Inst::IterSubsets { .. })),
+            "constant Pascal Set<Elem> with s.len() == 2 should slice via IterRange"
+        );
+
+        // 2. Deep 12-level EXCEPT chain stays slotted (CopyField + PutSlot, zero Op3::Put).
+        let src_except = r#"
+            type K = 0..12;
+            struct State { m: Map<K, Int> }
+            impl State {
+                action init() -> State { State { m: { k -> 0 for k: K } } }
+                action next(self) -> State {
+                    Self {
+                        ..self,
+                        m: self.m
+                            .update(0, 1).update(1, 2).update(2, 3).update(3, 4)
+                            .update(4, 5).update(5, 6).update(6, 7).update(7, 8)
+                            .update(8, 9).update(9, 10).update(10, 11).update(11, 12),
+                    }
+                }
+            }
+            model m { init = State::init; next = State::next; }
+        "#;
+        let prog_e = spock_types::load("except12.spock", src_except, Some("m")).expect("loads");
+        let store_e = Store::new(12, 1);
+        let mut heap_e = Heap::new(store_e.writer(0));
+        let comp_e = compile(&prog_e, &[], &[], &mut heap_e, Backend::Vm).expect("compiles");
+        assert!(comp_e.code.insts.iter().any(|i| matches!(i, Inst::CopyField { .. })));
+        let puts = comp_e.code.insts.iter().filter(|i| matches!(i, Inst::PutSlot { .. })).count();
+        assert_eq!(puts, 12);
+        assert!(
+            !comp_e.code.insts.iter().any(|i| matches!(i, Inst::Op3 { op: Op3::Put, .. })),
+            "12-level EXCEPT chain should stay slotted without heap Op3::Put"
+        );
+    }
 }
