@@ -48,6 +48,24 @@ spock diff --base HEAD~1 --json
   and deterministic side-A-first error precedence; pass `--workers 1` for strictly sequential
   exploration on the current thread.
 - `--quiet` — suppress human output and report only via exit code.
+- `--no-cache` — bypass the content-addressed TLA+/Quint migration cache (disables both cache
+  reads and writes; can also be enabled via `SPOCK_NO_CACHE=1`).
+
+### Migration cache and timings
+
+When either side is a TLA+ (`.tla` + `.cfg`) or Quint (`.qnt`) specification, `spock diff`
+caches the migrated `.spock` output in a content-addressed `spock_cache` store under
+`<cache-root>/migrate/v1` (respecting `SPOCK_CACHE_DIR`, keyed by mode, running binary
+`BuildId`, source path/git ref, migration options, and BLAKE3 content digests). Every cache hit
+serially verifies the content digests of the root file and all transitively read dependencies
+(`EXTENDS`, `INSTANCE`, `.cfg`, Quint `from "..."` imports), the continued absence of every
+negative resolution probe (earlier search-directory shadowing), and directory listings when
+module search scans a directory. Corrupted or unreadable cache entries fall back silently to a
+fresh migration.
+
+Set `SPOCK_TIMINGS=1` to print per-phase timings (migration cache hit/miss time, lowering, side
+A/B exploration, comparison, and total wall time) on `stderr` without modifying `stdout` (so
+`--json` remains valid NDJSON).
 
 ## Verdicts and exit codes
 
@@ -183,9 +201,9 @@ solvers:
 When running `spock mcp`, agents can call `spock_diff` with either:
 
 - Pair mode: `{ "a": "old.spock", "b": "new.spock" }` (plus optional `a_cfg`, `b_cfg`,
-  `model`, `max_states`, `depth`, `structural`, `workers`), or
+  `model`, `max_states`, `depth`, `structural`, `workers`, `no_cache`), or
 - Git mode: `{}` (plus optional `base`, `model`, `max_states`, `depth`, `structural`,
-  `workers`).
+  `workers`, `no_cache`).
 
 For the complete formal contract and JSON schema, see
 [RFD0028](https://github.com/leostera/spock/blob/main/docs/rfds/RFD0028-diff.md).

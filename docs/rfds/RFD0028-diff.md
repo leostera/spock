@@ -71,6 +71,15 @@ spock diff [OPTIONS] [ARGS...]
 | `--structural` | off | Compute structural diff only; skip behavioural exploration (verdict is `unknown`). |
 | `--workers <N>` | `$SPOCK_WORKERS` else per-core | Worker thread budget (`>= 1`). With `>= 2`, explores side A and side B concurrently (preserving byte-identical JSON and A-first error precedence); `1` runs strictly sequentially. |
 | `--quiet` | off | Suppress human-readable output; exit code still reflects the worst verdict. |
+| `--no-cache` | off | Bypass the on-disk TLA+/Quint migration cache (disables reads and writes; also controlled by `SPOCK_NO_CACHE=1`). |
+
+Environment variables:
+
+- `SPOCK_CACHE_DIR` — overrides the base cache directory (`<dir>/migrate/v1`).
+- `SPOCK_NO_CACHE=1` — equivalent to `--no-cache`.
+- `SPOCK_TIMINGS=1` — emits per-phase timings (migration cache hit/miss, lowering, side A/B
+  exploration, comparison, total) on `stderr`, leaving `stdout` untouched so `--json` stays pure
+  NDJSON.
 
 ### Exit codes
 
@@ -149,11 +158,25 @@ under a `std::thread::scope` barrier. Results are joined and inspected in strict
 so verdicts, notes, witnesses, and error precedence remain byte-identical to `--workers 1`
 regardless of thread completion order.
 
-### TLA+ lowering
+### TLA+ and Quint lowering (migration cache)
 
-Any `.tla` side is lowered through `spock_migrate::migrate_file` (or `migrate_str` in git mode)
-with its explicit or sibling `.cfg` file, producing `.spock` source that is then parsed,
-typechecked, and explored identically to native `.spock` specs.
+Any `.tla` or `.qnt` side is lowered through `spock_migrate::migrate_file_with_observer` (or
+`migrate_str` in git mode) with its explicit or sibling `.cfg` file, producing `.spock` source
+that is then parsed, typechecked, and explored identically to native `.spock` specs.
+
+Migrated outputs (including exact `typecheck_errors`, diagnostics, and optimization metadata)
+are cached in a content-addressed `spock_cache` store under `<cache-root>/migrate/v1` unless
+`--no-cache` or `SPOCK_NO_CACHE=1` is set:
+
+- Cache keys discriminate disk mode vs git mode and incorporate the running binary's
+  `BuildId`, source path (and git revision in git mode), migration options, and BLAKE3 content
+  digests.
+- Disk-mode cache hits verify a serial content-digest manifest covering the root spec, `.cfg`,
+  all transitively read `EXTENDS`/`INSTANCE`/Quint import dependencies, negative candidate
+  probes (preventing stale hits when a shadowing module appears in an earlier search directory),
+  and scanned directory listings.
+- Store commits are guarded by a short-lived advisory file lock around atomic temp+rename
+  writes; missing, corrupt, or truncated entries always degrade silently to a cache miss.
 
 ### Decision pipeline and verification
 
@@ -248,5 +271,5 @@ typechecked, and explored identically to native `.spock` specs.
 
 `spock mcp` exposes the `spock_diff` tool supporting both pair mode (`a`, optional `a_cfg`, `b`,
 optional `b_cfg`) and git mode (omitting `a` and `b`, with optional `base`), plus `model`,
-`max_states`, `depth`, `structural`, and `workers`. All file paths enforce the MCP server's
+`max_states`, `depth`, `structural`, `workers`, and `no_cache`. All file paths enforce the MCP server's
 workspace-root containment policy.
