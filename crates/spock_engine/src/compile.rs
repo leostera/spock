@@ -558,6 +558,53 @@ fn rebuild_and(conjuncts: &[&Expr]) -> Option<Expr> {
     Some(acc)
 }
 
+/// Extracted guard on a map variable `f` bound to `maps(K, V)`.
+enum MapGuard<'e> {
+    /// `all k in K { f[k] == v }` (uniform across all keys).
+    UniformEq(&'e Expr),
+    /// `all k in K { f[k] != v }` (uniform across all keys).
+    UniformNe(&'e Expr),
+    /// `all k in K { f[k] in S }` (uniform across all keys).
+    UniformIn(&'e Expr),
+    /// `all k in K { !(f[k] in S) }` (uniform across all keys).
+    UniformNotIn(&'e Expr),
+    /// `all k in K { P(f[k]) }` with `f[k]` replaced by `Local(f_local)`.
+    UniformPred(LocalId, Expr),
+    /// `all k in K { P(k, f[k]) }` with `f[k]` replaced by `Local(f_local)`.
+    PerKeyPred(LocalId, LocalId, Expr),
+    /// `f[k] == v` (with span of `f[k]` for `"the key isn't in the map"`).
+    PointEq(&'e Expr, &'e Expr, Span),
+    /// `f[k] != v`.
+    PointNe(&'e Expr, &'e Expr, Span),
+    /// `f[k] in S`.
+    PointIn(&'e Expr, &'e Expr, Span),
+    /// `!(f[k] in S)`.
+    PointNotIn(&'e Expr, &'e Expr, Span),
+}
+
+impl MapGuard<'_> {
+    fn is_point(&self) -> bool {
+        matches!(
+            self,
+            MapGuard::PointEq(..)
+                | MapGuard::PointNe(..)
+                | MapGuard::PointIn(..)
+                | MapGuard::PointNotIn(..)
+        )
+    }
+
+    fn is_uniform(&self) -> bool {
+        matches!(
+            self,
+            MapGuard::UniformEq(_)
+                | MapGuard::UniformNe(_)
+                | MapGuard::UniformIn(_)
+                | MapGuard::UniformNotIn(_)
+                | MapGuard::UniformPred(..)
+        )
+    }
+}
+
 /// How the next state gets a field.
 #[derive(Clone, Copy)]
 enum Write {
@@ -2069,6 +2116,30 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                         },
                     );
                 }
+                if let Some((keys_expr, vals_expr, maps_span)) = maps_domain_args(domain)
+                    && let Some((guards, rest)) =
+                        self.extract_map_guards_step(*local, keys_expr, then)
+                {
+                    let split = self.splits.then(|| (it, self.has_choice(&rest)));
+                    let defer_map = matches!(y, Yield::Emit)
+                        && only_stored_in_slotted_fields(&rest, *local, &self.code.layout);
+                    return self.each_bind_maps_narrowed(
+                        keys_expr,
+                        vals_expr,
+                        maps_span,
+                        &guards,
+                        scope,
+                        split,
+                        defer_map,
+                        |c, scope, bind| {
+                            c.loops.push(it);
+                            scope.set_at(*local, bind, c.loops.len() as u32);
+                            c.step(&rest, scope, y)?;
+                            c.loops.pop();
+                            Ok(())
+                        },
+                    );
+                }
                 let split = self.splits.then(|| (it, self.has_choice(then)));
                 let defer_map = matches!(y, Yield::Emit)
                     && matches!(domain, Domain::Set(s) if matches!(s.kind, ExprKind::Builtin(Builtin::Maps, _)))
@@ -2263,6 +2334,20 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             let res = self.action_body(action, &mut inner, y, inner_floor);
             self.actions.pop();
             return res;
+        }
+        // Fuse `let s = State::init(); require P(s.field); s` directly into a single-yield
+        // callee when all struct fields are infallible, enabling domain narrowing on `s.field`.
+        if args.is_empty() {
+            let body = self.body(action);
+            if let Some((fused, extra_locals)) =
+                self.try_fuse_bind_post_guards(local, then, &body, a.locals.len())
+            {
+                let mut fused_scope = Scope::new(a.locals.len() + extra_locals);
+                self.actions.push(Frame { action, args: Vec::new(), names: false });
+                let res = self.step(&fused, &mut fused_scope, y);
+                self.actions.pop();
+                return res;
+            }
         }
         let reg = self.reg();
         let (rest, over) = (self.label(), self.label());
@@ -2532,9 +2617,17 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             return Ok(vec![Write::Copy; n]);
         }
         match &e.kind {
-            ExprKind::Struct(_, fields) => {
-                fields.iter().enumerate().map(|(i, f)| self.field_write(i, f, scope)).collect()
-            }
+            ExprKind::Struct(_, fields) => fields
+                .iter()
+                .enumerate()
+                .map(|(i, f)| {
+                    let mut w = Write::Copy;
+                    if self.try_slot_update(i, &mut w, f, scope)? {
+                        return Ok(w);
+                    }
+                    self.field_write(i, f, scope)
+                })
+                .collect(),
             ExprKind::Update { base, updates } if self.state_of(base, scope) == Some(Src::Cur) => {
                 let mut fields = vec![Write::Copy; n];
                 for (path, value) in updates {
@@ -2623,67 +2716,145 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
 
     /// Returns whether `e` is a chain of `Map::update` / `let` / `if` / non-recursive helper
     /// calls rooted at `active_src`'s slotted map field `i` (so it can be emitted in-place with
-    /// `CopyField` + `PutSlot` and zero heap map allocation).
+    /// `CopyField` + `PutSlot` and zero heap map allocation). Unrolls `Update` and `Let` chains
+    /// iteratively so deep multi-`EXCEPT` chains (`> 8` levels) stay slotted without blowing
+    /// the compiler stack, while enforcing strict linearity on `Src::Next` aliases.
     fn can_slot_update(
         &self,
         i: usize,
         e: &Expr,
         scope: &Scope,
         active_src: Src,
-        depth: usize,
+        branch_depth: usize,
+        budget: &mut usize,
     ) -> bool {
-        if depth > 8 {
+        const MAX_SLOT_BRANCH_DEPTH: usize = 64;
+        if branch_depth > MAX_SLOT_BRANCH_DEPTH || *budget == 0 {
             return false;
         }
-        if self.state_field_of(e, scope) == Some((active_src, i as u32)) {
-            return true;
-        }
-        match &e.kind {
-            ExprKind::Update { base, updates } => {
-                !updates.is_empty()
-                    && updates
-                        .iter()
-                        .all(|(path, _)| matches!(path.first(), Some(PathStep::Index(_))))
-                    && self.can_slot_update(i, base, scope, active_src, depth + 1)
+        let field = i as u32;
+        let mut cur = e;
+        let mut cur_scope = scope.clone();
+        let mut cur_src = active_src;
+        loop {
+            if *budget == 0 {
+                return false;
             }
-            ExprKind::Let { local, value, body } => {
-                if self.can_slot_update(i, value, scope, active_src, depth + 1) {
-                    let mut inner = scope.clone();
-                    inner.set(*local, Bind::StateField(Src::Next, i as u32));
-                    self.can_slot_update(i, body, &inner, Src::Next, depth + 1)
-                } else {
-                    let mut inner = scope.clone();
-                    inner.locals[local.index()] = None;
-                    self.can_slot_update(i, body, &inner, active_src, depth + 1)
-                }
+            *budget -= 1;
+            if self.state_field_of(cur, &cur_scope) == Some((cur_src, field)) {
+                return true;
             }
-            ExprKind::If { then, otherwise, .. } => {
-                self.can_slot_update(i, then, scope, active_src, depth + 1)
-                    && self.can_slot_update(i, otherwise, scope, active_src, depth + 1)
-            }
-            ExprKind::Call(f, args) => {
-                let func = &self.p.fns[f.index()];
-                if func.recursive || self.inlined + depth >= MAX_INLINED {
-                    return false;
-                }
-                let mut inner = Scope::new(func.locals.len());
-                let mut has_target = false;
-                for (idx, arg) in args.iter().enumerate() {
-                    if let Some((src, fidx)) = self.state_field_of(arg, scope) {
-                        if src == active_src && fidx == i as u32 {
-                            has_target = true;
+            match &cur.kind {
+                ExprKind::Update { .. } => {
+                    let mut chain = Vec::new();
+                    let mut base = cur;
+                    while let ExprKind::Update { base: next_base, updates } = &base.kind {
+                        if updates.is_empty()
+                            || !updates
+                                .iter()
+                                .all(|(path, _)| matches!(path.first(), Some(PathStep::Index(_))))
+                        {
+                            return false;
                         }
-                        inner.set(LocalId(idx as u32), Bind::StateField(src, fidx));
-                    } else if let Some(src) = self.state_of(arg, scope) {
-                        if src == active_src {
-                            has_target = true;
-                        }
-                        inner.set(LocalId(idx as u32), Bind::State(src));
+                        chain.push(updates.as_slice());
+                        base = next_base;
                     }
+                    // When updating `Src::Next` in place, once any `PutSlot` mutates `Src::Next`,
+                    // no later update key/value in the chain may read an older `Src::Next` alias.
+                    if cur_src == Src::Next {
+                        let base_is_alias =
+                            self.state_field_of(base, &cur_scope) == Some((Src::Next, field));
+                        let mut mutated = !base_is_alias;
+                        for updates in chain.iter().rev() {
+                            for (path, value) in *updates {
+                                if mutated
+                                    && (path_mentions_next_field(path, &cur_scope, field)
+                                        || expr_mentions_next_field(value, &cur_scope, field, None))
+                                {
+                                    return false;
+                                }
+                                mutated = true;
+                            }
+                        }
+                    }
+                    cur = base;
                 }
-                has_target && self.can_slot_update(i, &func.body, &inner, active_src, depth + 1)
+                ExprKind::Let { local, value, body } => {
+                    let mut sub_budget = (*budget).min(256);
+                    if self.can_slot_update(
+                        i,
+                        value,
+                        &cur_scope,
+                        cur_src,
+                        branch_depth + 1,
+                        &mut sub_budget,
+                    ) {
+                        let pure_alias =
+                            self.state_field_of(value, &cur_scope) == Some((Src::Next, field));
+                        if cur_src == Src::Next && !pure_alias {
+                            if expr_mentions_next_field(body, &cur_scope, field, Some(*local)) {
+                                return false;
+                            }
+                            clear_next_field_aliases(&mut cur_scope, field);
+                        }
+                        cur_scope.set(*local, Bind::StateField(Src::Next, field));
+                        cur_src = Src::Next;
+                    } else {
+                        cur_scope.locals[local.index()] = None;
+                    }
+                    cur = body;
+                }
+                ExprKind::If { then, otherwise, .. } => {
+                    return self.can_slot_update(
+                        i,
+                        then,
+                        &cur_scope,
+                        cur_src,
+                        branch_depth + 1,
+                        budget,
+                    ) && self.can_slot_update(
+                        i,
+                        otherwise,
+                        &cur_scope,
+                        cur_src,
+                        branch_depth + 1,
+                        budget,
+                    );
+                }
+                ExprKind::Call(f, args) => {
+                    let func = &self.p.fns[f.index()];
+                    if func.recursive || self.inlined + branch_depth >= MAX_INLINED {
+                        return false;
+                    }
+                    let mut inner = Scope::new(func.locals.len());
+                    let mut target_count = 0usize;
+                    for (idx, arg) in args.iter().enumerate() {
+                        if let Some((src, fidx)) = self.state_field_of(arg, &cur_scope) {
+                            if src == cur_src && fidx == field {
+                                target_count += 1;
+                            }
+                            inner.set(LocalId(idx as u32), Bind::StateField(src, fidx));
+                        } else if let Some(src) = self.state_of(arg, &cur_scope) {
+                            if src == cur_src {
+                                target_count += 1;
+                            }
+                            inner.set(LocalId(idx as u32), Bind::State(src));
+                        }
+                    }
+                    if target_count == 0 || (cur_src == Src::Next && target_count > 1) {
+                        return false;
+                    }
+                    return self.can_slot_update(
+                        i,
+                        &func.body,
+                        &inner,
+                        cur_src,
+                        branch_depth + 1,
+                        budget,
+                    );
+                }
+                _ => return false,
             }
-            _ => false,
         }
     }
 
@@ -2699,7 +2870,8 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         if self.code.layout.fields[i].keys.is_none() || !matches!(*write, Write::Copy) {
             return Ok(false);
         }
-        if !self.can_slot_update(i, e, scope, Src::Cur, 0) {
+        let mut budget = 1024;
+        if !self.can_slot_update(i, e, scope, Src::Cur, 0, &mut budget) {
             return Ok(false);
         }
         self.emit_slot_update(i, write, e, scope, Src::Cur, 0)?;
@@ -2713,79 +2885,130 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         e: &Expr,
         scope: &mut Scope,
         active_src: Src,
-        depth: usize,
+        branch_depth: usize,
     ) -> R<()> {
-        if self.state_field_of(e, scope) == Some((active_src, i as u32)) {
-            return Ok(());
-        }
-        match &e.kind {
-            ExprKind::Update { base, updates } => {
-                self.emit_slot_update(i, write, base, scope, active_src, depth + 1)?;
-                let ty = self.p.state_fields()[i].ty;
-                let Type::Map(_, vty) = *self.p.ty(ty) else {
-                    unreachable!("slotted field is a map");
-                };
-                let field = i as u32;
-                for (path, value) in updates {
-                    let Some((PathStep::Index(key), rest)) = path.split_first() else {
-                        unreachable!("checked by can_slot_update");
+        let field = i as u32;
+        let mut cur = e;
+        let mut cur_scope = scope.clone();
+        let mut cur_src = active_src;
+        loop {
+            if self.state_field_of(cur, &cur_scope) == Some((cur_src, field)) {
+                return Ok(());
+            }
+            match &cur.kind {
+                ExprKind::Update { .. } => {
+                    let mut chain = Vec::new();
+                    let mut base = cur;
+                    while let ExprKind::Update { base: next_base, updates } = &base.kind {
+                        chain.push(updates.as_slice());
+                        base = next_base;
+                    }
+                    self.emit_slot_update(i, write, base, &mut cur_scope, cur_src, branch_depth)?;
+                    let ty = self.p.state_fields()[i].ty;
+                    let Type::Map(_, vty) = *self.p.ty(ty) else {
+                        unreachable!("slotted field is a map");
                     };
-                    self.start_field(i, write);
-                    let key = self.expr(key, scope)?;
-                    let src = if rest.is_empty() {
-                        self.expr(value, scope)?
+                    for updates in chain.into_iter().rev() {
+                        for (path, value) in updates {
+                            let Some((PathStep::Index(key), rest)) = path.split_first() else {
+                                unreachable!("checked by can_slot_update");
+                            };
+                            self.start_field(i, write);
+                            let key = self.expr(key, &mut cur_scope)?;
+                            let src = if rest.is_empty() {
+                                self.expr(value, &mut cur_scope)?
+                            } else {
+                                let entry = self.reg();
+                                self.emit(Inst::GetSlot { dst: entry, src: Src::Next, field, key });
+                                self.update_path(entry, vty, rest, value, &mut cur_scope)?
+                            };
+                            self.emit(Inst::PutSlot { field, key, src });
+                        }
+                    }
+                    return Ok(());
+                }
+                ExprKind::Let { local, value, body } => {
+                    let mut budget = 256;
+                    if self.can_slot_update(
+                        i,
+                        value,
+                        &cur_scope,
+                        cur_src,
+                        branch_depth + 1,
+                        &mut budget,
+                    ) {
+                        let pure_alias =
+                            self.state_field_of(value, &cur_scope) == Some((Src::Next, field));
+                        self.start_field(i, write);
+                        self.emit_slot_update(
+                            i,
+                            write,
+                            value,
+                            &mut cur_scope,
+                            cur_src,
+                            branch_depth + 1,
+                        )?;
+                        if cur_src == Src::Next && !pure_alias {
+                            clear_next_field_aliases(&mut cur_scope, field);
+                        }
+                        cur_scope.set(*local, Bind::StateField(Src::Next, field));
+                        cur_src = Src::Next;
                     } else {
-                        let entry = self.reg();
-                        self.emit(Inst::GetSlot { dst: entry, src: Src::Next, field, key });
-                        self.update_path(entry, vty, rest, value, scope)?
-                    };
-                    self.emit(Inst::PutSlot { field, key, src });
+                        let bind = self.bind_value(value, &mut cur_scope)?;
+                        cur_scope.set(*local, bind);
+                    }
+                    cur = body;
                 }
-                Ok(())
-            }
-            ExprKind::Let { local, value, body } => {
-                if self.can_slot_update(i, value, scope, active_src, depth + 1) {
+                ExprKind::If { cond, then, otherwise } => {
                     self.start_field(i, write);
-                    self.emit_slot_update(i, write, value, scope, active_src, depth + 1)?;
-                    let mut inner = scope.clone();
-                    inner.set(*local, Bind::StateField(Src::Next, i as u32));
-                    self.emit_slot_update(i, write, body, &mut inner, Src::Next, depth + 1)
-                } else {
-                    let bind = self.bind_value(value, scope)?;
-                    let mut inner = scope.clone();
-                    inner.set(*local, bind);
-                    self.emit_slot_update(i, write, body, &mut inner, active_src, depth + 1)
+                    let c = self.expr(cond, &mut cur_scope)?;
+                    let else_l = self.label();
+                    let done = self.label();
+                    self.emit(Inst::Test { cond: c, when: false, to: else_l });
+                    let mut then_scope = cur_scope.clone();
+                    self.emit_slot_update(
+                        i,
+                        write,
+                        then,
+                        &mut then_scope,
+                        cur_src,
+                        branch_depth + 1,
+                    )?;
+                    self.emit(Inst::Jump { to: done });
+                    self.place(else_l);
+                    let mut else_scope = cur_scope;
+                    self.emit_slot_update(
+                        i,
+                        write,
+                        otherwise,
+                        &mut else_scope,
+                        cur_src,
+                        branch_depth + 1,
+                    )?;
+                    self.place(done);
+                    return Ok(());
                 }
-            }
-            ExprKind::If { cond, then, otherwise } => {
-                self.start_field(i, write);
-                let c = self.expr(cond, scope)?;
-                let else_l = self.label();
-                let done = self.label();
-                self.emit(Inst::Test { cond: c, when: false, to: else_l });
-                let mut then_scope = scope.clone();
-                self.emit_slot_update(i, write, then, &mut then_scope, active_src, depth + 1)?;
-                self.emit(Inst::Jump { to: done });
-                self.place(else_l);
-                let mut else_scope = scope.clone();
-                self.emit_slot_update(i, write, otherwise, &mut else_scope, active_src, depth + 1)?;
-                self.place(done);
-                Ok(())
-            }
-            ExprKind::Call(f, args) => {
-                let func = &self.p.fns[f.index()];
-                let mut inner = Scope::new(func.locals.len());
-                for (idx, arg) in args.iter().enumerate() {
-                    let bind = self.bind_value(arg, scope)?;
-                    inner.set(LocalId(idx as u32), bind);
+                ExprKind::Call(f, args) => {
+                    let func = &self.p.fns[f.index()];
+                    let mut inner = Scope::new(func.locals.len());
+                    for (idx, arg) in args.iter().enumerate() {
+                        let bind = self.bind_value(arg, &mut cur_scope)?;
+                        inner.set(LocalId(idx as u32), bind);
+                    }
+                    self.inlined += 1;
+                    let res = self.emit_slot_update(
+                        i,
+                        write,
+                        &func.body,
+                        &mut inner,
+                        cur_src,
+                        branch_depth + 1,
+                    );
+                    self.inlined -= 1;
+                    return res;
                 }
-                self.inlined += 1;
-                let res =
-                    self.emit_slot_update(i, write, &func.body, &mut inner, active_src, depth + 1);
-                self.inlined -= 1;
-                res
+                _ => unreachable!("checked by can_slot_update"),
             }
-            _ => unreachable!("checked by can_slot_update"),
         }
     }
 
@@ -3329,6 +3552,39 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                     self.place(out);
                     return Ok(dst);
                 }
+                if binders.len() == 1
+                    && let Some((keys_expr, vals_expr, maps_span)) = maps_domain_args(&binders[0].1)
+                    && let Some((guards, rem_body)) =
+                        self.extract_map_guards_quant(exists, binders[0].0, keys_expr, body)
+                {
+                    let local = binders[0].0;
+                    self.each_bind_maps_narrowed(
+                        keys_expr,
+                        vals_expr,
+                        maps_span,
+                        &guards,
+                        scope,
+                        None,
+                        false,
+                        |c, scope, bind| {
+                            scope.set(local, bind);
+                            if let Some(rem) = &rem_body {
+                                let b = c.expr(rem, scope)?;
+                                let skip = c.label();
+                                c.emit(Inst::Test { cond: b, when: !exists, to: skip });
+                                c.emit(Inst::Const { dst, w: Word::bool(exists) });
+                                c.emit(Inst::Jump { to: out });
+                                c.place(skip);
+                            } else {
+                                c.emit(Inst::Const { dst, w: Word::bool(exists) });
+                                c.emit(Inst::Jump { to: out });
+                            }
+                            Ok(())
+                        },
+                    )?;
+                    self.place(out);
+                    return Ok(dst);
+                }
                 // A domain is evaluated in full before the quantifier starts.
                 // A failing body or dependent domain also observes canonical set order.
                 let ordered = self.hoist.can_fail(body)
@@ -3392,6 +3648,37 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                         }
                         Ok(())
                     })?;
+                } else if let Some((keys_expr, vals_expr, maps_span)) = maps_domain_args(domain)
+                    && let Some((guards, rem_body)) =
+                        self.extract_map_guards_expr(*local, keys_expr, body)
+                {
+                    self.each_bind_maps_narrowed(
+                        keys_expr,
+                        vals_expr,
+                        maps_span,
+                        &guards,
+                        scope,
+                        None,
+                        false,
+                        |c, scope, bind| {
+                            let Bind::Reg(elem) = bind else {
+                                unreachable!("non-deferred maps loop binds a register");
+                            };
+                            scope.set(*local, Bind::Reg(elem));
+                            if let Some(rem) = &rem_body {
+                                let b = c.expr(rem, scope)?;
+                                let skip = c.label();
+                                c.emit(Inst::Test { cond: b, when: false, to: skip });
+                                c.emit(Inst::Move { dst, src: elem });
+                                c.emit(Inst::Jump { to: found });
+                                c.place(skip);
+                            } else {
+                                c.emit(Inst::Move { dst, src: elem });
+                                c.emit(Inst::Jump { to: found });
+                            }
+                            Ok(())
+                        },
+                    )?;
                 } else {
                     self.each(domain, scope, |c, scope, elem| {
                         scope.set(*local, Bind::Reg(elem));
@@ -3467,6 +3754,34 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                         c.place(skip);
                         Ok(())
                     })?;
+                } else if binders.len() == 1
+                    && let Some(flt) = filter.as_deref()
+                    && let Some((keys_expr, vals_expr, maps_span)) = maps_domain_args(&binders[0].1)
+                    && let Some((guards, rem_filter)) =
+                        self.extract_map_guards_expr(binders[0].0, keys_expr, flt)
+                {
+                    let local = binders[0].0;
+                    self.each_bind_maps_narrowed(
+                        keys_expr,
+                        vals_expr,
+                        maps_span,
+                        &guards,
+                        scope,
+                        None,
+                        false,
+                        |c, scope, bind| {
+                            scope.set(local, bind);
+                            let skip = c.label();
+                            if let Some(rem) = &rem_filter {
+                                let t = c.expr(rem, scope)?;
+                                c.emit(Inst::Test { cond: t, when: false, to: skip });
+                            }
+                            let v = c.expr(value, scope)?;
+                            c.emit(Inst::BuildPush { b, src: v });
+                            c.place(skip);
+                            Ok(())
+                        },
+                    )?;
                 } else {
                     let mut push_elem = |c: &mut Self, scope: &mut Scope| {
                         let skip = c.label();
@@ -7976,6 +8291,979 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         Ok(())
     }
 
+    /// Whether `q_dom` statically denotes the exact same finite key set as `keys_expr`.
+    fn same_key_domain(&mut self, keys_expr: &Expr, q_dom: &Domain) -> bool {
+        match q_dom {
+            Domain::Set(q_set) => {
+                if same_simple_expr(keys_expr, q_set) {
+                    return true;
+                }
+                if let (Some(k_w), Some(q_w)) =
+                    (self.const_set_word(keys_expr), self.const_set_word(q_set))
+                {
+                    return k_w == q_w;
+                }
+                false
+            }
+            Domain::Type(ty) => {
+                let Some(k_w) = self.const_set_word(keys_expr) else {
+                    return false;
+                };
+                if !matches!(self.type_cardinality(*ty), Ok(n) if n <= FOLD_MAX as u64) {
+                    return false;
+                }
+                self.type_values(*ty).ok() == Some(k_w)
+            }
+        }
+    }
+
+    /// Attempts to parse a guard conjunct on map local `f_local` over `maps(keys_expr, V)`.
+    fn parse_map_guard_atom<'e>(
+        &mut self,
+        e: &'e Expr,
+        f_local: LocalId,
+        keys_expr: &Expr,
+    ) -> Option<MapGuard<'e>> {
+        let is_f_idx = |n: &'e Expr| -> Option<(&'e Expr, Span)> {
+            match &n.kind {
+                ExprKind::Index(base, key)
+                    if matches!(base.kind, ExprKind::Local(l) if l == f_local)
+                        && !expr_mentions_local(key, f_local) =>
+                {
+                    Some((key, n.span))
+                }
+                _ => None,
+            }
+        };
+        match &e.kind {
+            // `all k in K' { body }` where `K' == K` statically.
+            ExprKind::Quant { exists: false, binders, body } if binders.len() == 1 => {
+                let (k_local, q_dom) = &binders[0];
+                if *k_local == f_local || !self.same_key_domain(keys_expr, q_dom) {
+                    return None;
+                }
+                let is_fk = |n: &Expr| {
+                    matches!(
+                        &n.kind,
+                        ExprKind::Index(base, key)
+                            if matches!(base.kind, ExprKind::Local(fl) if fl == f_local)
+                                && matches!(key.kind, ExprKind::Local(kl) if kl == *k_local)
+                    )
+                };
+                let free_of_fk = |n: &Expr| {
+                    !expr_mentions_local(n, f_local) && !expr_mentions_local(n, *k_local)
+                };
+                // Fast O(1) uniform patterns: `f[k] == v`, `f[k] != v`, `f[k] in S`, `!(f[k] in S)`.
+                match &body.kind {
+                    ExprKind::Binary(BinOp::Eq, a, b) => {
+                        if is_fk(a) && free_of_fk(b) && self.expr_is_infallible(b) {
+                            return Some(MapGuard::UniformEq(b));
+                        }
+                        if is_fk(b) && free_of_fk(a) && self.expr_is_infallible(a) {
+                            return Some(MapGuard::UniformEq(a));
+                        }
+                    }
+                    ExprKind::Binary(BinOp::Ne, a, b) => {
+                        if is_fk(a) && free_of_fk(b) && self.expr_is_infallible(b) {
+                            return Some(MapGuard::UniformNe(b));
+                        }
+                        if is_fk(b) && free_of_fk(a) && self.expr_is_infallible(a) {
+                            return Some(MapGuard::UniformNe(a));
+                        }
+                    }
+                    ExprKind::Binary(BinOp::In, a, s)
+                        if is_fk(a) && free_of_fk(s) && self.expr_is_infallible(s) =>
+                    {
+                        return Some(MapGuard::UniformIn(s));
+                    }
+                    ExprKind::Unary(UnOp::Not, inner) => {
+                        if let ExprKind::Binary(BinOp::In, a, s) = &inner.kind
+                            && is_fk(a)
+                            && free_of_fk(s)
+                            && self.expr_is_infallible(s)
+                        {
+                            return Some(MapGuard::UniformNotIn(s));
+                        }
+                    }
+                    _ => {}
+                }
+                // General uniform or per-key infallible predicate `P(k, f[k])`:
+                // replace every `f[k]` with `Local(f_local)` and verify no bare `f` remains.
+                let (pred_expr, mentions_k) = subst_map_lookup(body, f_local, *k_local)?;
+                if !self.expr_is_infallible(&pred_expr) {
+                    return None;
+                }
+                if mentions_k {
+                    Some(MapGuard::PerKeyPred(*k_local, f_local, pred_expr))
+                } else {
+                    Some(MapGuard::UniformPred(f_local, pred_expr))
+                }
+            }
+            ExprKind::Binary(BinOp::Eq, a, b) => {
+                if let Some((k, span)) = is_f_idx(a)
+                    && !expr_mentions_local(b, f_local)
+                    && self.expr_is_infallible(k)
+                    && self.expr_is_infallible(b)
+                {
+                    return Some(MapGuard::PointEq(k, b, span));
+                }
+                if let Some((k, span)) = is_f_idx(b)
+                    && !expr_mentions_local(a, f_local)
+                    && self.expr_is_infallible(k)
+                    && self.expr_is_infallible(a)
+                {
+                    return Some(MapGuard::PointEq(k, a, span));
+                }
+                None
+            }
+            ExprKind::Binary(BinOp::Ne, a, b) => {
+                if let Some((k, span)) = is_f_idx(a)
+                    && !expr_mentions_local(b, f_local)
+                    && self.expr_is_infallible(k)
+                    && self.expr_is_infallible(b)
+                {
+                    return Some(MapGuard::PointNe(k, b, span));
+                }
+                if let Some((k, span)) = is_f_idx(b)
+                    && !expr_mentions_local(a, f_local)
+                    && self.expr_is_infallible(k)
+                    && self.expr_is_infallible(a)
+                {
+                    return Some(MapGuard::PointNe(k, a, span));
+                }
+                None
+            }
+            ExprKind::Binary(BinOp::In, a, s) => {
+                if let Some((k, span)) = is_f_idx(a)
+                    && !expr_mentions_local(s, f_local)
+                    && self.expr_is_infallible(k)
+                    && self.expr_is_infallible(s)
+                {
+                    return Some(MapGuard::PointIn(k, s, span));
+                }
+                None
+            }
+            ExprKind::Unary(UnOp::Not, inner) => {
+                if let ExprKind::Binary(BinOp::In, a, s) = &inner.kind
+                    && let Some((k, span)) = is_f_idx(a)
+                    && !expr_mentions_local(s, f_local)
+                    && self.expr_is_infallible(k)
+                    && self.expr_is_infallible(s)
+                {
+                    return Some(MapGuard::PointNotIn(k, s, span));
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn split_map_conjuncts<'e>(
+        &mut self,
+        f_local: LocalId,
+        keys_expr: &Expr,
+        conjuncts: &[&'e Expr],
+    ) -> (Vec<MapGuard<'e>>, Vec<&'e Expr>) {
+        let mut guards = Vec::new();
+        let mut remaining = Vec::new();
+        let mut stopped = false;
+        for &c in conjuncts {
+            if stopped {
+                remaining.push(c);
+                continue;
+            }
+            if let Some(g) = self.parse_map_guard_atom(c, f_local, keys_expr) {
+                // Point guards index `f[k]` and can fail with `"the key isn't in the map"` if
+                // `k ∉ K`, so never pull them past an earlier unextracted guard.
+                if !g.is_point() || remaining.is_empty() {
+                    guards.push(g);
+                    continue;
+                }
+                remaining.push(c);
+                stopped = true;
+                continue;
+            }
+            remaining.push(c);
+            if !self.expr_is_infallible(c) {
+                stopped = true;
+            }
+        }
+        (guards, remaining)
+    }
+
+    fn extract_map_guards_expr<'e>(
+        &mut self,
+        f_local: LocalId,
+        keys_expr: &Expr,
+        cond: &'e Expr,
+    ) -> Option<(Vec<MapGuard<'e>>, Option<Expr>)> {
+        let mut conjuncts = Vec::new();
+        flatten_and(cond, &mut conjuncts);
+        let (guards, remaining) = self.split_map_conjuncts(f_local, keys_expr, &conjuncts);
+        if guards.is_empty() {
+            return None;
+        }
+        Some((guards, rebuild_and(&remaining)))
+    }
+
+    fn extract_map_guards_quant<'e>(
+        &mut self,
+        exists: bool,
+        f_local: LocalId,
+        keys_expr: &Expr,
+        body: &'e Expr,
+    ) -> Option<(Vec<MapGuard<'e>>, Option<Expr>)> {
+        if exists {
+            return self.extract_map_guards_expr(f_local, keys_expr, body);
+        }
+        let mut ants = Vec::new();
+        let mut cons = body;
+        while let ExprKind::Binary(BinOp::Implies, a, b) = &cons.kind {
+            ants.push(a.as_ref());
+            cons = b.as_ref();
+        }
+        if ants.is_empty() {
+            return None;
+        }
+        let mut conjuncts = Vec::new();
+        for a in ants {
+            flatten_and(a, &mut conjuncts);
+        }
+        let (guards, remaining) = self.split_map_conjuncts(f_local, keys_expr, &conjuncts);
+        if guards.is_empty() {
+            return None;
+        }
+        let rem_body = match rebuild_and(&remaining) {
+            None => cons.clone(),
+            Some(rem_ant) => Expr {
+                kind: ExprKind::Binary(BinOp::Implies, Box::new(rem_ant), Box::new(cons.clone())),
+                ty: body.ty,
+                span: body.span,
+            },
+        };
+        Some((guards, Some(rem_body)))
+    }
+
+    fn extract_map_guards_step<'e>(
+        &mut self,
+        f_local: LocalId,
+        keys_expr: &Expr,
+        then: &'e Step,
+    ) -> Option<(Vec<MapGuard<'e>>, Step)> {
+        let mut conjuncts = Vec::new();
+        let mut cur = then;
+        while let Step::If { cond, then: next, otherwise } = cur
+            && matches!(otherwise.as_ref(), Step::Stop)
+        {
+            flatten_and(cond, &mut conjuncts);
+            cur = next;
+        }
+        let (guards, remaining) = self.split_map_conjuncts(f_local, keys_expr, &conjuncts);
+        if guards.is_empty() {
+            return None;
+        }
+        let rest = match rebuild_and(&remaining) {
+            Some(cond) => {
+                Step::If { cond, then: Box::new(cur.clone()), otherwise: Box::new(Step::Stop) }
+            }
+            None => cur.clone(),
+        };
+        Some((guards, rest))
+    }
+
+    fn emit_filter_set(
+        &mut self,
+        src_set: Reg,
+        s_dom: SetDom,
+        val_local: LocalId,
+        key_bind: Option<(LocalId, Reg)>,
+        pred: &Expr,
+        scope: &mut Scope,
+    ) -> R<Reg> {
+        let b = self.builder();
+        self.emit(Inst::BuildStart { b });
+        let fit = self.code.iters;
+        self.code.iters += 1;
+        self.emit(Inst::IterStart { it: fit, src: src_set });
+        self.hint_last(s_dom);
+        let (ftop, fdone) = (self.label(), self.label());
+        let elem = self.reg();
+        self.place(ftop);
+        self.emit(Inst::IterNext { it: fit, dst: elem, done: fdone });
+        let mut pred_scope = scope.clone();
+        if let Some((k_local, k_reg)) = key_bind {
+            pred_scope.set(k_local, Bind::Reg(k_reg));
+        }
+        pred_scope.set(val_local, Bind::Reg(elem));
+        let ok = self.expr(pred, &mut pred_scope)?;
+        let fskip = self.label();
+        self.emit(Inst::Test { cond: ok, when: false, to: fskip });
+        self.emit(Inst::BuildPush { b, src: elem });
+        self.place(fskip);
+        self.emit(Inst::Jump { to: ftop });
+        self.place(fdone);
+        let dst = self.reg();
+        self.emit(Inst::BuildFinish { b, dst, kind: Build::Set });
+        Ok(dst)
+    }
+
+    fn apply_uniform_map_guard(
+        &mut self,
+        v_cur: Reg,
+        v_dom: SetDom,
+        g: &MapGuard<'_>,
+        scope: &mut Scope,
+    ) -> R<Reg> {
+        match g {
+            MapGuard::UniformEq(v_expr) => {
+                let v = self.expr(v_expr, scope)?;
+                let has = self.op2_hint(Op2::In, v, v_cur, v_dom);
+                let dst = self.fresh(Word::EMPTY_SET);
+                let no = self.label();
+                self.emit(Inst::Test { cond: has, when: false, to: no });
+                let single = self.op2_hint(Op2::With, dst, v, v_dom);
+                self.emit(Inst::Move { dst, src: single });
+                self.place(no);
+                Ok(dst)
+            }
+            MapGuard::UniformNe(v_expr) => {
+                let v = self.expr(v_expr, scope)?;
+                Ok(self.op2_hint(Op2::Without, v_cur, v, v_dom))
+            }
+            MapGuard::UniformIn(s_expr) => {
+                let s = self.expr(s_expr, scope)?;
+                Ok(self.op2_hint(Op2::Intersect, v_cur, s, v_dom))
+            }
+            MapGuard::UniformNotIn(s_expr) => {
+                let s = self.expr(s_expr, scope)?;
+                Ok(self.op2_hint(Op2::Diff, v_cur, s, v_dom))
+            }
+            MapGuard::UniformPred(val_local, pred) => {
+                self.emit_filter_set(v_cur, v_dom, *val_local, None, pred, scope)
+            }
+            _ => unreachable!("non-uniform map guard"),
+        }
+    }
+
+    /// Narrowed streaming iteration for guarded `maps(K, V)` bindings in exact canonical map
+    /// order, preserving `maps_count` bounds, `"the key isn't in the map"` error order,
+    /// `StoreMapAt` deferral on uniform guards, and `Split`/`Unsplit` parity in `init`.
+    #[allow(clippy::too_many_arguments)]
+    fn each_bind_maps_narrowed(
+        &mut self,
+        keys_expr: &Expr,
+        vals_expr: &Expr,
+        maps_span: Span,
+        guards: &[MapGuard<'_>],
+        scope: &mut Scope,
+        split: Option<(u32, bool)>,
+        defer_map: bool,
+        body: impl FnOnce(&mut Self, &mut Scope, Bind) -> R<()>,
+    ) -> R<()> {
+        let it = self.code.iters;
+        self.code.iters += 1;
+
+        let const_k = self.const_set_word(keys_expr);
+        let const_v = self.const_set_word(vals_expr);
+        let const_ok =
+            matches!((const_k, const_v), (Some(k), Some(v)) if self.heap.maps_count(k, v).is_ok());
+
+        let keys_reg = self.expr(keys_expr, scope)?;
+        let vals_reg = self.expr(vals_expr, scope)?;
+        let k_dom = self.set_dom_of(keys_expr.ty);
+        let v_dom = self.set_dom_of(vals_expr.ty);
+
+        // Enforce the exact `IterMaps` count / `SMALL_MAX` limit before narrowing.
+        if !const_ok {
+            let outer_span = std::mem::replace(&mut self.span, maps_span);
+            self.emit(Inst::IterMaps { it, keys: keys_reg, vals: vals_reg });
+            self.span = outer_span;
+        }
+
+        // Path 1: Uniform-only guards (`maps(K, V')` directly via `IterMaps`, keeping `StoreMapAt`).
+        if guards.iter().all(MapGuard::is_uniform) {
+            let mut v_cur = vals_reg;
+            let mut const_v_cur = const_v;
+            for g in guards {
+                if let Some(vw) = const_v_cur {
+                    match g {
+                        MapGuard::UniformEq(ve) if let Some(ew) = self.const_set_word(ve) => {
+                            let next = if self.heap.contains(vw, ew) {
+                                self.heap.set_sorted(&[ew])
+                            } else {
+                                Word::EMPTY_SET
+                            };
+                            const_v_cur = Some(next);
+                            v_cur = self.konst(next);
+                            continue;
+                        }
+                        MapGuard::UniformNe(ve) if let Some(ew) = self.const_set_word(ve) => {
+                            let next = self.heap.without_element(vw, ew);
+                            const_v_cur = Some(next);
+                            v_cur = self.konst(next);
+                            continue;
+                        }
+                        MapGuard::UniformIn(se) if let Some(sw) = self.const_set_word(se) => {
+                            let next = self.heap.set_op(crate::rt::SetOp::Intersect, vw, sw);
+                            const_v_cur = Some(next);
+                            v_cur = self.konst(next);
+                            continue;
+                        }
+                        MapGuard::UniformNotIn(se) if let Some(sw) = self.const_set_word(se) => {
+                            let next = self.heap.set_op(crate::rt::SetOp::Diff, vw, sw);
+                            const_v_cur = Some(next);
+                            v_cur = self.konst(next);
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                const_v_cur = None;
+                v_cur = self.apply_uniform_map_guard(v_cur, v_dom, g, scope)?;
+            }
+            let outer_span = std::mem::replace(&mut self.span, maps_span);
+            self.emit(Inst::IterMaps { it, keys: keys_reg, vals: v_cur });
+            self.span = outer_span;
+            let (top, done) = (self.label(), self.label());
+            let raw = self.reg();
+            self.place(top);
+            self.emit(Inst::IterNext { it, dst: raw, done });
+            let skip = split.map(|(split_it, nested)| {
+                let skip = self.label();
+                self.emit(Inst::Split { it: split_it, nested, skip });
+                skip
+            });
+            let bind = if defer_map {
+                Bind::MapAt { keys: keys_reg, vals: v_cur, idx: raw }
+            } else {
+                let elem = self.reg();
+                self.emit(Inst::Op3 { op: Op3::MapAt, dst: elem, a: keys_reg, b: v_cur, c: raw });
+                Bind::Reg(elem)
+            };
+            body(self, scope, bind)?;
+            if let Some(skip) = skip {
+                self.emit(Inst::Unsplit);
+                self.place(skip);
+            }
+            self.emit(Inst::Jump { to: top });
+            self.place(done);
+            return Ok(());
+        }
+
+        let skip_all = self.label();
+        let zero_k = self.konst(Word::int(0));
+        // If `maps(K, V)` is empty (`|K| > 0 && |V| == 0`), skip all point guards so
+        // `k ∉ K` never raises a spurious `"the key isn't in the map"` error.
+        if guards.iter().any(MapGuard::is_point) {
+            let k_len = self.op1_hint(Op1::Len, keys_reg, k_dom);
+            let k_empty = self.op2(Op2::Eq, k_len, zero_k);
+            let non_empty_space = self.label();
+            self.emit(Inst::Test { cond: k_empty, when: true, to: non_empty_space });
+            let v_len = self.op1_hint(Op1::Len, vals_reg, v_dom);
+            let v_empty = self.op2(Op2::Eq, v_len, zero_k);
+            self.emit(Inst::Test { cond: v_empty, when: true, to: skip_all });
+            self.place(non_empty_space);
+        }
+
+        // Path 2: Uniform + Pinned-only (`f[k_i] == v_i`): stream `maps(K \ P, V')` and `Put`.
+        if guards.iter().all(|g| g.is_uniform() || matches!(g, MapGuard::PointEq(..))) {
+            let empty_map_w = self.heap.map_sorted(&[]);
+            let v_cur = self.reg();
+            self.emit(Inst::Move { dst: v_cur, src: vals_reg });
+            let k_free = self.reg();
+            self.emit(Inst::Move { dst: k_free, src: keys_reg });
+            let pinned_map = self.fresh(empty_map_w);
+            let mut pinned_pairs: Vec<(Reg, Reg)> = Vec::new();
+            for g in guards {
+                match g {
+                    MapGuard::PointEq(k_expr, v_expr, idx_span) => {
+                        let k_r = self.expr(k_expr, scope)?;
+                        let v_r = self.expr(v_expr, scope)?;
+                        let in_k = self.op2_hint(Op2::In, k_r, keys_reg, k_dom);
+                        let ok_k = self.label();
+                        self.emit(Inst::Test { cond: in_k, when: true, to: ok_k });
+                        let saved = std::mem::replace(&mut self.span, *idx_span);
+                        self.fail("the key isn't in the map");
+                        self.span = saved;
+                        self.place(ok_k);
+
+                        let already = self.op2(Op2::HasKey, pinned_map, k_r);
+                        let not_yet = self.label();
+                        let done_pin = self.label();
+                        self.emit(Inst::Test { cond: already, when: false, to: not_yet });
+                        let prev_v = self.op2(Op2::Get, pinned_map, k_r);
+                        let same = self.op2(Op2::Eq, prev_v, v_r);
+                        self.emit(Inst::Test { cond: same, when: false, to: skip_all });
+                        self.emit(Inst::Jump { to: done_pin });
+                        self.place(not_yet);
+                        let ok_v = self.op2_hint(Op2::In, v_r, v_cur, v_dom);
+                        self.emit(Inst::Test { cond: ok_v, when: false, to: skip_all });
+                        let next_pm = self.reg();
+                        self.emit(Inst::Op3 {
+                            op: Op3::Put,
+                            dst: next_pm,
+                            a: pinned_map,
+                            b: k_r,
+                            c: v_r,
+                        });
+                        self.emit(Inst::Move { dst: pinned_map, src: next_pm });
+                        let next_kf = self.op2_hint(Op2::Without, k_free, k_r, k_dom);
+                        self.emit(Inst::Move { dst: k_free, src: next_kf });
+                        self.place(done_pin);
+                        pinned_pairs.push((k_r, v_r));
+                    }
+                    _ => {
+                        let next_v = self.apply_uniform_map_guard(v_cur, v_dom, g, scope)?;
+                        self.emit(Inst::Move { dst: v_cur, src: next_v });
+                        for &(_, pv) in &pinned_pairs {
+                            let ok_pv = self.op2_hint(Op2::In, pv, v_cur, v_dom);
+                            self.emit(Inst::Test { cond: ok_pv, when: false, to: skip_all });
+                        }
+                        let kf_len = self.op1_hint(Op1::Len, k_free, k_dom);
+                        let kf_empty = self.op2(Op2::Eq, kf_len, zero_k);
+                        let ok_space = self.label();
+                        self.emit(Inst::Test { cond: kf_empty, when: true, to: ok_space });
+                        let vc_len = self.op1_hint(Op1::Len, v_cur, v_dom);
+                        let vc_empty = self.op2(Op2::Eq, vc_len, zero_k);
+                        self.emit(Inst::Test { cond: vc_empty, when: true, to: skip_all });
+                        self.place(ok_space);
+                    }
+                }
+            }
+            let outer_span = std::mem::replace(&mut self.span, maps_span);
+            self.emit(Inst::IterMaps { it, keys: k_free, vals: v_cur });
+            self.span = outer_span;
+            let (top, done) = (self.label(), self.label());
+            let raw = self.reg();
+            self.place(top);
+            self.emit(Inst::IterNext { it, dst: raw, done });
+            let skip = split.map(|(split_it, nested)| {
+                let skip = self.label();
+                self.emit(Inst::Split { it: split_it, nested, skip });
+                skip
+            });
+            let mut elem = self.reg();
+            self.emit(Inst::Op3 { op: Op3::MapAt, dst: elem, a: k_free, b: v_cur, c: raw });
+            for (k_r, v_r) in pinned_pairs {
+                let next = self.reg();
+                self.emit(Inst::Op3 { op: Op3::Put, dst: next, a: elem, b: k_r, c: v_r });
+                elem = next;
+            }
+            body(self, scope, Bind::Reg(elem))?;
+            if let Some(skip) = skip {
+                self.emit(Inst::Unsplit);
+                self.place(skip);
+            }
+            self.emit(Inst::Jump { to: top });
+            self.place(done);
+            self.place(skip_all);
+            return Ok(());
+        }
+
+        // Path 3: General per-key narrowing (`f[k] in S`, `f[k] != v`, `!(f[k] in S)`, or
+        // key-dependent `all k in K { P(k, f[k]) }`): compute per-key canonical codomain
+        // sequences in sorted key order and stream via mixed-radix `IterRange(0..total)` +
+        // `Build::SortedMap` in exact canonical map order.
+        let empty_map_w = self.heap.map_sorted(&[]);
+        let v_cur = self.reg();
+        self.emit(Inst::Move { dst: v_cur, src: vals_reg });
+        let per_key_map = self.fresh(empty_map_w);
+        let mut has_per_key = false;
+
+        for g in guards {
+            match g {
+                MapGuard::UniformEq(_)
+                | MapGuard::UniformNe(_)
+                | MapGuard::UniformIn(_)
+                | MapGuard::UniformNotIn(_)
+                | MapGuard::UniformPred(..) => {
+                    let next_v = self.apply_uniform_map_guard(v_cur, v_dom, g, scope)?;
+                    self.emit(Inst::Move { dst: v_cur, src: next_v });
+                    if has_per_key {
+                        let pk_keys = self.op1(Op1::Keys, per_key_map);
+                        let uit = self.code.iters;
+                        self.code.iters += 1;
+                        self.emit(Inst::IterStart { it: uit, src: pk_keys });
+                        self.hint_last(k_dom);
+                        let (utop, udone) = (self.label(), self.label());
+                        let k_r = self.reg();
+                        self.place(utop);
+                        self.emit(Inst::IterNext { it: uit, dst: k_r, done: udone });
+                        let old_vk = self.op2(Op2::Get, per_key_map, k_r);
+                        let new_vk = self.op2_hint(Op2::Intersect, old_vk, v_cur, v_dom);
+                        let new_len = self.op1_hint(Op1::Len, new_vk, v_dom);
+                        let is_z = self.op2(Op2::Eq, new_len, zero_k);
+                        self.emit(Inst::Test { cond: is_z, when: true, to: skip_all });
+                        let next_pm = self.reg();
+                        self.emit(Inst::Op3 {
+                            op: Op3::Put,
+                            dst: next_pm,
+                            a: per_key_map,
+                            b: k_r,
+                            c: new_vk,
+                        });
+                        self.emit(Inst::Move { dst: per_key_map, src: next_pm });
+                        self.emit(Inst::Jump { to: utop });
+                        self.place(udone);
+                    }
+                    let pm_len = self.op1_hint(Op1::Len, per_key_map, SetDom::NeverBitset);
+                    let k_len = self.op1_hint(Op1::Len, keys_reg, k_dom);
+                    let some_free = self.op2(Op2::Lt, pm_len, k_len);
+                    let ok_space = self.label();
+                    self.emit(Inst::Test { cond: some_free, when: false, to: ok_space });
+                    let vc_len = self.op1_hint(Op1::Len, v_cur, v_dom);
+                    let vc_empty = self.op2(Op2::Eq, vc_len, zero_k);
+                    self.emit(Inst::Test { cond: vc_empty, when: true, to: skip_all });
+                    self.place(ok_space);
+                }
+                MapGuard::PerKeyPred(k_local, val_local, pred) => {
+                    let pkit = self.code.iters;
+                    self.code.iters += 1;
+                    self.emit(Inst::IterStart { it: pkit, src: keys_reg });
+                    self.hint_last(k_dom);
+                    let (ptop, pdone) = (self.label(), self.label());
+                    let k_r = self.reg();
+                    self.place(ptop);
+                    self.emit(Inst::IterNext { it: pkit, dst: k_r, done: pdone });
+                    let cur_vk = self.reg();
+                    self.emit(Inst::Move { dst: cur_vk, src: v_cur });
+                    if has_per_key {
+                        let has_k = self.op2(Op2::HasKey, per_key_map, k_r);
+                        let use_default = self.label();
+                        self.emit(Inst::Test { cond: has_k, when: false, to: use_default });
+                        let got = self.op2(Op2::Get, per_key_map, k_r);
+                        self.emit(Inst::Move { dst: cur_vk, src: got });
+                        self.place(use_default);
+                    }
+                    let new_vk = self.emit_filter_set(
+                        cur_vk,
+                        v_dom,
+                        *val_local,
+                        Some((*k_local, k_r)),
+                        pred,
+                        scope,
+                    )?;
+                    let new_len = self.op1_hint(Op1::Len, new_vk, v_dom);
+                    let is_z = self.op2(Op2::Eq, new_len, zero_k);
+                    self.emit(Inst::Test { cond: is_z, when: true, to: skip_all });
+                    let next_pm = self.reg();
+                    self.emit(Inst::Op3 {
+                        op: Op3::Put,
+                        dst: next_pm,
+                        a: per_key_map,
+                        b: k_r,
+                        c: new_vk,
+                    });
+                    self.emit(Inst::Move { dst: per_key_map, src: next_pm });
+                    self.emit(Inst::Jump { to: ptop });
+                    self.place(pdone);
+                    has_per_key = true;
+                }
+                MapGuard::PointEq(k_expr, rhs, idx_span)
+                | MapGuard::PointNe(k_expr, rhs, idx_span)
+                | MapGuard::PointIn(k_expr, rhs, idx_span)
+                | MapGuard::PointNotIn(k_expr, rhs, idx_span) => {
+                    let k_r = self.expr(k_expr, scope)?;
+                    let rhs_r = self.expr(rhs, scope)?;
+                    let in_k = self.op2_hint(Op2::In, k_r, keys_reg, k_dom);
+                    let ok_k = self.label();
+                    self.emit(Inst::Test { cond: in_k, when: true, to: ok_k });
+                    let saved = std::mem::replace(&mut self.span, *idx_span);
+                    self.fail("the key isn't in the map");
+                    self.span = saved;
+                    self.place(ok_k);
+
+                    let cur_vk = self.reg();
+                    self.emit(Inst::Move { dst: cur_vk, src: v_cur });
+                    if has_per_key {
+                        let has_k = self.op2(Op2::HasKey, per_key_map, k_r);
+                        let use_default = self.label();
+                        self.emit(Inst::Test { cond: has_k, when: false, to: use_default });
+                        let got = self.op2(Op2::Get, per_key_map, k_r);
+                        self.emit(Inst::Move { dst: cur_vk, src: got });
+                        self.place(use_default);
+                    }
+                    let new_vk = match g {
+                        MapGuard::PointEq(..) => {
+                            let has_v = self.op2_hint(Op2::In, rhs_r, cur_vk, v_dom);
+                            self.emit(Inst::Test { cond: has_v, when: false, to: skip_all });
+                            let empty_s = self.konst(Word::EMPTY_SET);
+                            self.op2_hint(Op2::With, empty_s, rhs_r, v_dom)
+                        }
+                        MapGuard::PointNe(..) => self.op2_hint(Op2::Without, cur_vk, rhs_r, v_dom),
+                        MapGuard::PointIn(..) => {
+                            self.op2_hint(Op2::Intersect, cur_vk, rhs_r, v_dom)
+                        }
+                        MapGuard::PointNotIn(..) => self.op2_hint(Op2::Diff, cur_vk, rhs_r, v_dom),
+                        _ => unreachable!(),
+                    };
+                    if !matches!(g, MapGuard::PointEq(..)) {
+                        let new_len = self.op1_hint(Op1::Len, new_vk, v_dom);
+                        let is_z = self.op2(Op2::Eq, new_len, zero_k);
+                        self.emit(Inst::Test { cond: is_z, when: true, to: skip_all });
+                    }
+                    let next_pm = self.reg();
+                    self.emit(Inst::Op3 {
+                        op: Op3::Put,
+                        dst: next_pm,
+                        a: per_key_map,
+                        b: k_r,
+                        c: new_vk,
+                    });
+                    self.emit(Inst::Move { dst: per_key_map, src: next_pm });
+                    has_per_key = true;
+                }
+            }
+        }
+
+        // Materialize sorted `ks_seq: Seq<K>` and `codoms_seq: Seq<Seq<V>>` plus `total`.
+        let ks_b = self.builder();
+        let codoms_b = self.builder();
+        self.emit(Inst::BuildStart { b: ks_b });
+        self.emit(Inst::BuildStart { b: codoms_b });
+        let total = self.fresh(Word::int(1));
+        let setup_it = self.code.iters;
+        self.code.iters += 1;
+        self.emit(Inst::IterStart { it: setup_it, src: keys_reg });
+        self.hint_last(k_dom);
+        let (stop, sdone) = (self.label(), self.label());
+        let k_r = self.reg();
+        self.place(stop);
+        self.emit(Inst::IterNext { it: setup_it, dst: k_r, done: sdone });
+        let vk = self.reg();
+        self.emit(Inst::Move { dst: vk, src: v_cur });
+        if has_per_key {
+            let has_k = self.op2(Op2::HasKey, per_key_map, k_r);
+            let use_default = self.label();
+            self.emit(Inst::Test { cond: has_k, when: false, to: use_default });
+            let got = self.op2(Op2::Get, per_key_map, k_r);
+            self.emit(Inst::Move { dst: vk, src: got });
+            self.place(use_default);
+        }
+        let seq_b = self.builder();
+        self.emit(Inst::BuildStart { b: seq_b });
+        let vit = self.code.iters;
+        self.code.iters += 1;
+        self.emit(Inst::IterStart { it: vit, src: vk });
+        self.hint_last(v_dom);
+        let (vtop, vdone) = (self.label(), self.label());
+        let v_el = self.reg();
+        self.place(vtop);
+        self.emit(Inst::IterNext { it: vit, dst: v_el, done: vdone });
+        self.emit(Inst::BuildPush { b: seq_b, src: v_el });
+        self.emit(Inst::Jump { to: vtop });
+        self.place(vdone);
+        let vs_seq = self.reg();
+        self.emit(Inst::BuildFinish { b: seq_b, dst: vs_seq, kind: Build::Seq });
+        let l_i = self.op1_hint(Op1::Len, vs_seq, SetDom::NeverBitset);
+        let is_z = self.op2(Op2::Eq, l_i, zero_k);
+        self.emit(Inst::Test { cond: is_z, when: true, to: skip_all });
+        let next_total = self.op2(Op2::Mul, total, l_i);
+        self.emit(Inst::Move { dst: total, src: next_total });
+        self.emit(Inst::BuildPush { b: ks_b, src: k_r });
+        self.emit(Inst::BuildPush { b: codoms_b, src: vs_seq });
+        self.emit(Inst::Jump { to: stop });
+        self.place(sdone);
+        let ks_seq = self.reg();
+        self.emit(Inst::BuildFinish { b: ks_b, dst: ks_seq, kind: Build::Seq });
+        let codoms_seq = self.reg();
+        self.emit(Inst::BuildFinish { b: codoms_b, dst: codoms_seq, kind: Build::Seq });
+        let num_keys = self.op1_hint(Op1::Len, ks_seq, SetDom::NeverBitset);
+
+        // Stream ranks `0..total` and unrank into canonical `Build::SortedMap`.
+        self.emit(Inst::IterRange { it, lo: zero_k, hi: total, inclusive: false });
+        let (top, done) = (self.label(), self.label());
+        let raw = self.reg();
+        self.place(top);
+        self.emit(Inst::IterNext { it, dst: raw, done });
+        let skip = split.map(|(split_it, nested)| {
+            let skip = self.label();
+            self.emit(Inst::Split { it: split_it, nested, skip });
+            skip
+        });
+        let rem = self.reg();
+        self.emit(Inst::Move { dst: rem, src: raw });
+        let stride = self.reg();
+        self.emit(Inst::Move { dst: stride, src: total });
+        let map_b = self.builder();
+        self.emit(Inst::BuildStart { b: map_b });
+        let unrank_it = self.code.iters;
+        self.code.iters += 1;
+        self.emit(Inst::IterRange { it: unrank_it, lo: zero_k, hi: num_keys, inclusive: false });
+        let (utop, udone) = (self.label(), self.label());
+        let i_r = self.reg();
+        self.place(utop);
+        self.emit(Inst::IterNext { it: unrank_it, dst: i_r, done: udone });
+        let k_i = self.op2(Op2::Index, ks_seq, i_r);
+        let vs_i = self.op2(Op2::Index, codoms_seq, i_r);
+        let len_i = self.op1_hint(Op1::Len, vs_i, SetDom::NeverBitset);
+        let next_stride = self.op2(Op2::Div, stride, len_i);
+        self.emit(Inst::Move { dst: stride, src: next_stride });
+        let digit = self.op2(Op2::Div, rem, stride);
+        let next_rem = self.op2(Op2::Rem, rem, stride);
+        self.emit(Inst::Move { dst: rem, src: next_rem });
+        let v_i = self.op2(Op2::Index, vs_i, digit);
+        self.emit(Inst::BuildPush { b: map_b, src: k_i });
+        self.emit(Inst::BuildPush { b: map_b, src: v_i });
+        self.emit(Inst::Jump { to: utop });
+        self.place(udone);
+        let elem = self.reg();
+        self.emit(Inst::BuildFinish { b: map_b, dst: elem, kind: Build::SortedMap });
+        body(self, scope, Bind::Reg(elem))?;
+        if let Some(skip) = skip {
+            self.emit(Inst::Unsplit);
+            self.place(skip);
+        }
+        self.emit(Inst::Jump { to: top });
+        self.place(done);
+        self.place(skip_all);
+        Ok(())
+    }
+
+    /// Whether a field expression in a yielded state struct cannot fail (allowing post-guards
+    /// on the yielded state to move before struct construction).
+    fn struct_field_is_infallible(&mut self, e: &Expr) -> bool {
+        if self.expr_is_infallible(e) {
+            return true;
+        }
+        if let ExprKind::MapOf { domain, value, .. } = &e.kind
+            && let Domain::Type(ty) = domain.as_ref()
+            && self.type_cardinality(*ty).is_ok()
+            && self.expr_is_infallible(value)
+        {
+            return true;
+        }
+        false
+    }
+
+    /// Fuses `let s = callee(); require P_1(s.f); ...; s` directly into a single-yield
+    /// `callee` returning `State { ... }` when every struct field is infallible and every
+    /// field read by `P_i` is a simple local in `callee`.
+    fn try_fuse_bind_post_guards(
+        &mut self,
+        s_local: LocalId,
+        then: &Step,
+        callee_body: &Step,
+        callee_locals: usize,
+    ) -> Option<(Step, usize)> {
+        let mut post_conds = Vec::new();
+        let mut cur = then;
+        while let Step::If { cond, then: next, otherwise } = cur
+            && matches!(otherwise.as_ref(), Step::Stop)
+        {
+            post_conds.push(cond);
+            cur = next;
+        }
+        if post_conds.is_empty() {
+            return None;
+        }
+        if !matches!(cur, Step::Yield(Expr { kind: ExprKind::Local(l), .. }) if *l == s_local) {
+            return None;
+        }
+        // Verify callee has exactly one `Step::Yield(Struct(state, fields))`.
+        let mut yield_count = 0usize;
+        let mut yield_fields: Option<&[Expr]> = None;
+        fn find_yield<'a>(
+            s: &'a Step,
+            state_ty: spock_ir::TypeId,
+            count: &mut usize,
+            fields_out: &mut Option<&'a [Expr]>,
+        ) -> bool {
+            match s {
+                Step::Stop => true,
+                Step::Yield(e) => {
+                    *count += 1;
+                    if *count > 1 {
+                        return false;
+                    }
+                    if let ExprKind::Struct(id, fs) = &e.kind
+                        && *id == state_ty
+                    {
+                        *fields_out = Some(fs.as_slice());
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Step::Let { then, .. } | Step::OneOf { then, .. } => {
+                    find_yield(then, state_ty, count, fields_out)
+                }
+                Step::If { then, otherwise, .. } => {
+                    find_yield(then, state_ty, count, fields_out)
+                        && find_yield(otherwise, state_ty, count, fields_out)
+                }
+                Step::Any(bs) => bs.iter().all(|b| find_yield(b, state_ty, count, fields_out)),
+                Step::Match { arms, .. } => {
+                    arms.iter().all(|(_, arm)| find_yield(arm, state_ty, count, fields_out))
+                }
+                Step::Random { .. } | Step::Bind { .. } => false,
+            }
+        }
+        if !find_yield(callee_body, self.p.state, &mut yield_count, &mut yield_fields)
+            || yield_count != 1
+        {
+            return None;
+        }
+        let fields = yield_fields?;
+        if !fields.iter().all(|f| self.struct_field_is_infallible(f)) {
+            return None;
+        }
+        let offset = callee_locals as u32;
+        let mut max_remapped = 0u32;
+        let mut rewritten_conds = Vec::with_capacity(post_conds.len());
+        for cond in post_conds {
+            let mut bound = std::collections::HashSet::new();
+            let rw =
+                remap_post_guard(cond, s_local, fields, offset, &mut bound, &mut max_remapped)?;
+            rewritten_conds.push(rw);
+        }
+        fn insert_guards_before_yield(s: &Step, guards: &[Expr]) -> Step {
+            match s {
+                Step::Yield(e) => {
+                    let mut out = Step::Yield(e.clone());
+                    for g in guards.iter().rev() {
+                        out = Step::If {
+                            cond: g.clone(),
+                            then: Box::new(out),
+                            otherwise: Box::new(Step::Stop),
+                        };
+                    }
+                    out
+                }
+                Step::Stop => Step::Stop,
+                Step::Let { local, value, then } => Step::Let {
+                    local: *local,
+                    value: value.clone(),
+                    then: Box::new(insert_guards_before_yield(then, guards)),
+                },
+                Step::OneOf { local, domain, then } => Step::OneOf {
+                    local: *local,
+                    domain: domain.clone(),
+                    then: Box::new(insert_guards_before_yield(then, guards)),
+                },
+                Step::If { cond, then, otherwise } => Step::If {
+                    cond: cond.clone(),
+                    then: Box::new(insert_guards_before_yield(then, guards)),
+                    otherwise: Box::new(insert_guards_before_yield(otherwise, guards)),
+                },
+                Step::Any(bs) => {
+                    Step::Any(bs.iter().map(|b| insert_guards_before_yield(b, guards)).collect())
+                }
+                Step::Match { scrutinee, arms } => Step::Match {
+                    scrutinee: scrutinee.clone(),
+                    arms: arms
+                        .iter()
+                        .map(|(p, arm)| (p.clone(), insert_guards_before_yield(arm, guards)))
+                        .collect(),
+                },
+                Step::Random { .. } | Step::Bind { .. } => s.clone(),
+            }
+        }
+        let fused = insert_guards_before_yield(callee_body, &rewritten_conds);
+        let extra_locals = (max_remapped as usize).saturating_sub(callee_locals) + 1;
+        Some((fused, extra_locals))
+    }
+
     /// Like [`Compiler::nest`], but for order- and duplicate-invariant consumers (`all`/`exists`
     /// and `x in { ... }`): fuses single-binder non-constant `SetOf` domains (and 1-hop
     /// non-memoized helpers returning a `SetOf` that depend on an enclosing binder, like
@@ -8714,6 +10002,304 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 .collect();
         }
         Ok(out)
+    }
+}
+
+fn maps_domain_args(domain: &Domain) -> Option<(&Expr, &Expr, Span)> {
+    let Domain::Set(set) = domain else { return None };
+    let ExprKind::Builtin(Builtin::Maps, args) = &set.kind else { return None };
+    (args.len() == 2).then(|| (&args[0], &args[1], set.span))
+}
+
+/// Replaces every `f_local[k_local]` in `e` with `Local(f_local)`. Returns `None` if `f_local`
+/// appears in any other position or is shadowed; otherwise returns `(rewritten, mentions_k)`.
+fn subst_map_lookup(e: &Expr, f_local: LocalId, k_local: LocalId) -> Option<(Expr, bool)> {
+    let mut mentions_k = false;
+    fn go(e: &Expr, f_local: LocalId, k_local: LocalId, mentions_k: &mut bool) -> Option<Expr> {
+        let mk = |kind: ExprKind| Expr { kind, ty: e.ty, span: e.span };
+        match &e.kind {
+            ExprKind::Index(base, key)
+                if matches!(base.kind, ExprKind::Local(fl) if fl == f_local)
+                    && matches!(key.kind, ExprKind::Local(kl) if kl == k_local) =>
+            {
+                Some(mk(ExprKind::Local(f_local)))
+            }
+            ExprKind::Local(l) => {
+                if *l == f_local {
+                    return None;
+                }
+                if *l == k_local {
+                    *mentions_k = true;
+                }
+                Some(e.clone())
+            }
+            ExprKind::Bool(_)
+            | ExprKind::Int(_)
+            | ExprKind::BitVec(_)
+            | ExprKind::Float(_)
+            | ExprKind::Rational(_)
+            | ExprKind::Char(_)
+            | ExprKind::Str(_)
+            | ExprKind::Atom(..)
+            | ExprKind::Const(_) => Some(e.clone()),
+            ExprKind::Field(a, i) => {
+                Some(mk(ExprKind::Field(Box::new(go(a, f_local, k_local, mentions_k)?), *i)))
+            }
+            ExprKind::Component(a, i) => {
+                Some(mk(ExprKind::Component(Box::new(go(a, f_local, k_local, mentions_k)?), *i)))
+            }
+            ExprKind::Unary(op, a) => {
+                Some(mk(ExprKind::Unary(*op, Box::new(go(a, f_local, k_local, mentions_k)?))))
+            }
+            ExprKind::Binary(op, a, b) => Some(mk(ExprKind::Binary(
+                *op,
+                Box::new(go(a, f_local, k_local, mentions_k)?),
+                Box::new(go(b, f_local, k_local, mentions_k)?),
+            ))),
+            ExprKind::Index(a, b) => Some(mk(ExprKind::Index(
+                Box::new(go(a, f_local, k_local, mentions_k)?),
+                Box::new(go(b, f_local, k_local, mentions_k)?),
+            ))),
+            ExprKind::Builtin(b, args) => {
+                let mut out = Vec::with_capacity(args.len());
+                for a in args {
+                    out.push(go(a, f_local, k_local, mentions_k)?);
+                }
+                Some(mk(ExprKind::Builtin(*b, out)))
+            }
+            ExprKind::Call(f, args) => {
+                let mut out = Vec::with_capacity(args.len());
+                for a in args {
+                    out.push(go(a, f_local, k_local, mentions_k)?);
+                }
+                Some(mk(ExprKind::Call(*f, out)))
+            }
+            ExprKind::If { cond, then, otherwise } => Some(mk(ExprKind::If {
+                cond: Box::new(go(cond, f_local, k_local, mentions_k)?),
+                then: Box::new(go(then, f_local, k_local, mentions_k)?),
+                otherwise: Box::new(go(otherwise, f_local, k_local, mentions_k)?),
+            })),
+            ExprKind::Struct(id, items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for a in items {
+                    out.push(go(a, f_local, k_local, mentions_k)?);
+                }
+                Some(mk(ExprKind::Struct(*id, out)))
+            }
+            ExprKind::Tuple(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for a in items {
+                    out.push(go(a, f_local, k_local, mentions_k)?);
+                }
+                Some(mk(ExprKind::Tuple(out)))
+            }
+            ExprKind::Ctor(id, i, items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for a in items {
+                    out.push(go(a, f_local, k_local, mentions_k)?);
+                }
+                Some(mk(ExprKind::Ctor(*id, *i, out)))
+            }
+            ExprKind::Set(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for a in items {
+                    out.push(go(a, f_local, k_local, mentions_k)?);
+                }
+                Some(mk(ExprKind::Set(out)))
+            }
+            ExprKind::Seq(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for a in items {
+                    out.push(go(a, f_local, k_local, mentions_k)?);
+                }
+                Some(mk(ExprKind::Seq(out)))
+            }
+            _ => None,
+        }
+    }
+    let rw = go(e, f_local, k_local, &mut mentions_k)?;
+    Some((rw, mentions_k))
+}
+
+/// Rewrites a post-guard expression on `s_local` by replacing `s_local.field_i` with
+/// `fields[i]` (which must be a simple `Local`) and shifting every binder local inside the
+/// guard by `offset` so it cannot collide with callee locals.
+fn remap_post_guard(
+    e: &Expr,
+    s_local: LocalId,
+    fields: &[Expr],
+    offset: u32,
+    bound: &mut std::collections::HashSet<LocalId>,
+    max_id: &mut u32,
+) -> Option<Expr> {
+    let mk = |kind: ExprKind| Expr { kind, ty: e.ty, span: e.span };
+    let map_dom = |d: &Domain,
+                   bound: &mut std::collections::HashSet<LocalId>,
+                   max_id: &mut u32|
+     -> Option<Domain> {
+        match d {
+            Domain::Type(ty) => Some(Domain::Type(*ty)),
+            Domain::Set(s) => {
+                Some(Domain::Set(remap_post_guard(s, s_local, fields, offset, bound, max_id)?))
+            }
+        }
+    };
+    match &e.kind {
+        ExprKind::Field(base, i) if matches!(base.kind, ExprKind::Local(l) if l == s_local && !bound.contains(&l)) =>
+        {
+            let target = fields.get(*i as usize)?;
+            if matches!(target.kind, ExprKind::Local(_)) { Some(target.clone()) } else { None }
+        }
+        ExprKind::Local(l) => {
+            if bound.contains(l) {
+                let shifted = l.0.checked_add(offset)?;
+                *max_id = (*max_id).max(shifted);
+                Some(mk(ExprKind::Local(LocalId(shifted))))
+            } else {
+                None
+            }
+        }
+        ExprKind::Bool(_)
+        | ExprKind::Int(_)
+        | ExprKind::BitVec(_)
+        | ExprKind::Float(_)
+        | ExprKind::Rational(_)
+        | ExprKind::Char(_)
+        | ExprKind::Str(_)
+        | ExprKind::Atom(..)
+        | ExprKind::Const(_) => Some(e.clone()),
+        ExprKind::Field(a, i) => Some(mk(ExprKind::Field(
+            Box::new(remap_post_guard(a, s_local, fields, offset, bound, max_id)?),
+            *i,
+        ))),
+        ExprKind::Component(a, i) => Some(mk(ExprKind::Component(
+            Box::new(remap_post_guard(a, s_local, fields, offset, bound, max_id)?),
+            *i,
+        ))),
+        ExprKind::Unary(op, a) => Some(mk(ExprKind::Unary(
+            *op,
+            Box::new(remap_post_guard(a, s_local, fields, offset, bound, max_id)?),
+        ))),
+        ExprKind::Binary(op, a, b) => Some(mk(ExprKind::Binary(
+            *op,
+            Box::new(remap_post_guard(a, s_local, fields, offset, bound, max_id)?),
+            Box::new(remap_post_guard(b, s_local, fields, offset, bound, max_id)?),
+        ))),
+        ExprKind::Index(a, b) => Some(mk(ExprKind::Index(
+            Box::new(remap_post_guard(a, s_local, fields, offset, bound, max_id)?),
+            Box::new(remap_post_guard(b, s_local, fields, offset, bound, max_id)?),
+        ))),
+        ExprKind::Builtin(b, args) => {
+            let mut out = Vec::with_capacity(args.len());
+            for a in args {
+                out.push(remap_post_guard(a, s_local, fields, offset, bound, max_id)?);
+            }
+            Some(mk(ExprKind::Builtin(*b, out)))
+        }
+        ExprKind::Call(f, args) => {
+            let mut out = Vec::with_capacity(args.len());
+            for a in args {
+                out.push(remap_post_guard(a, s_local, fields, offset, bound, max_id)?);
+            }
+            Some(mk(ExprKind::Call(*f, out)))
+        }
+        ExprKind::If { cond, then, otherwise } => Some(mk(ExprKind::If {
+            cond: Box::new(remap_post_guard(cond, s_local, fields, offset, bound, max_id)?),
+            then: Box::new(remap_post_guard(then, s_local, fields, offset, bound, max_id)?),
+            otherwise: Box::new(remap_post_guard(
+                otherwise, s_local, fields, offset, bound, max_id,
+            )?),
+        })),
+        ExprKind::Struct(id, items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for a in items {
+                out.push(remap_post_guard(a, s_local, fields, offset, bound, max_id)?);
+            }
+            Some(mk(ExprKind::Struct(*id, out)))
+        }
+        ExprKind::Tuple(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for a in items {
+                out.push(remap_post_guard(a, s_local, fields, offset, bound, max_id)?);
+            }
+            Some(mk(ExprKind::Tuple(out)))
+        }
+        ExprKind::Ctor(id, i, items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for a in items {
+                out.push(remap_post_guard(a, s_local, fields, offset, bound, max_id)?);
+            }
+            Some(mk(ExprKind::Ctor(*id, *i, out)))
+        }
+        ExprKind::Set(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for a in items {
+                out.push(remap_post_guard(a, s_local, fields, offset, bound, max_id)?);
+            }
+            Some(mk(ExprKind::Set(out)))
+        }
+        ExprKind::Seq(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for a in items {
+                out.push(remap_post_guard(a, s_local, fields, offset, bound, max_id)?);
+            }
+            Some(mk(ExprKind::Seq(out)))
+        }
+        ExprKind::Quant { exists, binders, body } => {
+            let mut new_binders = Vec::with_capacity(binders.len());
+            let mut added = Vec::new();
+            for (l, dom) in binders {
+                let nd = map_dom(dom, bound, max_id)?;
+                let shifted = l.0.checked_add(offset)?;
+                *max_id = (*max_id).max(shifted);
+                if bound.insert(*l) {
+                    added.push(*l);
+                }
+                new_binders.push((LocalId(shifted), nd));
+            }
+            let nb = remap_post_guard(body, s_local, fields, offset, bound, max_id);
+            for l in added {
+                bound.remove(&l);
+            }
+            Some(mk(ExprKind::Quant { exists: *exists, binders: new_binders, body: Box::new(nb?) }))
+        }
+        _ => None,
+    }
+}
+
+fn expr_mentions_next_field(
+    e: &Expr,
+    scope: &Scope,
+    field: u32,
+    shadowed: Option<LocalId>,
+) -> bool {
+    let mut found = false;
+    e.visit(&mut |sub| {
+        if let ExprKind::Local(l) = sub.kind
+            && shadowed != Some(l)
+            && matches!(
+                scope.locals.get(l.index()).copied().flatten(),
+                Some(Bind::StateField(Src::Next, f)) if f == field
+            )
+        {
+            found = true;
+        }
+    });
+    found
+}
+
+fn path_mentions_next_field(path: &[PathStep], scope: &Scope, field: u32) -> bool {
+    path.iter().any(|step| match step {
+        PathStep::Index(k) => expr_mentions_next_field(k, scope, field, None),
+        PathStep::Field(_) | PathStep::Component(_) => false,
+    })
+}
+
+fn clear_next_field_aliases(scope: &mut Scope, field: u32) {
+    for slot in &mut scope.locals {
+        if matches!(*slot, Some(Bind::StateField(Src::Next, f)) if f == field) {
+            *slot = None;
+        }
     }
 }
 
