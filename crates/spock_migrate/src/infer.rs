@@ -456,6 +456,9 @@ struct Solver {
     literal_structs: HashSet<String>,
     /// An EXCEPT can replace a field with a value outside its generator.
     updated_fields: HashMap<String, HashSet<String>>,
+    /// Unresolved type variables accessed via record fields (`x.f`), used to
+    /// synthesize a struct when no record literal exists (e.g. empty fixture sets).
+    var_field_accesses: BTreeMap<usize, BTreeMap<String, Ty>>,
     /// Distinct `Ty::Struct(a)` vs `Ty::Struct(b)` pairs unified during inference (candidates
     /// for synthesizing a `TaggedEnum` when they share a string-literal tag field, e.g. EWD998PCal).
     struct_clashes: Vec<(String, String)>,
@@ -478,6 +481,7 @@ impl Solver {
             signed_args: HashMap::new(),
             literal_structs: HashSet::new(),
             updated_fields: HashMap::new(),
+            var_field_accesses: BTreeMap::new(),
             struct_clashes: Vec::new(),
             value_set_clashes: Vec::new(),
         }
@@ -928,6 +932,32 @@ impl Solver {
                 if matches!(k.as_ref(), Ty::Int | Ty::Nat | Ty::Var(_)) =>
             {
                 Ty::Tuple(ts.clone())
+            }
+            // A homogeneous tuple `<<e1, e2, e3>>` unified with a 1-based range map
+            // `[n \in 1..N |-> ...]` (e.g. `CacheOwnership`'s `nodes`) is a `Seq<T>`.
+            (Ty::Map(k, v), Ty::Tuple(ts)) | (Ty::Tuple(ts), Ty::Map(k, v))
+                if !ts.is_empty()
+                    && (matches!(k.as_ref(), Ty::Range { lo, .. } if lo == "1")
+                        || matches!(k.as_ref(), Ty::Alias(_)))
+                    && {
+                        let r0 = self.resolve(&ts[0]);
+                        let rv = self.resolve(v);
+                        fn compatible_elem(a: &Ty, b: &Ty) -> bool {
+                            a == b
+                                || matches!(b, Ty::Var(_))
+                                || (a.is_int_like() && b.is_int_like())
+                                || matches!((a, b), (Ty::Tuple(xs), Ty::Tuple(ys))
+                                    if xs.len() == ys.len()
+                                        && xs.iter().zip(ys).all(|(x, y)| compatible_elem(x, y)))
+                                || matches!((a, b), (Ty::Seq(x), Ty::Seq(y))
+                                    if compatible_elem(x, y))
+                        }
+                        !matches!(r0, Ty::Var(_))
+                            && ts.iter().skip(1).all(|t| compatible_elem(&r0, &self.resolve(t)))
+                            && compatible_elem(&r0, &rv)
+                    } =>
+            {
+                Ty::Seq(Box::new(self.unify(&ts[0], v)))
             }
             (Ty::Tuple(xs), Ty::Tuple(ys)) if xs.len() == ys.len() => {
                 Ty::Tuple(xs.iter().zip(ys).map(|(x, y)| self.unify(x, y)).collect())
@@ -1809,6 +1839,7 @@ fn infer_layout(
                     };
                 }
             }
+            solver.var_field_accesses.clear();
             for def in &module.defs {
                 if !is_type_invariant_name(&def.name) && !env.set_def_types.contains_key(&def.name)
                 {
@@ -1817,6 +1848,48 @@ fn infer_layout(
                     let ret = solver.fresh();
                     op_raw_sigs.insert(def.name.clone(), (params, ret));
                 }
+            }
+        } else if pass == 2 && !solver.var_field_accesses.is_empty() {
+            // Synthesize structs for unresolved type variables that only appear
+            // with record field accesses (e.g. an empty fixture set `NoExpectations == {}`
+            // iterated with `\A pair \in Expectations : Classify(pair.observation) = pair.result`).
+            let accesses = std::mem::take(&mut solver.var_field_accesses);
+            for (vid, fields_map) in accesses {
+                if !matches!(solver.resolve(&Ty::Var(vid)), Ty::Var(cur) if cur == vid) {
+                    continue;
+                }
+                let fkeys: BTreeSet<&str> = fields_map.keys().map(String::as_str).collect();
+                let existing = env.structs.iter().find_map(|(sn, sd)| {
+                    let sk: BTreeSet<&str> = sd.fields.iter().map(|(k, _)| k.as_str()).collect();
+                    (sk == fkeys).then(|| sn.clone())
+                });
+                let sname = if let Some(sn) = existing {
+                    if let Some(sd) = env.structs.get(&sn) {
+                        let pairs: Vec<(Ty, Ty)> = sd
+                            .fields
+                            .iter()
+                            .filter_map(|(k, ft)| {
+                                fields_map.get(k).map(|at| (ft.clone(), at.clone()))
+                            })
+                            .collect();
+                        for (ft, at) in pairs {
+                            solver.unify(&ft, &at);
+                        }
+                    }
+                    sn
+                } else {
+                    let mut idx = env.structs.len() + 1;
+                    let mut sn = format!("Rec{idx}");
+                    while env.structs.contains_key(&sn) {
+                        idx += 1;
+                        sn = format!("Rec{idx}");
+                    }
+                    let sfields: Vec<(String, Ty)> =
+                        fields_map.into_iter().map(|(k, t)| (k, solver.resolve(&t))).collect();
+                    env.structs.insert(sn.clone(), StructDef { name: sn.clone(), fields: sfields });
+                    sn
+                };
+                solver.bind(vid, Ty::Struct(sname));
             }
         }
     }
@@ -1987,30 +2060,44 @@ fn infer_layout(
             || cfg.symmetry.as_deref() == Some(&def.name)
             || cfg.specification.as_deref() == Some(&def.name)
             || matches!(def.body.kind, ExprKind::ModuleRef { .. });
-        // Map parameters may be forwarded through several operators. Align
-        // their keys with the final state type, unless a state map still
-        // has the inferred signature and the match would be ambiguous.
-        let align_map_key = |ty: Ty| -> Ty {
-            if let Ty::Map(k, v) = &ty {
-                let key = match k.as_ref() {
-                    Ty::Option(inner) => inner.clone(),
-                    Ty::Nat => Box::new(Ty::Int),
-                    _ => return ty,
-                };
-                let candidate = Ty::Map(key, v.clone());
-                if !env.vars.values().any(|vt| *vt == ty)
-                    && env.vars.iter().any(|(name, vt)| {
-                        *vt == candidate
-                            && (matches!(k.as_ref(), Ty::Option(_))
-                                || (!env.typeok_covered_vars.contains(name)
-                                    && !env.total_maps.contains(name)))
-                    })
-                {
-                    return candidate;
+        // Map parameters and return types (including state-tuple helpers like
+        // `store_vars == <<manifest, chunk, snapshot>>`) may carry `Map<Nat, V>`
+        // or `Map<Option<K>, V>` while the final state map widened to `Map<Int, V>`
+        // or `Map<K, V>`. Align them recursively unless ambiguous.
+        fn align_map_key_rec(ty: Ty, env: &TypeEnv) -> Ty {
+            match ty {
+                Ty::Map(k, v) => {
+                    let v = Box::new(align_map_key_rec(*v, env));
+                    let orig = Ty::Map(k.clone(), v.clone());
+                    let key = match k.as_ref() {
+                        Ty::Option(inner) => inner.clone(),
+                        Ty::Nat => Box::new(Ty::Int),
+                        _ => return orig,
+                    };
+                    let candidate = Ty::Map(key, v);
+                    if !env.vars.values().any(|vt| *vt == orig)
+                        && env.vars.iter().any(|(name, vt)| {
+                            *vt == candidate
+                                && (matches!(k.as_ref(), Ty::Option(_))
+                                    || (!env.typeok_covered_vars.contains(name)
+                                        && !env.total_maps.contains(name)))
+                        })
+                    {
+                        candidate
+                    } else {
+                        orig
+                    }
                 }
+                Ty::Tuple(ts) => {
+                    Ty::Tuple(ts.into_iter().map(|t| align_map_key_rec(t, env)).collect())
+                }
+                Ty::Set(inner) => Ty::Set(Box::new(align_map_key_rec(*inner, env))),
+                Ty::Seq(inner) => Ty::Seq(Box::new(align_map_key_rec(*inner, env))),
+                Ty::Option(inner) => Ty::Option(Box::new(align_map_key_rec(*inner, env))),
+                other => other,
             }
-            ty
-        };
+        }
+        let align_map_key = |ty: Ty| -> Ty { align_map_key_rec(ty, &env) };
         let mut signature_diags = Vec::new();
         let params = params
             .into_iter()
@@ -3148,6 +3235,115 @@ fn has_dynamic_tag_record_lit(
     module.defs.iter().any(|d| walk(&d.body, &keys, &tag_fields, &is_static_str))
 }
 
+/// True when any record literal in `defs` matches one of `te`'s variant
+/// shapes (`tag_field` + payload fields) with a dynamic (non-literal) tag
+/// expression, so `te` cannot represent that record as a closed `TaggedEnum`.
+fn has_dynamic_tag_for_tagged_enum(
+    defs: &HashMap<String, &OpDef>,
+    te: &TaggedEnumDef,
+    str_const_ops: &HashMap<String, String>,
+) -> bool {
+    let variant_shapes: Vec<BTreeSet<&str>> = te
+        .variants
+        .iter()
+        .map(|v| {
+            let mut s: BTreeSet<&str> = v.fields.iter().map(|(k, _)| k.as_str()).collect();
+            s.insert(te.tag_field.as_str());
+            s
+        })
+        .collect();
+    let is_static_str = |e: &Expr| match &e.kind {
+        ExprKind::Str(_) => true,
+        ExprKind::Ident(n) => str_const_ops.contains_key(n),
+        _ => false,
+    };
+    fn walk(
+        e: &Expr,
+        tag_field: &str,
+        shapes: &[BTreeSet<&str>],
+        is_static_str: &impl Fn(&Expr) -> bool,
+    ) -> bool {
+        match &e.kind {
+            ExprKind::RecordLit(rfs) => {
+                let rkeys: BTreeSet<&str> = rfs.iter().map(|(k, _)| k.as_str()).collect();
+                if shapes.contains(&rkeys)
+                    && rfs
+                        .iter()
+                        .find(|(k, _)| k == tag_field)
+                        .is_some_and(|(_, v)| !is_static_str(v))
+                {
+                    return true;
+                }
+                rfs.iter().any(|(_, v)| walk(v, tag_field, shapes, is_static_str))
+            }
+            ExprKind::Prefix(_, x) | ExprKind::Postfix(_, x) | ExprKind::FieldAccess(x, _) => {
+                walk(x, tag_field, shapes, is_static_str)
+            }
+            ExprKind::Infix(_, a, b) => {
+                walk(a, tag_field, shapes, is_static_str)
+                    || walk(b, tag_field, shapes, is_static_str)
+            }
+            ExprKind::ConjList(xs)
+            | ExprKind::DisjList(xs)
+            | ExprKind::SetLit(xs)
+            | ExprKind::TupleLit(xs) => {
+                xs.iter().any(|x| walk(x, tag_field, shapes, is_static_str))
+            }
+            ExprKind::RecordSet(fs) => {
+                fs.iter().any(|(_, v)| walk(v, tag_field, shapes, is_static_str))
+            }
+            ExprKind::FuncSet { domain, codomain } => {
+                walk(domain, tag_field, shapes, is_static_str)
+                    || walk(codomain, tag_field, shapes, is_static_str)
+            }
+            ExprKind::FuncLit { bounds, body } | ExprKind::SetMap { bounds, expr: body } => {
+                bounds.iter().any(|b| walk(&b.domain, tag_field, shapes, is_static_str))
+                    || walk(body, tag_field, shapes, is_static_str)
+            }
+            ExprKind::SetFilter { bound, filter } => {
+                walk(&bound.domain, tag_field, shapes, is_static_str)
+                    || walk(filter, tag_field, shapes, is_static_str)
+            }
+            ExprKind::Quant { bounds, body, .. } => {
+                bounds.iter().any(|b| walk(&b.domain, tag_field, shapes, is_static_str))
+                    || walk(body, tag_field, shapes, is_static_str)
+            }
+            ExprKind::UnboundedQuant { body, .. } | ExprKind::TemporalQuant { body, .. } => {
+                walk(body, tag_field, shapes, is_static_str)
+            }
+            ExprKind::Choose { domain, body, .. } => {
+                domain.as_ref().is_some_and(|d| walk(d, tag_field, shapes, is_static_str))
+                    || walk(body, tag_field, shapes, is_static_str)
+            }
+            ExprKind::If { cond, then_br, else_br } => {
+                walk(cond, tag_field, shapes, is_static_str)
+                    || walk(then_br, tag_field, shapes, is_static_str)
+                    || walk(else_br, tag_field, shapes, is_static_str)
+            }
+            ExprKind::Case { arms, other } => {
+                arms.iter().any(|(g, v)| {
+                    walk(g, tag_field, shapes, is_static_str)
+                        || walk(v, tag_field, shapes, is_static_str)
+                }) || other.as_ref().is_some_and(|o| walk(o, tag_field, shapes, is_static_str))
+            }
+            ExprKind::Let { defs: ldefs, body } => {
+                ldefs.iter().any(|d| walk(&d.body, tag_field, shapes, is_static_str))
+                    || walk(body, tag_field, shapes, is_static_str)
+            }
+            ExprKind::Apply { callee, args } | ExprKind::FuncApply { base: callee, args } => {
+                walk(callee, tag_field, shapes, is_static_str)
+                    || args.iter().any(|a| walk(a, tag_field, shapes, is_static_str))
+            }
+            ExprKind::Except { base, updates } => {
+                walk(base, tag_field, shapes, is_static_str)
+                    || updates.iter().any(|u| walk(&u.value, tag_field, shapes, is_static_str))
+            }
+            _ => false,
+        }
+    }
+    defs.values().any(|d| walk(&d.body, &te.tag_field, &variant_shapes, &is_static_str))
+}
+
 // Never substitute a storage type for a domain used as a value or
 // enumeration. Only structural checks can unfold the exact predicate.
 fn predicate_domain_only(module: &TlaModule, name: &str) -> bool {
@@ -3252,7 +3448,11 @@ fn try_build_tagged_enum(
         }
     }
 
-    Some(TaggedEnumDef { name: ename, tag_field: candidate_tag, variants })
+    let te = TaggedEnumDef { name: ename, tag_field: candidate_tag, variants };
+    if has_dynamic_tag_for_tagged_enum(defs, &te, &env.str_const_ops) {
+        return None;
+    }
+    Some(te)
 }
 
 /// Joining two products with string and numeric alternatives in the same
@@ -5509,7 +5709,7 @@ fn infer_expr(
                 // Record literals are discovered during the first pass. A
                 // single owner seen so far need not be unique: a message
                 // consumer can appear before any producer in the module.
-                Ty::Var(_) if solver.pass > 0 => {
+                Ty::Var(vid) if solver.pass > 0 => {
                     let mut matching: Vec<(Ty, Ty)> = env
                         .structs
                         .values()
@@ -5532,6 +5732,23 @@ fn infer_expr(
                     if matching.len() == 1 {
                         let (owner_ty, fty) = matching.into_iter().next().unwrap();
                         solver.unify(&bt, &owner_ty);
+                        return fty;
+                    }
+                    if matching.is_empty() {
+                        let fty = solver
+                            .var_field_accesses
+                            .get(&vid)
+                            .and_then(|m| m.get(field))
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                let fresh = solver.fresh();
+                                solver
+                                    .var_field_accesses
+                                    .entry(vid)
+                                    .or_default()
+                                    .insert(field.clone(), fresh.clone());
+                                fresh
+                            });
                         return fty;
                     }
                 }
