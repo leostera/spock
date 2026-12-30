@@ -37,6 +37,7 @@ import TypedTLA.TemporalOps
 import TypedTLA.TemporalContracts
 import TypedTLA.TemporalAdequacy
 import TypedTLA.LiveProjection
+import TypedTLA.HoistCaching
 
 /-!
 # Typed Temporal Logic of Actions — Lean 4 Mechanization
@@ -461,3 +462,22 @@ the dependencies of selected results. `Audit.lean` checks every declaration.
 #print axioms TypedTLA.projected_weak_initial_bits
 #print axioms TypedTLA.LiveProjection.fast_path_iff
 #print axioms TypedTLA.LiveProjection.split_loops
+-- Engine hoist, lazy caching, let sinking, and invariant-guard loop break soundness
+#print axioms TypedTLA.req_and_split_equiv
+#print axioms TypedTLA.req_and_short_circuit_witness
+#print axioms TypedTLA.lazy_cached_equiv_exact
+#print axioms TypedTLA.eager_hoist_unsound_on_fallible_empty_counterexample
+#print axioms TypedTLA.pure_step_let_sink_equiv
+#print axioms TypedTLA.fallible_let_sink_counterexample
+#print axioms TypedTLA.pure_expr_let_sink_ite_then_equiv
+#print axioms TypedTLA.pure_expr_let_sink_ite_else_equiv
+#print axioms TypedTLA.pure_expr_let_sink_and_equiv
+#print axioms TypedTLA.pure_expr_let_sink_or_equiv
+#print axioms TypedTLA.pure_expr_let_sink_imp_equiv
+#print axioms TypedTLA.invariant_guard_break_equiv
+#print axioms TypedTLA.nested_invariant_guard_break_equiv
+#print axioms TypedTLA.fallible_prefix_break_counterexample
+#print axioms TypedTLA.any_branch_break_counterexample
+#print axioms TypedTLA.mapUpdate_infallible
+#print axioms TypedTLA.matchSum_infallible
+#print axioms TypedTLA.vm_memo_sound
