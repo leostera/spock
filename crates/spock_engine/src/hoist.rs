@@ -19,16 +19,23 @@
 
 use std::collections::{HashMap, HashSet};
 
-use spock_ir::{BinOp, Builtin, Domain, Expr, ExprKind, FnId, LocalId, Program, Step, UnOp};
+use spock_ir::{
+    ActionId, BinOp, Builtin, Domain, Expr, ExprKind, FnId, LocalId, PathStep, Program, Step, Ty,
+    Type, TypeDefKind, TypeId, UnOp,
+};
 
-use crate::rt::MAX_ELEMENTS;
+use crate::rt::{MAX_ELEMENTS, MAX_SUBSETS_OF};
 
 pub(crate) struct Hoist<'p> {
     program: &'p Program,
     /// Whether each function's body can fail, as worked out so far.
     fails: HashMap<FnId, bool>,
+    /// Whether each action's body can fail, as worked out so far.
+    action_fails: HashMap<ActionId, bool>,
     /// The value of each constant that is a small integer.
     pub ints: Vec<Option<i64>>,
+    /// The cardinality of each constant that is a set.
+    pub set_lens: Vec<Option<usize>>,
 }
 
 /// A statement at the head of a loop's body.
@@ -39,7 +46,13 @@ enum Statement<'s> {
 
 impl<'p> Hoist<'p> {
     pub(crate) fn new(program: &'p Program) -> Hoist<'p> {
-        Hoist { program, fails: HashMap::new(), ints: Vec::new() }
+        Hoist {
+            program,
+            fails: HashMap::new(),
+            action_fails: HashMap::new(),
+            ints: Vec::new(),
+            set_lens: Vec::new(),
+        }
     }
 
     /// `step`, with what can leave each loop moved out of it, inner loops first so that a
@@ -165,7 +178,6 @@ impl<'p> Hoist<'p> {
     /// Conservative: returns `false` only when every expression and domain in `step` is pure.
     pub(crate) fn step_can_fail(&mut self, step: &Step) -> bool {
         let mut todo = vec![step];
-        let mut seen_actions = HashSet::new();
         while let Some(s) = todo.pop() {
             match s {
                 Step::Yield(e) => {
@@ -207,7 +219,7 @@ impl<'p> Hoist<'p> {
                     todo.push(otherwise);
                 }
                 Step::Match { scrutinee, arms } => {
-                    if self.can_fail(scrutinee) {
+                    if arms.is_empty() || self.can_fail(scrutinee) {
                         return true;
                     }
                     for (_, arm) in arms {
@@ -215,11 +227,8 @@ impl<'p> Hoist<'p> {
                     }
                 }
                 Step::Bind { action, args, then, .. } => {
-                    if args.iter().any(|a| self.can_fail(a)) {
+                    if args.iter().any(|a| self.can_fail(a)) || self.action_fails(*action) {
                         return true;
-                    }
-                    if seen_actions.insert(*action) {
-                        todo.push(&self.program.actions[action.index()].body);
                     }
                     todo.push(then);
                 }
@@ -233,6 +242,7 @@ impl<'p> Hoist<'p> {
     pub(crate) fn can_fail(&mut self, e: &Expr) -> bool {
         let mut fails = false;
         let mut calls = Vec::new();
+        let mut enabled_actions = Vec::new();
         e.visit(&mut |e| {
             fails |= match &e.kind {
                 ExprKind::Bool(_)
@@ -255,6 +265,16 @@ impl<'p> Hoist<'p> {
                 | ExprKind::Set(_)
                 | ExprKind::Seq(_)
                 | ExprKind::Quant { .. } => false,
+                // The front end checks match exhaustiveness; only an empty match fails on its own.
+                ExprKind::Match { arms, .. } => arms.is_empty(),
+                // Map literals fail only on duplicate keys (impossible for <= 1 pair or distinct constants).
+                ExprKind::Map(pairs) => pairs.len() > 1 && !self.distinct_const_keys(pairs),
+                // `MapOf` keys come sorted and distinct from its domain; any streamed-domain build
+                // limit error is caught when `e.visit` checks the domain's expression.
+                ExprKind::MapOf { .. } => false,
+                // Field/component updates and final-step map updates (`Put`/`PutSlot`) cannot fail;
+                // nested index reads and sequence index updates can.
+                ExprKind::Update { base, updates } => self.update_can_fail(base.ty, updates),
                 // A set of more elements than the runtime builds is an error, where no
                 // collection bounds the comprehension's loops (`compile::unbounded`): over
                 // several binders here, and over a range where its bounds don't rule it out,
@@ -262,7 +282,7 @@ impl<'p> Hoist<'p> {
                 ExprKind::SetOf { binders, .. } => binders.len() > 1,
                 ExprKind::Unary(op, _) => match op {
                     UnOp::Not => false,
-                    UnOp::Neg => true,
+                    UnOp::Neg => self.known_int(e).is_none(),
                 },
                 ExprKind::Binary(op, _, b) => match op {
                     BinOp::And
@@ -280,10 +300,11 @@ impl<'p> Hoist<'p> {
                     | BinOp::In
                     | BinOp::Subset
                     | BinOp::Concat => false,
-                    BinOp::Add | BinOp::Sub | BinOp::Mul => true,
-                    // Only a divisor that is never 0 or -1: no division by zero, no overflow.
+                    BinOp::Add | BinOp::Sub | BinOp::Mul => self.known_int(e).is_none(),
+                    // Only a known-safe const expression or a divisor that is never 0 or -1.
                     BinOp::Div | BinOp::Rem => {
-                        !matches!(b.kind, ExprKind::Int(n) if n != 0 && n != -1)
+                        self.known_int(e).is_none()
+                            && !matches!(self.known_int(b), Some(n) if n != 0 && n != -1)
                     }
                 },
                 ExprKind::Builtin(b, args) => match b {
@@ -295,25 +316,49 @@ impl<'p> Hoist<'p> {
                     | Builtin::Push
                     | Builtin::Elements => false,
                     // Too many elements is an error, which bounds known now rule out.
-                    Builtin::RangeSet => match (self.int(&args[0]), self.int(&args[1])) {
+                    Builtin::RangeSet => match (self.known_int(&args[0]), self.known_int(&args[1]))
+                    {
                         (Some(lo), Some(hi)) => {
                             hi >= lo && (hi as i128 - lo as i128) >= MAX_ELEMENTS as i128
                         }
                         _ => true,
                     },
-                    Builtin::RangeSetExcl => match (self.int(&args[0]), self.int(&args[1])) {
-                        (Some(lo), Some(hi)) => hi > lo && hi.abs_diff(lo) > MAX_ELEMENTS as u64,
+                    Builtin::RangeSetExcl => {
+                        match (self.known_int(&args[0]), self.known_int(&args[1])) {
+                            (Some(lo), Some(hi)) => {
+                                hi > lo && hi.abs_diff(lo) > MAX_ELEMENTS as u64
+                            }
+                            _ => true,
+                        }
+                    }
+                    // Built powersets fail above `MAX_SUBSETS_OF` (20 <= 54 streamed limit).
+                    Builtin::Subsets => {
+                        !matches!(self.set_len_upper_bound(&args[0]), Some(n) if n <= MAX_SUBSETS_OF)
+                    }
+                    // Built `maps(K, V)` fails above `MAX_ELEMENTS` (2^24 <= 2^55-1 streamed limit).
+                    Builtin::Maps => match (
+                        self.set_len_upper_bound(&args[0]),
+                        self.set_len_upper_bound(&args[1]),
+                    ) {
+                        (Some(k), Some(v)) => {
+                            if k == 0 || v <= 1 {
+                                false
+                            } else {
+                                u32::try_from(k)
+                                    .ok()
+                                    .and_then(|exp| (v as u128).checked_pow(exp))
+                                    .is_none_or(|count| count > MAX_ELEMENTS as u128)
+                            }
+                        }
                         _ => true,
                     },
+                    Builtin::ToNat => !matches!(self.known_int(&args[0]), Some(n) if n >= 0),
                     Builtin::Contract { .. }
-                    | Builtin::Subsets
-                    | Builtin::Maps
                     | Builtin::Head
                     | Builtin::Tail
                     | Builtin::Slice
                     | Builtin::Min
                     | Builtin::Max
-                    | Builtin::ToNat
                     | Builtin::BitVec(_)
                     | Builtin::Float(_)
                     | Builtin::Rational(_)
@@ -323,23 +368,160 @@ impl<'p> Hoist<'p> {
                     calls.push(*f);
                     false
                 }
-                ExprKind::Index(..)
-                | ExprKind::Match { .. }
-                | ExprKind::Map(_)
-                | ExprKind::MapOf { .. }
-                | ExprKind::Update { .. }
-                | ExprKind::Choose { .. }
-                | ExprKind::Enabled(..) => true,
+                ExprKind::Enabled(a, _) => {
+                    enabled_actions.push(*a);
+                    false
+                }
+                ExprKind::Index(..) | ExprKind::Choose { .. } => true,
             };
         });
-        fails || calls.into_iter().any(|f| self.function_fails(f))
+        fails
+            || calls.into_iter().any(|f| self.function_fails(f))
+            || enabled_actions.into_iter().any(|a| self.action_fails(a))
     }
 
-    /// The value of `e`, if it is an integer known before any state.
-    fn int(&self, e: &Expr) -> Option<i64> {
-        match e.kind {
-            ExprKind::Int(n) => Some(n),
-            ExprKind::Const(id) => self.ints.get(id.index()).copied().flatten(),
+    /// Whether an `ExprKind::Update` path itself can fail (nested index lookup or seq update).
+    fn update_can_fail(&self, base_ty: Ty, updates: &[(Vec<PathStep>, Expr)]) -> bool {
+        for (path, _) in updates {
+            if path.is_empty() {
+                return true;
+            }
+            let mut cur_ty = base_ty;
+            for (idx, step) in path.iter().enumerate() {
+                let is_last = idx + 1 == path.len();
+                match step {
+                    PathStep::Field(i) => match self.program.ty(cur_ty) {
+                        Type::Def(id) => match &self.program.def(*id).kind {
+                            TypeDefKind::Struct(fields) => {
+                                let Some(f) = fields.get(*i as usize) else {
+                                    return true;
+                                };
+                                cur_ty = f.ty;
+                            }
+                            _ => return true,
+                        },
+                        _ => return true,
+                    },
+                    PathStep::Component(i) => match self.program.ty(cur_ty) {
+                        Type::Tuple(tys) => {
+                            let Some(&t) = tys.get(*i as usize) else {
+                                return true;
+                            };
+                            cur_ty = t;
+                        }
+                        _ => return true,
+                    },
+                    PathStep::Index(_) => match self.program.ty(cur_ty) {
+                        Type::Map(_, _) if is_last => {}
+                        _ => return true,
+                    },
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether every key in a map literal is a compile-time constant distinct from the others.
+    fn distinct_const_keys(&self, pairs: &[(Expr, Expr)]) -> bool {
+        #[derive(PartialEq, Eq, Hash)]
+        enum ConstKey<'a> {
+            Bool(bool),
+            Int(i64),
+            Atom(TypeId, u32),
+            Ctor(TypeId, u32),
+            Char(char),
+            Str(&'a str),
+        }
+        let mut seen = HashSet::with_capacity(pairs.len());
+        for (k, _) in pairs {
+            let ck = if let Some(n) = self.known_int(k) {
+                ConstKey::Int(n)
+            } else {
+                match &k.kind {
+                    ExprKind::Bool(b) => ConstKey::Bool(*b),
+                    ExprKind::Atom(ty, i) => ConstKey::Atom(*ty, *i),
+                    ExprKind::Ctor(ty, i, fs) if fs.is_empty() => ConstKey::Ctor(*ty, *i),
+                    ExprKind::Char(c) => ConstKey::Char(*c),
+                    ExprKind::Str(s) => ConstKey::Str(s),
+                    _ => return false,
+                }
+            };
+            if !seen.insert(ck) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The integer `e` evaluates to, if it is a literal, a known small-int constant, or
+    /// checked arithmetic on them that cannot overflow or divide by zero.
+    fn known_int(&self, e: &Expr) -> Option<i64> {
+        let mut rights = Vec::new();
+        let mut left = e;
+        while let ExprKind::Binary(op, a, b) = &left.kind {
+            if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem) {
+                return None;
+            }
+            rights.push((*op, self.known_int(b)?));
+            left = a;
+        }
+        let mut x = match &left.kind {
+            ExprKind::Int(n) => *n,
+            ExprKind::Const(id) => self.ints.get(id.index()).copied().flatten()?,
+            ExprKind::Unary(UnOp::Neg, a) => self.known_int(a)?.checked_neg()?,
+            _ => return None,
+        };
+        for (op, y) in rights.into_iter().rev() {
+            x = match op {
+                BinOp::Add => x.checked_add(y),
+                BinOp::Sub => x.checked_sub(y),
+                BinOp::Mul => x.checked_mul(y),
+                BinOp::Div => x.checked_div(y),
+                BinOp::Rem => x.checked_rem(y),
+                _ => unreachable!("arithmetic"),
+            }?;
+        }
+        Some(x)
+    }
+
+    /// Conservative compile-time upper bound on the cardinality of set expression `e`.
+    fn set_len_upper_bound(&self, e: &Expr) -> Option<usize> {
+        match &e.kind {
+            ExprKind::Const(id) => self.set_lens.get(id.index()).copied().flatten(),
+            ExprKind::Set(items) => Some(items.len()),
+            ExprKind::Builtin(Builtin::RangeSet, args) => {
+                let (lo, hi) = (self.known_int(&args[0])?, self.known_int(&args[1])?);
+                let n = i128::from(hi) - i128::from(lo) + 1;
+                if n <= 0 {
+                    Some(0)
+                } else if n <= MAX_ELEMENTS as i128 {
+                    Some(n as usize)
+                } else {
+                    None
+                }
+            }
+            ExprKind::Builtin(Builtin::RangeSetExcl, args) => {
+                let (lo, hi) = (self.known_int(&args[0])?, self.known_int(&args[1])?);
+                let n = i128::from(hi) - i128::from(lo);
+                if n <= 0 {
+                    Some(0)
+                } else if n <= MAX_ELEMENTS as i128 {
+                    Some(n as usize)
+                } else {
+                    None
+                }
+            }
+            ExprKind::Binary(BinOp::Diff, a, _) => self.set_len_upper_bound(a),
+            ExprKind::Binary(BinOp::Intersect, a, b) => {
+                match (self.set_len_upper_bound(a), self.set_len_upper_bound(b)) {
+                    (Some(x), Some(y)) => Some(x.min(y)),
+                    (Some(x), None) | (None, Some(x)) => Some(x),
+                    (None, None) => None,
+                }
+            }
+            ExprKind::Binary(BinOp::Union, a, b) => {
+                self.set_len_upper_bound(a)?.checked_add(self.set_len_upper_bound(b)?)
+            }
             _ => None,
         }
     }
@@ -354,6 +536,17 @@ impl<'p> Hoist<'p> {
         self.fails.insert(f, true);
         let fails = func.recursive || self.can_fail(&func.body);
         self.fails.insert(f, fails);
+        fails
+    }
+
+    /// Whether running action `a` can be an error.
+    pub(crate) fn action_fails(&mut self, a: ActionId) -> bool {
+        if let Some(&fails) = self.action_fails.get(&a) {
+            return fails;
+        }
+        self.action_fails.insert(a, true);
+        let fails = self.step_can_fail(&self.program.actions[a.index()].body);
+        self.action_fails.insert(a, fails);
         fails
     }
 }

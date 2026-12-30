@@ -83,7 +83,7 @@ fn err<T>(message: impl Into<String>) -> Result<T> {
 /// Building more is an error, which another backend that doesn't build them must report too.
 pub const MAX_ELEMENTS: usize = 1 << 24;
 /// The most elements of a set whose subsets the runtime builds.
-const MAX_SUBSETS_OF: usize = 20;
+pub(crate) const MAX_SUBSETS_OF: usize = 20;
 /// Streaming only needs an index for each subset, all of which must be small integers.
 const MAX_STREAMED_SUBSET_BITS: usize = 54;
 

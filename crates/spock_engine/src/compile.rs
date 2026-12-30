@@ -577,6 +577,15 @@ fn compile_with_options_extra(
     let mut c = Compiler::new(program, heap, backend);
     c.constants()?;
     c.hoist.ints = c.consts.iter().map(|w| w.as_small()).collect();
+    c.hoist.set_lens = c
+        .consts
+        .iter()
+        .enumerate()
+        .map(|(i, &w)| {
+            matches!(program.ty(program.consts[i].ty), Type::Set(_))
+                .then(|| crate::rt::set_len(c.heap.store, w))
+        })
+        .collect();
     c.code.layout = Layout::new(program, c.heap, &c.consts);
     let types = TypeChecks::new(program, &c.code.layout, |bound| {
         int_of(c.heap.store, c.consts[bound.index()])
