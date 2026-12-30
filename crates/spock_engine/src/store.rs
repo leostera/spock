@@ -1261,4 +1261,101 @@ pub(crate) mod tests {
             assert_eq!(other, &words[0], "every writer got the same words");
         }
     }
+
+    #[test]
+    fn reclaim_old_tables_frees_retired_tables_across_quiescent_barriers() {
+        let store = Store::new(5, 8);
+        let mut expected: Vec<(i32, Word)> = Vec::new();
+
+        for round in 0..4i32 {
+            let base = round * 1_500;
+            let prev = &expected;
+            let round_words: Vec<Vec<(i32, Word)>> = std::thread::scope(|s| {
+                let handles: Vec<_> = (0..8)
+                    .map(|t| {
+                        let store = &store;
+                        s.spawn(move || {
+                            let mut w = store.writer(t);
+                            // Exercise fence-free read-hit probes on prior keys while writers grow.
+                            for &(k, want) in prev.iter().step_by(7) {
+                                let got = w.intern(Kind::Set, &[Word::int(k), Word::int(-k)]);
+                                assert_eq!(got, want, "prior key changed across live growth");
+                            }
+                            (0..1_500)
+                                .map(|i| {
+                                    let k = base + ((i * 7919 + t as i32 * 104_729) % 1_500);
+                                    let word = w.intern(Kind::Set, &[Word::int(k), Word::int(-k)]);
+                                    (k, word)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        let mut v = h.join().expect("worker thread finished cleanly");
+                        v.sort_by_key(|(k, _)| *k);
+                        v
+                    })
+                    .collect()
+            });
+
+            // Quiescent barrier: all scoped workers have joined.
+            let retired_before = store.retired_table_count();
+            // SAFETY: no worker thread accesses `store` after `thread::scope` returns.
+            let freed = unsafe { store.reclaim_old_tables() };
+            assert_eq!(freed, retired_before);
+            assert_eq!(store.retired_table_count(), 0);
+            // Calling again at the barrier hits the empty fast path and frees nothing.
+            // SAFETY: still quiescent.
+            assert_eq!(unsafe { store.reclaim_old_tables() }, 0);
+
+            for other in &round_words[1..] {
+                assert_eq!(other, &round_words[0], "every worker agreed on round {round}");
+            }
+            expected.extend_from_slice(&round_words[0]);
+            assert_eq!(store.len(), expected.len());
+        }
+
+        // Across 6,000 distinct entries starting at capacity 32, live growth must have happened
+        // and every retired table must have been reclaimed.
+        assert!(store.capacity() >= 6_000);
+        assert_eq!(store.retired_table_count(), 0);
+
+        let mut verify = store.writer(0);
+        for &(k, want) in &expected {
+            let got = verify.intern(Kind::Set, &[Word::int(k), Word::int(-k)]);
+            assert_eq!(got, want);
+            assert_eq!(store.words(got), &[Word::int(k), Word::int(-k)]);
+        }
+        assert_eq!(store.len(), expected.len());
+    }
+
+    #[test]
+    fn exclusive_grow_reclaims_retired_tables_even_when_already_large_enough() {
+        let store = Store::new(4, 2);
+        let word = store.writer(0).intern(Kind::Seq, &[Word::int(42)]);
+
+        store.grow_live(6);
+        assert_eq!(store.capacity(), 64);
+        assert_eq!(store.retired_table_count(), 1);
+
+        // Target capacity (32) is already satisfied, yet exclusive `try_grow` must still
+        // reclaim retired tables left behind by `grow_live`.
+        // SAFETY: exclusive access in single-threaded test.
+        assert!(unsafe { store.try_grow(5, 1) }.is_ok());
+        assert_eq!(store.retired_table_count(), 0);
+
+        store.grow_live(7);
+        assert_eq!(store.capacity(), 128);
+        assert_eq!(store.retired_table_count(), 1);
+
+        // Normal exclusive `grow` also reclaims all retired tables.
+        // SAFETY: exclusive access in single-threaded test.
+        unsafe { store.grow(8, 2) };
+        assert_eq!(store.capacity(), 256);
+        assert_eq!(store.retired_table_count(), 0);
+        assert_eq!(store.writer(1).intern(Kind::Seq, &[Word::int(42)]), word);
+    }
 }

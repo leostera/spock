@@ -211,6 +211,13 @@ pub fn explore_graph(program: &Program, options: &GraphOptions) -> Result<Explor
 }
 
 fn explore_here(program: &Program, options: &GraphOptions) -> Result<ExploredGraph, String> {
+    explore_here_with_stats(program, options).map(|(graph, _)| graph)
+}
+
+fn explore_here_with_stats(
+    program: &Program,
+    options: &GraphOptions,
+) -> Result<(ExploredGraph, bool), String> {
     let started = Instant::now();
     let store = Store::new(FIRST_LOG2, 1);
     let mut heap = Heap::new(store.writer(0));
@@ -542,23 +549,197 @@ fn explore_here(program: &Program, options: &GraphOptions) -> Result<ExploredGra
         .map(|words| decode_fields(program, &compiled.code.layout, &store, words))
         .collect();
 
-    Ok(ExploredGraph {
-        states,
-        initial_count,
-        state_depth,
-        parent,
-        succs,
-        depth,
-        complete_depth,
-        generated,
-        deadlocks,
-        deadlock_states,
-        truncated,
-        truncation_reason,
-        stopped_reason,
-        assumptions_failed,
-        invariant_violations,
-        type_violations,
-        step_property_violations,
-    })
+    let promoted = compiled.code.native.get().is_some();
+
+    Ok((
+        ExploredGraph {
+            states,
+            initial_count,
+            state_depth,
+            parent,
+            succs,
+            depth,
+            complete_depth,
+            generated,
+            deadlocks,
+            deadlock_states,
+            truncated,
+            truncation_reason,
+            stopped_reason,
+            assumptions_failed,
+            invariant_violations,
+            type_violations,
+            step_property_violations,
+        },
+        promoted,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load_model(source: &str, model: &str) -> Program {
+        spock_types::load("<test>", source, Some(model)).expect("valid test spec")
+    }
+
+    fn assert_graphs_identical(a: &ExploredGraph, b: &ExploredGraph) {
+        assert_eq!(a.states, b.states, "states differ");
+        assert_eq!(a.initial_count, b.initial_count, "initial_count differs");
+        assert_eq!(a.state_depth, b.state_depth, "state_depth differs");
+        assert_eq!(a.parent, b.parent, "parent differs");
+        assert_eq!(a.succs, b.succs, "succs differ");
+        assert_eq!(a.depth, b.depth, "depth differs");
+        assert_eq!(a.complete_depth, b.complete_depth, "complete_depth differs");
+        assert_eq!(a.generated, b.generated, "generated differs");
+        assert_eq!(a.deadlocks, b.deadlocks, "deadlocks differ");
+        assert_eq!(a.deadlock_states, b.deadlock_states, "deadlock_states differ");
+        assert_eq!(a.truncated, b.truncated, "truncated differs");
+        assert_eq!(a.truncation_reason, b.truncation_reason, "truncation_reason differs");
+        assert_eq!(a.stopped_reason, b.stopped_reason, "stopped_reason differs");
+        assert_eq!(a.assumptions_failed, b.assumptions_failed, "assumptions_failed differ");
+        assert_eq!(a.invariant_violations, b.invariant_violations, "invariant_violations differ");
+        assert_eq!(a.type_violations, b.type_violations, "type_violations differ");
+        assert_eq!(
+            a.step_property_violations, b.step_property_violations,
+            "step_property_violations differ"
+        );
+    }
+
+    #[test]
+    fn explore_graph_promotes_init_heavy_small_model_and_matches_vm() {
+        let src = r#"
+type Node;
+struct State {
+    m: Map<Node, 0..=1>,
+    done: Bool,
+}
+impl State {
+    action init() -> State {
+        any m in maps({n for n: Node}, {0, 1}) {
+            State { m, done: false }
+        }
+    }
+    action step(self) -> State {
+        require !self.done;
+        any n: Node {
+            Self { m: self.m.update(n, 1 - self.m[n]), done: true }
+        }
+    }
+    fn inv_ok(self) -> Bool {
+        all n: Node { self.m[n] >= 0 }
+    }
+}
+model m {
+    type Node = {n1, n2, n3};
+    init = State::init;
+    next = State::step;
+    invariants = [State::inv_ok];
+}
+"#;
+        let program = load_model(src, "m");
+        let vm_opts = GraphOptions { backend: Backend::Vm, ..GraphOptions::default() };
+        let (vm_graph, vm_promoted) =
+            explore_here_with_stats(&program, &vm_opts).expect("VM explore_graph");
+        assert!(!vm_promoted);
+        assert_eq!(vm_graph.states.len(), 16);
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let native_opts =
+                GraphOptions { backend: Backend::MachineCode, ..GraphOptions::default() };
+            let (native_graph, native_promoted) =
+                explore_here_with_stats(&program, &native_opts).expect("Native explore_graph");
+            assert!(
+                native_promoted,
+                "init_heavy model should promote to Cranelift JIT even with <256 states"
+            );
+            assert_graphs_identical(&native_graph, &vm_graph);
+        }
+    }
+
+    #[test]
+    fn explore_graph_promotes_small_state_heavy_action_mid_level_and_matches_vm() {
+        let src = r#"
+struct State {
+    x: 0..=11,
+}
+impl State {
+    action init() -> State {
+        State { x: 0 }
+    }
+    action next(self) -> State {
+        require self.x < 11;
+        any k in 0..=500 {
+            State { x: if k == 500 { self.x + 1 } else { self.x } }
+        }
+    }
+    fn inv_small(self) -> Bool {
+        self.x < 10
+    }
+}
+model m {
+    init = State::init;
+    next = State::next;
+    invariants = [State::inv_small];
+}
+"#;
+        let program = load_model(src, "m");
+        let vm_opts = GraphOptions { backend: Backend::Vm, ..GraphOptions::default() };
+        let (vm_graph, vm_promoted) =
+            explore_here_with_stats(&program, &vm_opts).expect("VM explore_graph");
+        assert!(!vm_promoted);
+        assert_eq!(vm_graph.states.len(), 12);
+        assert_eq!(vm_graph.deadlocks, 1);
+        assert_eq!(vm_graph.invariant_violations.get("State::inv_small"), Some(&10));
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let native_opts =
+                GraphOptions { backend: Backend::MachineCode, ..GraphOptions::default() };
+            let (native_graph, native_promoted) =
+                explore_here_with_stats(&program, &native_opts).expect("Native explore_graph");
+            assert!(
+                native_promoted,
+                "small-state heavy-action model should promote on generated transitions / time"
+            );
+            assert_graphs_identical(&native_graph, &vm_graph);
+        }
+    }
+
+    #[test]
+    fn explore_graph_depth_cap_parity_without_unwrap() {
+        let src = r#"
+struct State { x: 0..=5 }
+impl State {
+    action init() -> State { State { x: 0 } }
+    action next(self) -> State {
+        require self.x < 5;
+        State { x: self.x + 1 }
+    }
+}
+model m {
+    init = State::init;
+    next = State::next;
+}
+"#;
+        let program = load_model(src, "m");
+        let vm_opts =
+            GraphOptions { max_depth: Some(3), backend: Backend::Vm, ..GraphOptions::default() };
+        let vm_graph = explore_graph(&program, &vm_opts).expect("VM explore_graph");
+        assert!(vm_graph.truncated);
+        assert_eq!(vm_graph.truncation_reason.as_deref(), Some("max_depth (3)"));
+        assert_eq!(vm_graph.states.len(), 3);
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let native_opts = GraphOptions {
+                max_depth: Some(3),
+                backend: Backend::MachineCode,
+                ..GraphOptions::default()
+            };
+            let native_graph = explore_graph(&program, &native_opts).expect("Native explore_graph");
+            assert_graphs_identical(&native_graph, &vm_graph);
+        }
+    }
 }
