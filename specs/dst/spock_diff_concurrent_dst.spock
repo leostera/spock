@@ -1,0 +1,277 @@
+// Formal verification model of concurrent side A || side B exploration in `spock diff`.
+//
+// Models arbitrary thread interleavings of side A and side B (independent progress,
+// completion, truncation, and failure) joined at a `std::thread::scope` barrier, across
+// sequential (`workers == 1`) and concurrent (`workers >= 2`) worker budgets.
+//
+// Verified via both exhaustive model checking (`spock check`) and inductive SMT proof
+// (`spock prove --solver z3`):
+//   1. `deterministic_result`: joined output equals sequential A-then-B for every interleaving.
+//   2. `a_first_error_precedence`: whenever side A errors, the merged error is always A's
+//      error even when side B failed earlier in wall time.
+//   3. `concurrency_bound`: active workers never exceed `min(workers, 2)` (and `<= 1` when
+//      `workers == 1`).
+//
+// Includes a negative non-vacuity model (`FIRST_ERROR_WINS = true`) proving that returning
+// the first-to-fail error violates `a_first_error_precedence`.
+
+const FIRST_ERROR_WINS: Bool;
+
+type SideOutcome =
+    | Complete
+    | Truncated
+    | Failed
+
+type Phase =
+    | Pending
+    | Running
+    | Finished
+
+type ErrorSide =
+    | NoSide
+    | SideA
+    | SideB
+
+type MergedOutcome =
+    | NoneYet
+    | BothComplete
+    | BothTruncated
+    | ATruncatedOnly
+    | BTruncatedOnly
+    | ErrFromA
+    | ErrFromB
+
+fn seq_merge(a: SideOutcome, b: SideOutcome) -> MergedOutcome {
+    match a {
+        Failed => ErrFromA,
+        Complete => match b {
+            Failed => ErrFromB,
+            Complete => BothComplete,
+            Truncated => BTruncatedOnly,
+        },
+        Truncated => match b {
+            Failed => ErrFromB,
+            Complete => ATruncatedOnly,
+            Truncated => BothTruncated,
+        },
+    }
+}
+
+struct DiffExec {
+    workers: 1..=8,
+    target_a: SideOutcome,
+    target_b: SideOutcome,
+    phase_a: Phase,
+    phase_b: Phase,
+    steps_a: 0..=2,
+    steps_b: 0..=2,
+    active_workers: 0..=2,
+    first_err_side: ErrorSide,
+    joined: Bool,
+    merged: MergedOutcome,
+}
+
+impl DiffExec {
+    action init() -> DiffExec {
+        any w in 1..=8 {
+            any ta in {Complete, Truncated, Failed} {
+                any tb in {Complete, Truncated, Failed} {
+                    DiffExec {
+                        workers: w,
+                        target_a: ta,
+                        target_b: tb,
+                        phase_a: Pending,
+                        phase_b: Pending,
+                        steps_a: 0,
+                        steps_b: 0,
+                        active_workers: 0,
+                        first_err_side: NoSide,
+                        joined: false,
+                        merged: NoneYet,
+                    }
+                }
+            }
+        }
+    }
+
+    action start_a(self) -> DiffExec {
+        require !self.joined && self.phase_a == Pending;
+        require self.workers >= 2 || self.phase_b == Pending;
+        DiffExec {
+            ..self,
+            phase_a: Running,
+            active_workers: self.active_workers + 1,
+        }
+    }
+
+    action start_b(self) -> DiffExec {
+        require !self.joined && self.phase_b == Pending;
+        require self.workers >= 2 || (self.phase_a == Finished && self.target_a != Failed);
+        DiffExec {
+            ..self,
+            phase_b: Running,
+            active_workers: self.active_workers + 1,
+        }
+    }
+
+    action step_a(self) -> DiffExec {
+        require self.phase_a == Running && self.steps_a < 2;
+        DiffExec {
+            ..self,
+            steps_a: self.steps_a + 1,
+        }
+    }
+
+    action step_b(self) -> DiffExec {
+        require self.phase_b == Running && self.steps_b < 2;
+        DiffExec {
+            ..self,
+            steps_b: self.steps_b + 1,
+        }
+    }
+
+    action finish_a(self) -> DiffExec {
+        require self.phase_a == Running;
+        let err_side = if self.first_err_side == NoSide && self.target_a == Failed {
+            SideA
+        } else {
+            self.first_err_side
+        };
+        DiffExec {
+            ..self,
+            phase_a: Finished,
+            active_workers: self.active_workers - 1,
+            first_err_side: err_side,
+        }
+    }
+
+    action finish_b(self) -> DiffExec {
+        require self.phase_b == Running;
+        let err_side = if self.first_err_side == NoSide && self.target_b == Failed {
+            SideB
+        } else {
+            self.first_err_side
+        };
+        DiffExec {
+            ..self,
+            phase_b: Finished,
+            active_workers: self.active_workers - 1,
+            first_err_side: err_side,
+        }
+    }
+
+    action join_scope(self) -> DiffExec {
+        require !self.joined;
+        let seq_short_circuit = self.workers == 1
+        && self.phase_a == Finished
+        && self.target_a == Failed
+        && self.phase_b == Pending;
+        let both_done = self.phase_a == Finished && self.phase_b == Finished;
+        require seq_short_circuit || both_done;
+        let result = if FIRST_ERROR_WINS && self.first_err_side == SideB {
+            ErrFromB
+        } else {
+            seq_merge(self.target_a, self.target_b)
+        };
+        DiffExec {
+            ..self,
+            joined: true,
+            merged: result,
+        }
+    }
+
+    action stutter(self) -> DiffExec {
+        require self.joined;
+        self
+    }
+
+    action next(self) -> DiffExec {
+        any {
+            self.start_a(),
+            self.start_b(),
+            self.step_a(),
+            self.step_b(),
+            self.finish_a(),
+            self.finish_b(),
+            self.join_scope(),
+            self.stutter(),
+        }
+    }
+
+    fn well_formed(self) -> Bool {
+        let running_a = if self.phase_a == Running { 1 } else { 0 };
+        let running_b = if self.phase_b == Running { 1 } else { 0 };
+        let seq_ok = self.workers == 1
+        ==> (
+            !(self.phase_a == Running && self.phase_b == Running)
+            && (self.phase_b != Pending ==> (self.phase_a == Finished && self.target_a != Failed))
+        );
+        let join_ok = (!self.joined ==> self.merged == NoneYet)
+        && (
+            self.joined
+            ==> (
+                self.phase_a == Finished
+                && (
+                    self.phase_b == Finished
+                    || (self.workers == 1 && self.target_a == Failed && self.phase_b == Pending)
+                )
+            )
+        );
+        let err_ok = (
+            self.first_err_side == SideA
+            ==> (self.phase_a == Finished && self.target_a == Failed)
+        )
+        && (self.first_err_side == SideB ==> (self.phase_b == Finished && self.target_b == Failed));
+        self.workers >= 1
+        && self.workers <= 8
+        && self.steps_a >= 0
+        && self.steps_a <= 2
+        && self.steps_b >= 0
+        && self.steps_b <= 2
+        && self.active_workers == running_a + running_b
+        && seq_ok
+        && join_ok
+        && err_ok
+    }
+
+    fn deterministic_result(self) -> Bool {
+        self.joined ==> self.merged == seq_merge(self.target_a, self.target_b)
+    }
+
+    fn a_first_error_precedence(self) -> Bool {
+        (self.joined && self.target_a == Failed) ==> self.merged == ErrFromA
+    }
+
+    fn concurrency_bound(self) -> Bool {
+        let max_concurrent = if self.workers < 2 { self.workers } else { 2 };
+        self.active_workers >= 0
+        && self.active_workers <= max_concurrent
+        && (self.workers == 1 ==> self.active_workers <= 1)
+    }
+}
+
+model spock_diff_concurrent_sound {
+    const FIRST_ERROR_WINS = false;
+    init = DiffExec::init;
+    next = DiffExec::next;
+    invariants = [
+        DiffExec::well_formed,
+        DiffExec::deterministic_result,
+        DiffExec::a_first_error_precedence,
+        DiffExec::concurrency_bound,
+    ];
+    deadlock = false;
+}
+
+model spock_diff_concurrent_bug_first_error_wins {
+    const FIRST_ERROR_WINS = true;
+    init = DiffExec::init;
+    next = DiffExec::next;
+    invariants = [
+        DiffExec::well_formed,
+        DiffExec::concurrency_bound,
+        DiffExec::a_first_error_precedence,
+    ];
+    expect = invariant(DiffExec::a_first_error_precedence);
+    deadlock = false;
+}
