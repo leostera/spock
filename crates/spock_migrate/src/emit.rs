@@ -148,6 +148,8 @@ struct Emitter<'a> {
     uses_pow: bool,
     /// Whether the module uses bitwise XOR (`a ^^ b` from `Bitwise`).
     uses_bitxor: bool,
+    /// Whether the module uses `TLC!ToString` on an integer outside `Print`/`PrintT`.
+    uses_int_to_string: bool,
     /// Bounded-sequence recursive helpers keyed by rendered element type `T` -> fn name.
     seqs_upto_helpers: BTreeMap<String, String>,
     /// Sequence-builder helpers `fn _seq_from_N(n: Int, f: fn(Int) -> T) -> Seq<T>` keyed by `T`.
@@ -173,6 +175,9 @@ struct Emitter<'a> {
 struct Scope {
     in_state_method: bool,
     in_step_prop: bool,
+    /// Inside the discarded first argument of `Print`/`PrintT`, `ToString(v)` only
+    /// needs to demand evaluation of `v` and can safely yield `""`.
+    in_print_discard: bool,
     /// Local variable renames: TLA+ name -> Spock name.
     locals: HashMap<String, String>,
     /// Outer locals still used by an expression moved inside a new binder.
@@ -218,6 +223,7 @@ impl Scope {
         Self {
             in_state_method,
             in_step_prop: false,
+            in_print_discard: false,
             locals: HashMap::new(),
             reserved_locals: HashSet::new(),
             local_tys: HashMap::new(),
@@ -344,7 +350,7 @@ fn emit_layout(
             }
             if env.ops.get(&def.name).is_some_and(|sig| sig.is_action && !sig.is_temporal) {
                 let mut assigned = HashSet::new();
-                collect_direct_assigned_or_unchanged(&def.body, &var_set, &mut assigned);
+                collect_assigned_or_unchanged_transitive(&def.body, &var_set, &defs, &mut assigned);
                 let mut all_primed = HashSet::new();
                 collect_primed_refs_transitive(&def.body, &defs, &mut all_primed);
                 if all_primed.iter().any(|v| var_set.contains(v.as_str()) && !assigned.contains(v))
@@ -462,6 +468,7 @@ fn emit_layout(
         unsupported_errors: Vec::new(),
         uses_pow: false,
         uses_bitxor: false,
+        uses_int_to_string: false,
         seqs_upto_helpers: BTreeMap::new(),
         seq_from_helpers: BTreeMap::new(),
         select_seq_helpers: BTreeMap::new(),
@@ -1022,6 +1029,26 @@ impl<'a> Emitter<'a> {
         if self.uses_bitxor {
             out.push_str(
                 "fn _bitxor(a: Int, b: Int) -> Int {\n    if a == 0 && b == 0 { 0 } else { (if (a % 2) != (b % 2) { 1 } else { 0 }) + 2 * _bitxor(a / 2, b / 2) }\n}\n\n",
+            );
+        }
+
+        if self.uses_int_to_string {
+            out.push_str(
+                "fn _tla_pos_to_string(n: Int) -> String {
+    if n < 10 {
+        [\"0\", \"1\", \"2\", \"3\", \"4\", \"5\", \"6\", \"7\", \"8\", \"9\"][n]
+    } else {
+        _tla_pos_to_string(n / 10) ++ [\"0\", \"1\", \"2\", \"3\", \"4\", \"5\", \"6\", \"7\", \"8\", \"9\"][n % 10]
+    }
+}
+
+fn _tla_int_to_string(n: Int) -> String {
+    if n < 0 {
+        \"-\" ++ _tla_pos_to_string(0 - n)
+    } else {
+        _tla_pos_to_string(n)
+    }
+}\n\n",
             );
         }
 
@@ -5888,14 +5915,25 @@ impl<'a> Emitter<'a> {
 
         // If one of the conjuncts is an action-carrying `\E x \in S : Body`, hoist all pure
         // guards that don't mention `x` BEFORE `any`, and push remaining primed assignments inside!
+        // Do NOT hoist an existential whose binder domain references a primed state variable
+        // not yet in `scope.primed_locals` (e.g. `x' = 2 /\ \E i \in 1..x' : i < x'`): it must
+        // stay in `post_guards` so `x_next` is bound before `1..x_next` is evaluated.
         if let Some(ex_idx) = flat.iter().position(|e| {
             matches!(
                 &e.kind,
                 ExprKind::Quant {
                     kind: QuantKind::Exists,
+                    bounds,
                     body,
-                    ..
                 } if is_action_expr(body, self.env)
+                    && !bounds.iter().any(|b| {
+                        let mut prefs = HashSet::new();
+                        collect_primed_refs_transitive(&b.domain, &self.defs, &mut prefs);
+                        prefs.iter().any(|v| {
+                            self.var_set.contains(v.as_str())
+                                && !scope.primed_locals.contains_key(v)
+                        })
+                    })
             )
         }) {
             let mut ex = flat.remove(ex_idx);
@@ -7708,7 +7746,10 @@ impl<'a> Emitter<'a> {
                         if state_alias
                             || empty_literal
                             || depends_on_lazy
-                            || (body_has_if && self.expr_may_choose(&ld.body, 0))
+                            || (body_has_if
+                                && (self.expr_may_choose(&ld.body, 0)
+                                    || (self.expr_may_partial_fail(&ld.body, 0)
+                                        && count_ident_uses_in_let(&ld.name, defs, body) <= 2)))
                             || self.expr_has_unbounded_infinite_set(&ld.body)
                         {
                             let subst_rhs = if lazy_map.is_empty() {
@@ -11809,22 +11850,39 @@ impl<'a> Emitter<'a> {
         }
 
         if matches!(op, InfixOp::FuncOverride) {
+            let lhs_ty = expected.cloned().or_else(|| self.guess_expr_ty(lhs, scope));
             let l = self.emit_expr(lhs, scope, expected);
             let l_recv = wrap_recv(&l, lhs);
             if let ExprKind::Infix(InfixOp::MapTo, k, v) = &rhs.kind {
+                if let Some(Ty::Seq(et)) = lhs_ty {
+                    let ks = self.emit_expr(k, scope, Some(&Ty::Int));
+                    let vs = self.emit_expr(v, scope, Some(et.as_ref()));
+                    let sv = fresh_local_name("_ov_s", scope);
+                    let kv = fresh_local_name("_ov_k", scope);
+                    let vv = fresh_local_name("_ov_v", scope);
+                    let bad = missing_field_value(&Ty::Seq(et));
+                    return format!(
+                        "{{ let {sv} = {l}; let {kv} = {ks}; let {vv} = {vs}; if {kv} >= 1 && {kv} <= {sv}.len() {{ {sv} }} else if {kv} == {sv}.len() + 1 {{ {sv}.push({vv}) }} else {{ {bad} }} }}"
+                    );
+                }
                 let (k_exp, v_exp) = match expected {
                     Some(Ty::Map(kt, vt)) => (Some(kt.as_ref()), Some(vt.as_ref())),
                     _ => (None, None),
                 };
                 let ks = self.emit_expr(k, scope, k_exp);
                 let vs = self.emit_expr(v, scope, v_exp);
-                return format!("{l_recv}.update({ks}, {vs})");
+                let mv = fresh_local_name("_ov_m", scope);
+                let kv = fresh_local_name("_ov_k", scope);
+                let vv = fresh_local_name("_ov_v", scope);
+                return format!(
+                    "{{ let {mv} = {l}; let {kv} = {ks}; let {vv} = {vs}; if {mv}.contains_key({kv}) {{ {mv} }} else {{ {mv}.update({kv}, {vv}) }} }}"
+                );
             }
             let r = self.emit_expr(rhs, scope, expected);
             let r_recv = wrap_recv(&r, rhs);
             let kvar = fresh_local_name("_k", scope);
             return format!(
-                "{{ {kvar} -> if {kvar} in {r_recv}.keys() {{ {r_recv}[{kvar}] }} else {{ {l_recv}[{kvar}] }} for {kvar} in {l_recv}.keys() | {r_recv}.keys() }}"
+                "{{ {kvar} -> if {kvar} in {l_recv}.keys() {{ {l_recv}[{kvar}] }} else {{ {r_recv}[{kvar}] }} for {kvar} in {l_recv}.keys() | {r_recv}.keys() }}"
             );
         }
 
@@ -11903,6 +11961,15 @@ impl<'a> Emitter<'a> {
                 );
             }
             InfixOp::Concat => {
+                // String concatenation `"a" \o ToString(n)` uses `String` expectation, not `Seq`.
+                let is_str = matches!(expected, Some(Ty::Str))
+                    || matches!(self.guess_expr_ty(lhs, scope), Some(Ty::Str))
+                    || matches!(self.guess_expr_ty(rhs, scope), Some(Ty::Str));
+                if is_str {
+                    let ls = self.emit_expr(lhs, scope, Some(&Ty::Str));
+                    let rs = self.emit_expr(rhs, scope, Some(&Ty::Str));
+                    return format!("({ls} ++ {rs})");
+                }
                 // Propagate `Seq` expectation into both operands so `<<a, b>> \o s` emits `[a, b] ++ s`!
                 let seq_exp = expected
                     .filter(|t| matches!(t, Ty::Seq(_)))
@@ -12406,9 +12473,55 @@ impl<'a> Emitter<'a> {
                     return self.emit_fold_set(&args[0], &args[1], &args[2], scope, expected);
                 }
                 "ToString" if args.len() == 1 && !self.defs.contains_key("ToString") => {
-                    let value = self.emit_expr(&args[0], scope, None);
-                    let pair = fresh_local_name("_shown", scope);
-                    return format!("{{ let {pair} = ({value}, \"\"); {pair}.1 }}");
+                    if scope.in_print_discard {
+                        let value = self.emit_expr(&args[0], scope, None);
+                        let pair = fresh_local_name("_shown", scope);
+                        return format!("{{ let {pair} = ({value}, \"\"); {pair}.1 }}");
+                    }
+                    let arg_ty = self.guess_expr_ty(&args[0], scope);
+                    if matches!(&args[0].kind, ExprKind::Str(_)) {
+                        let v = self.emit_expr(&args[0], scope, Some(&Ty::Str));
+                        return format!("(\"\\\"\" ++ ({v}) ++ \"\\\"\")");
+                    }
+                    match arg_ty {
+                        Some(Ty::Int | Ty::Nat | Ty::Range { .. }) => {
+                            self.uses_int_to_string = true;
+                            let v = self.emit_expr(&args[0], scope, Some(&Ty::Int));
+                            return format!("_tla_int_to_string({v})");
+                        }
+                        Some(Ty::Bool) => {
+                            let v = self.emit_expr(&args[0], scope, Some(&Ty::Bool));
+                            return format!("(if ({v}) {{ \"TRUE\" }} else {{ \"FALSE\" }})");
+                        }
+                        Some(Ty::Str) => {
+                            let v = self.emit_expr(&args[0], scope, Some(&Ty::Str));
+                            return format!("(\"\\\"\" ++ ({v}) ++ \"\\\"\")");
+                        }
+                        Some(Ty::Enum(en)) => {
+                            if let Some(ed) = self.env.enums.get(&en).cloned() {
+                                let v = self.emit_expr(&args[0], scope, Some(&Ty::Enum(en.clone())));
+                                let arms: Vec<String> = ed
+                                    .variants
+                                    .iter()
+                                    .map(|(tla_s, ctor)| {
+                                        let fq = self.env.format_ctor(&en, ctor);
+                                        let quoted = format!("\"{tla_s}\"");
+                                        format!("{fq} => {quoted:?}")
+                                    })
+                                    .collect();
+                                return format!("(match ({v}) {{ {} }})", arms.join(", "));
+                            }
+                            return self.unresolved_expr(
+                                "ToString on unknown enum is not supported outside Print".into(),
+                            );
+                        }
+                        _ => {
+                            return self.unresolved_expr(
+                                "ToString on non-scalar value is not supported outside Print"
+                                    .into(),
+                            );
+                        }
+                    }
                 }
                 // Randomization's pure definition is one subset of that size.
                 // A later RandomElement draw stays unresolved: one CHOOSE would
@@ -12427,7 +12540,9 @@ impl<'a> Emitter<'a> {
                 {
                     // TLC evaluates the printed value before the return value.
                     // Preserve demanded errors even though Spock omits the output.
-                    let value = self.emit_expr(&args[0], scope, None);
+                    let mut print_scope = scope.clone();
+                    print_scope.in_print_discard = true;
+                    let value = self.emit_expr(&args[0], &print_scope, None);
                     let result = args.get(1).map_or_else(
                         || "true".to_owned(),
                         |arg| self.emit_expr(arg, scope, expected),
@@ -14438,6 +14553,11 @@ impl<'a> Emitter<'a> {
                         {
                             return Some(Ty::Int);
                         }
+                        "ToString"
+                            if args.len() == 1 && !self.defs.contains_key(fname.as_str()) =>
+                        {
+                            return Some(Ty::Str);
+                        }
                         "Head" if args.len() == 1 && !self.defs.contains_key(fname.as_str()) => {
                             match self.guess_expr_ty(&args[0], scope) {
                                 Some(Ty::Seq(inner)) => return Some(*inner),
@@ -15129,20 +15249,38 @@ impl<'a> Emitter<'a> {
     }
 
     /// An action LET is lazy even as a conjunct among sibling assignments.
-    /// Keep CHOOSE behind the IF or CASE that demands it, including aliases.
+    /// Drop unused 0-arg bindings (TLA+ call-by-name never evaluates them) and
+    /// keep CHOOSE / partial lookups behind the IF or CASE that demands them.
     fn action_let_bindings<'d>(
         &self,
         defs: &'d [OpDef],
         body: &Expr,
     ) -> (Vec<&'d OpDef>, HashMap<String, Expr>) {
+        let zero_defs: Vec<&'d OpDef> = defs.iter().filter(|d| d.params.is_empty()).collect();
+        let mut live = HashSet::new();
+        free_idents(body, &mut live);
+        let mut keep = vec![false; zero_defs.len()];
+        for (i, ld) in zero_defs.iter().enumerate().rev() {
+            if live.contains(&ld.name) {
+                keep[i] = true;
+                free_idents(&ld.body, &mut live);
+            }
+        }
         let conditional = expr_contains_if(body);
         let mut lazy = HashMap::new();
         let mut eager = Vec::new();
-        for def in defs.iter().filter(|d| d.params.is_empty()) {
+        for (def, is_live) in zero_defs.into_iter().zip(keep) {
+            if !is_live {
+                continue;
+            }
             let mut refs = HashSet::new();
             free_idents(&def.body, &mut refs);
+            let partial_lazy = conditional
+                && self.expr_may_partial_fail(&def.body, 0)
+                && count_ident_uses_in_let(&def.name, defs, body) <= 2;
             if conditional
                 && (self.expr_may_choose(&def.body, 0)
+                    || partial_lazy
                     || refs.iter().any(|id| lazy.contains_key(id)))
             {
                 let rhs = subst_expr(&def.body, &lazy);
@@ -15152,6 +15290,53 @@ impl<'a> Emitter<'a> {
             }
         }
         (eager, lazy)
+    }
+
+    fn expr_may_partial_fail(&self, expr: &Expr, depth: usize) -> bool {
+        if depth > 4 {
+            return false;
+        }
+        match &expr.kind {
+            ExprKind::FuncApply { .. } | ExprKind::Choose { .. } => true,
+            ExprKind::Infix(InfixOp::Div | InfixOp::Mod, _, _) => true,
+            ExprKind::Apply { callee, args } => {
+                if let ExprKind::Ident(n) = &callee.kind {
+                    if matches!(n.as_str(), "Head" | "Tail" | "SubSeq" | "Min" | "Max")
+                        && !self.defs.contains_key(n.as_str())
+                    {
+                        return true;
+                    }
+                    if self
+                        .defs
+                        .get(n.as_str())
+                        .is_some_and(|d| self.expr_may_partial_fail(&d.body, depth + 1))
+                    {
+                        return true;
+                    }
+                }
+                args.iter().any(|a| self.expr_may_partial_fail(a, depth))
+            }
+            ExprKind::Prefix(_, e) | ExprKind::Postfix(_, e) | ExprKind::FieldAccess(e, _) => {
+                self.expr_may_partial_fail(e, depth)
+            }
+            ExprKind::Infix(_, a, b) => {
+                self.expr_may_partial_fail(a, depth) || self.expr_may_partial_fail(b, depth)
+            }
+            ExprKind::If { cond, then_br, else_br } => {
+                self.expr_may_partial_fail(cond, depth)
+                    || self.expr_may_partial_fail(then_br, depth)
+                    || self.expr_may_partial_fail(else_br, depth)
+            }
+            ExprKind::Let { defs, body } => {
+                defs.iter().any(|d| self.expr_may_partial_fail(&d.body, depth))
+                    || self.expr_may_partial_fail(body, depth)
+            }
+            ExprKind::TupleLit(xs)
+            | ExprKind::SetLit(xs)
+            | ExprKind::ConjList(xs)
+            | ExprKind::DisjList(xs) => xs.iter().any(|x| self.expr_may_partial_fail(x, depth)),
+            _ => false,
+        }
     }
 
     fn expr_may_choose(&self, expr: &Expr, depth: usize) -> bool {
@@ -15673,41 +15858,148 @@ fn bind_pat_typed(pat: &BoundPat, ty: &Ty, scope: &mut Scope) -> String {
     }
 }
 
-fn collect_direct_assigned_or_unchanged(
+fn collect_assigned_or_unchanged_transitive(
     expr: &Expr,
     var_set: &HashSet<&str>,
+    defs: &HashMap<&str, &OpDef>,
     out: &mut HashSet<String>,
 ) {
-    match &expr.kind {
-        ExprKind::Prefix(PrefixOp::Unchanged, u) => collect_unchanged_vars(u, var_set, out),
-        ExprKind::Infix(InfixOp::Eq | InfixOp::In, lhs, _) => {
-            if let ExprKind::Postfix(PostfixOp::Prime, inner) = &lhs.kind
-                && let ExprKind::Ident(n) = &inner.kind
-                && var_set.contains(n.as_str())
-            {
-                out.insert(n.clone());
+    fn visit(
+        expr: &Expr,
+        var_set: &HashSet<&str>,
+        defs: &HashMap<&str, &OpDef>,
+        out: &mut HashSet<String>,
+        visited: &mut HashSet<String>,
+    ) {
+        match &expr.kind {
+            ExprKind::Prefix(PrefixOp::Unchanged, u) => collect_unchanged_vars(u, var_set, out),
+            ExprKind::Infix(InfixOp::Eq | InfixOp::In, lhs, _) => {
+                if let ExprKind::Postfix(PostfixOp::Prime, inner) = &lhs.kind
+                    && let ExprKind::Ident(n) = &inner.kind
+                    && var_set.contains(n.as_str())
+                {
+                    out.insert(n.clone());
+                }
             }
-        }
-        ExprKind::ConjList(xs) | ExprKind::DisjList(xs) => {
-            for x in xs {
-                collect_direct_assigned_or_unchanged(x, var_set, out);
+            ExprKind::Ident(n) => {
+                if let Some(&d) = defs.get(n.as_str())
+                    && visited.insert(n.clone())
+                {
+                    visit(&d.body, var_set, defs, out, visited);
+                }
             }
+            ExprKind::Apply { callee, .. } => {
+                if let ExprKind::Ident(n) = &callee.kind
+                    && let Some(&d) = defs.get(n.as_str())
+                    && visited.insert(n.clone())
+                {
+                    visit(&d.body, var_set, defs, out, visited);
+                }
+            }
+            ExprKind::ConjList(xs) | ExprKind::DisjList(xs) => {
+                for x in xs {
+                    visit(x, var_set, defs, out, visited);
+                }
+            }
+            ExprKind::Infix(InfixOp::And | InfixOp::Or, a, b) => {
+                visit(a, var_set, defs, out, visited);
+                visit(b, var_set, defs, out, visited);
+            }
+            ExprKind::If { then_br, else_br, .. } => {
+                visit(then_br, var_set, defs, out, visited);
+                visit(else_br, var_set, defs, out, visited);
+            }
+            ExprKind::Let { body, .. }
+            | ExprKind::Quant { body, .. }
+            | ExprKind::UnboundedQuant { body, .. } => {
+                visit(body, var_set, defs, out, visited);
+            }
+            _ => {}
         }
-        ExprKind::Infix(InfixOp::And | InfixOp::Or, a, b) => {
-            collect_direct_assigned_or_unchanged(a, var_set, out);
-            collect_direct_assigned_or_unchanged(b, var_set, out);
-        }
-        ExprKind::If { then_br, else_br, .. } => {
-            collect_direct_assigned_or_unchanged(then_br, var_set, out);
-            collect_direct_assigned_or_unchanged(else_br, var_set, out);
-        }
-        ExprKind::Let { body, .. }
-        | ExprKind::Quant { body, .. }
-        | ExprKind::UnboundedQuant { body, .. } => {
-            collect_direct_assigned_or_unchanged(body, var_set, out);
-        }
-        _ => {}
     }
+    let mut visited = HashSet::new();
+    visit(expr, var_set, defs, out, &mut visited);
+}
+
+fn count_ident_uses_in_let(name: &str, defs: &[OpDef], body: &Expr) -> usize {
+    fn count(expr: &Expr, name: &str) -> usize {
+        match &expr.kind {
+            ExprKind::Ident(n) => usize::from(n == name),
+            ExprKind::Prefix(_, e) | ExprKind::Postfix(_, e) | ExprKind::FieldAccess(e, _) => {
+                count(e, name)
+            }
+            ExprKind::Infix(_, a, b) => count(a, name) + count(b, name),
+            ExprKind::ConjList(xs)
+            | ExprKind::DisjList(xs)
+            | ExprKind::SetLit(xs)
+            | ExprKind::TupleLit(xs) => xs.iter().map(|x| count(x, name)).sum(),
+            ExprKind::If { cond, then_br, else_br } => {
+                count(cond, name) + count(then_br, name) + count(else_br, name)
+            }
+            ExprKind::Case { arms, other } => {
+                arms.iter().map(|(g, v)| count(g, name) + count(v, name)).sum::<usize>()
+                    + other.as_ref().map_or(0, |o| count(o, name))
+            }
+            ExprKind::Let { defs, body } => {
+                if defs.iter().any(|d| d.name == name) {
+                    return 0;
+                }
+                defs.iter().map(|d| count(&d.body, name)).sum::<usize>() + count(body, name)
+            }
+            ExprKind::Apply { callee, args } => {
+                count(callee, name) + args.iter().map(|a| count(a, name)).sum::<usize>()
+            }
+            ExprKind::FuncApply { base, args } => {
+                count(base, name) + args.iter().map(|a| count(a, name)).sum::<usize>()
+            }
+            ExprKind::RecordLit(fs) | ExprKind::RecordSet(fs) => {
+                fs.iter().map(|(_, v)| count(v, name)).sum()
+            }
+            ExprKind::FuncSet { domain, codomain } => count(domain, name) + count(codomain, name),
+            ExprKind::Except { base, updates } => {
+                count(base, name)
+                    + updates
+                        .iter()
+                        .map(|u| {
+                            count(&u.value, name)
+                                + u.path
+                                    .iter()
+                                    .map(|s| match s {
+                                        ExceptStep::Index(xs) => {
+                                            xs.iter().map(|x| count(x, name)).sum()
+                                        }
+                                        ExceptStep::Field(_) => 0,
+                                    })
+                                    .sum::<usize>()
+                        })
+                        .sum::<usize>()
+            }
+            ExprKind::SetFilter { bound, filter } => {
+                let shadowed = bound.pats.iter().any(|p| p.names().contains(&name));
+                count(&bound.domain, name) + if shadowed { 0 } else { count(filter, name) }
+            }
+            ExprKind::Quant { bounds, body, .. }
+            | ExprKind::SetMap { bounds, expr: body }
+            | ExprKind::FuncLit { bounds, body } => {
+                let dom_uses: usize = bounds.iter().map(|b| count(&b.domain, name)).sum();
+                let shadowed =
+                    bounds.iter().any(|b| b.pats.iter().any(|p| p.names().contains(&name)));
+                dom_uses + if shadowed { 0 } else { count(body, name) }
+            }
+            ExprKind::Choose { pat, domain, body } => {
+                let dom_uses = domain.as_ref().map_or(0, |d| count(d, name));
+                let shadowed = pat.names().contains(&name);
+                dom_uses + if shadowed { 0 } else { count(body, name) }
+            }
+            ExprKind::Fairness { vars, action, .. } | ExprKind::Stutter { vars, action, .. } => {
+                count(vars, name) + count(action, name)
+            }
+            _ => 0,
+        }
+    }
+    let def_uses: usize =
+        defs.iter().filter(|d| d.name != name).map(|d| count(&d.body, name)).sum();
+    def_uses + count(body, name)
 }
 
 fn collect_primed_refs_transitive(

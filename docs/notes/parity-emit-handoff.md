@@ -66,3 +66,21 @@ The following specs are now unblocked past all loader/parse/emit bugs and fail s
 - **`tree-sitter-tlaplus` parser grammar limitations (3 rows)**:
   - `test206.tla`, `test219.tla` (subexpression label selector syntax).
   - `vanlightly/vsr-tlaplus` `VSR.tla` line 221 (`log: [Nat |-> LogEntryType]` — author typo using `|->` instead of `:` with `Nat` as field name; SANY treats `Nat` as an identifier in record literal position while `tree-sitter-tlaplus` lexes `nat_number_set`).
+
+## 5. Combined-Sweep (`5dd7cac6`) Regressions Diagnosed for `parity-types` (`de97d56f`)
+
+Tested on `v022/parity-emit` alone (against baseline `infer.rs` @ `e23f24f6`):
+
+- **`pingcap/tla-plus` `FastAddIndex*` (17x `expected (Int, Int), found Seq<Int>`)**:
+  - On `v022/parity-emit` alone: **33 / 34** `FastAddIndex*` rows migrate cleanly (`rc=0`), **0 regressions** vs baseline `e23f24f6`.
+  - Root cause is in `v022/parity-types` (`crates/spock_migrate/src/infer.rs`), likely the tuple/seq upgrade commit (`b0f6622d` / `e9259ac9`) promoting a 2-tuple `(Int, Int)` to `Seq<Int>` where a caller/field expects `(Int, Int)`.
+- **`microsoft/duroxide` `DurableHandles.tla` (11x `expected Kinds, found Kind` + 3x `expected ConditionalVal, found WorkersAtom`)**:
+  - On `v022/parity-emit` alone: **30 / 44** `DurableHandles*` rows migrate cleanly (`rc=0`), **0 regressions** vs baseline `e23f24f6`.
+  - Root cause is in `v022/parity-types` (`crates/spock_migrate/src/infer.rs`), specifically string-set enum synthesis/unification (`Kinds` vs `Kind`) and model-value clustering / sum widening (`ConditionalVal` vs `WorkersAtom`).
+
+All emit-side regressions and new runtime errors from the combined sweep have been fixed on `v022/parity-emit`:
+- `github/gh-aw` `LedgerProtocol.tla` (7x soundness): replaced empty-string `ToString` stub with exact `_tla_int_to_string`, `Bool`, `String`, and `Enum` lowering outside `Print`/`PrintT` (and rejected non-scalar `ToString` outside `Print`/`PrintT` as unsupported).
+- `nvidia/stdexec` `Associate.tla` (5x regression): made `collect_assigned_or_unchanged_transitive` descend into called actions so wrapper actions (`ReleaseData(self) == rd1(self)`) are not misclassified as `inline_subactions`.
+- `apalache/test29.tla`: prevented hoisting `\E` conjuncts whose binder domains reference unbound primed state variables ahead of sibling primed assignments.
+- `bookkeeper/LedgerChaining.tla`: lowered `s @@ (k :> v)` on `Seq<T>` with exact TLA+ `@@` semantics (`push` on `k == len + 1`, unchanged on `1 <= k <= len`).
+- `raft/PullRaftVariant2.tla` & `s3-wal/BufferAsWAL.tla`: dropped unused 0-arg bindings in `action_let_bindings` and lazily deferred low-use partial bindings (`FuncApply`, `Head`, `Tail`, `Div`, `Mod`) under conditionals.

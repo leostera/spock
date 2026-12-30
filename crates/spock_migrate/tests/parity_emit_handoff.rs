@@ -6,6 +6,7 @@
 //! - tag-set splitting skipped on untagged `m \in msgs` and Cardinality(split_var)
 //! - Option<Set<T>> in SubsetEq, Atom == Set, and Map<Int, T> == Tuple
 
+use spock_engine::{Options, Outcome, check};
 use spock_migrate::{MigrateOptions, migrate_str};
 
 fn check_migrates(tla: &str, cfg: &str) -> String {
@@ -17,6 +18,20 @@ fn check_migrates(tla: &str, cfg: &str) -> String {
         res.code,
     );
     res.code
+}
+
+fn check_exact_ok(tla: &str, cfg: &str, expected_distinct: u64) -> String {
+    let code = check_migrates(tla, cfg);
+    let prog = spock_types::load("replay.spock", &code, None).expect("load emitted spock");
+    let res = check(&prog, &Options { workers: 1, max_distinct: Some(200), ..Options::exact() });
+    assert!(res.unchecked.is_empty(), "unchecked models: {:?}\n{code}", res.unchecked);
+    assert!(
+        matches!(res.outcome, Outcome::Ok),
+        "expected Outcome::Ok, got {:?}\n{code}",
+        res.outcome
+    );
+    assert_eq!(res.distinct, expected_distinct, "distinct state mismatch\n{code}");
+    code
 }
 
 #[test]
@@ -145,4 +160,145 @@ CONSTANT Nodes = {n1, n2}
 "#;
     let spock = check_migrates(tla, cfg);
     assert!(spock.contains("1..=3"), "expected 1..=3 tuple-map key check:\n{spock}");
+}
+
+#[test]
+fn to_string_int_bool_string_exact_and_distinct_ids() {
+    let tla = r#"
+---- MODULE ToStringExact ----
+EXTENDS Integers, Sequences, FiniteSets, TLC
+VARIABLES ids, n
+
+Id(k) == "agent-" \o ToString(k)
+Init == ids = {} /\ n = -12
+Next ==
+    \/ n = -12 /\ ids' = ids \cup {Id(n)} /\ n' = 0
+    \/ n = 0 /\ ids' = ids \cup {Id(n)} /\ n' = 1
+    \/ n = 1 /\ ids' = ids \cup {Id(n)} /\ n' = 10
+    \/ n = 10 /\ ids' = ids \cup {Id(n)} /\ n' = 11
+    \/ n = 11 /\ UNCHANGED <<ids, n>>
+Inv ==
+    /\ ("agent-1" \in ids => "agent--12" \in ids)
+    /\ (n = 11 => ids = {"agent--12", "agent-0", "agent-1", "agent-10"})
+    /\ ToString(TRUE) = "TRUE"
+    /\ ToString(FALSE) = "FALSE"
+    /\ ToString("hi") = "\"hi\""
+====
+"#;
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+    let spock = check_exact_ok(tla, cfg, 5);
+    assert!(spock.contains("_tla_int_to_string"), "expected _tla_int_to_string:\n{spock}");
+
+    // Non-scalar ToString outside Print must not silently collapse to "".
+    let non_scalar = r#"
+---- MODULE ToStringNonScalar ----
+EXTENDS TLC
+VARIABLE s
+Init == s = ToString({1, 2})
+Next == UNCHANGED s
+====
+"#;
+    let out = migrate_str(non_scalar, Some("INIT Init\nNEXT Next\n"), &MigrateOptions::default())
+        .expect("migrate_str");
+    assert!(
+        !out.typecheck_errors.is_empty() || !out.diagnostics.is_empty(),
+        "non-scalar ToString outside Print must not silently succeed:\n{}",
+        out.code
+    );
+}
+
+#[test]
+fn wrapper_action_calling_full_action_not_inlined_as_guard() {
+    let tla = r#"
+---- MODULE WrapperAction ----
+EXTENDS Naturals
+VARIABLES pc, data
+
+Rd1(p) == /\ pc[p] = 0 /\ data' = [data EXCEPT ![p] = 1] /\ pc' = [pc EXCEPT ![p] = 1]
+ReleaseData(p) == Rd1(p)
+Init == pc = [p \in {1, 2} |-> 0] /\ data = [p \in {1, 2} |-> 0]
+Next == (\E p \in {1, 2} : ReleaseData(p)) \/ ((\A p \in {1, 2} : pc[p] = 1) /\ UNCHANGED <<pc, data>>)
+Spec == Init /\ [][Next]_<<pc, data>> /\ WF_<<pc, data>>(ReleaseData(1))
+====
+"#;
+    let cfg = "SPECIFICATION Spec\n";
+    check_exact_ok(tla, cfg, 4);
+}
+
+#[test]
+fn existential_with_primed_domain_runs_after_primed_assign() {
+    let tla = r#"
+---- MODULE PrimedExistsDomain ----
+EXTENDS Naturals
+VARIABLE x
+
+Init == x = 2
+Next == /\ x' = 2
+        /\ \E i \in 1..x' : i < x'
+====
+"#;
+    let cfg = "INIT Init\nNEXT Next\n";
+    check_exact_ok(tla, cfg, 1);
+}
+
+#[test]
+fn func_override_on_seq_appends_and_preserves_existing() {
+    let tla = r#"
+---- MODULE SeqFuncOverride ----
+EXTENDS Naturals, Sequences
+VARIABLES s, m, nextId
+
+Init == s = <<>> /\ m = [k \in {} |-> 0] /\ nextId = 1
+Next ==
+    \/ /\ nextId <= 3
+       /\ s' = (s @@ (nextId :> nextId * 10)) @@ (1 :> 999)
+       /\ m' = (m @@ (nextId :> nextId * 10)) @@ (1 :> 999)
+       /\ nextId' = nextId + 1
+    \/ /\ nextId > 3 /\ UNCHANGED <<s, m, nextId>>
+TypeOK == s \in Seq(Nat)
+Inv ==
+    /\ Len(s) = nextId - 1
+    /\ (Len(s) >= 1 => s[1] = 10 /\ m[1] = 10)
+====
+"#;
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT TypeOK\nINVARIANT Inv\n";
+    let spock = check_exact_ok(tla, cfg, 4);
+    assert!(spock.contains(".push("), "expected Seq push lowering for @@:\n{spock}");
+    assert!(spock.contains(".contains_key("), "expected Map left-wins @@:\n{spock}");
+}
+
+#[test]
+fn action_let_drops_unused_binding_and_defers_partial_lookup() {
+    let tla = r#"
+---- MODULE LazyActionLet ----
+EXTENDS Naturals, Sequences
+VARIABLES snap, seqNo, out, msgs
+
+Init ==
+    /\ snap = [k \in {1} |-> <<42>>]
+    /\ seqNo = 0
+    /\ out = <<>>
+    /\ msgs = {}
+Next ==
+    \/ /\ seqNo = 0
+       /\ LET s == seqNo
+              v == snap[s]
+          IN IF s = 0
+             THEN out' = <<>> /\ seqNo' = 1
+             ELSE out' = v /\ seqNo' = 1
+       /\ msgs' = msgs \cup {[type |-> "notify", dst |-> 1], [type |-> "pull", dst |-> 1, idx |-> 7]}
+       /\ UNCHANGED snap
+    \/ /\ seqNo = 1
+       /\ \E m \in msgs :
+            /\ m.type = "notify"
+            /\ LET d == m.dst
+                   unused_idx == m.idx
+               IN out' = <<d>> /\ seqNo' = 2
+       /\ UNCHANGED <<snap, msgs>>
+    \/ /\ seqNo = 2 /\ UNCHANGED <<snap, seqNo, out, msgs>>
+Inv == seqNo = 2 => out = <<1>>
+====
+"#;
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+    check_exact_ok(tla, cfg, 3);
 }
