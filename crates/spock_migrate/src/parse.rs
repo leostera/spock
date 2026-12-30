@@ -1,6 +1,6 @@
 //! Lowering `tree-sitter-tlaplus` CST into our clean TLA+ AST, plus local module resolution.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use tree_sitter::{Node, Parser};
@@ -212,19 +212,29 @@ pub fn parse_tla(source: &str) -> Result<TlaModule, String> {
 }
 
 /// Load a `.tla` file and recursively load any non-stdlib `EXTENDS` modules from the same
-/// directory or embedded in the same `.tla` file (in topological dependency order).
+/// directory, ancestor/sibling directories within the repository, or embedded in the same
+/// `.tla` file (in topological dependency order).
 pub fn load_module_graph(entry_path: &Path) -> Result<Vec<TlaModule>, String> {
-    let dir = entry_path.parent().unwrap_or_else(|| Path::new("."));
+    let dir = normalize_dir(entry_path.parent().unwrap_or_else(|| Path::new(".")));
+    load_module_graph_with_entry_dir(entry_path, &dir)
+}
+
+fn load_module_graph_with_entry_dir(
+    entry_path: &Path,
+    entry_dir: &Path,
+) -> Result<Vec<TlaModule>, String> {
+    let dir = normalize_dir(entry_path.parent().unwrap_or_else(|| Path::new(".")));
     let mut visited = HashSet::new();
     let mut ordered = Vec::new();
     let mut inline_mods: HashMap<String, TlaModule> = HashMap::new();
-    load_rec(entry_path, dir, &mut visited, &mut ordered, &mut inline_mods)?;
+    load_rec(entry_path, &dir, entry_dir, &mut visited, &mut ordered, &mut inline_mods)?;
     Ok(ordered)
 }
 
 fn load_module_deps(
     module: TlaModule,
     dir: &Path,
+    entry_dir: &Path,
     visited: &mut HashSet<String>,
     ordered: &mut Vec<TlaModule>,
     inline_mods: &mut HashMap<String, TlaModule>,
@@ -252,13 +262,15 @@ fn load_module_deps(
             return Err(format!("cyclic import in {}: {kind} {name}", module.name));
         }
         if let Some(inline_m) = inline_mods.remove(name) {
-            load_module_deps(inline_m, dir, visited, ordered, inline_mods)?;
+            load_module_deps(inline_m, dir, entry_dir, visited, ordered, inline_mods)?;
         } else {
-            let sibling = dir.join(format!("{name}.tla"));
-            load_rec(&sibling, dir, visited, ordered, inline_mods)
+            let resolved = find_module_file_with_fallback(name, dir, Some(entry_dir))
+                .unwrap_or_else(|| dir.join(format!("{name}.tla")));
+            let resolved_dir = normalize_dir(resolved.parent().unwrap_or(dir));
+            load_rec(&resolved, &resolved_dir, entry_dir, visited, ordered, inline_mods)
                 .map_err(|e| format!("{}: {kind} {name}: {e}", module.name))?;
             if !visited.contains(name) {
-                return Err(format!("{} does not declare module {name}", sibling.display()));
+                return Err(format!("{} does not declare module {name}", resolved.display()));
             }
         }
     }
@@ -269,6 +281,7 @@ fn load_module_deps(
 fn load_rec(
     path: &Path,
     dir: &Path,
+    entry_dir: &Path,
     visited: &mut HashSet<String>,
     ordered: &mut Vec<TlaModule>,
     inline_mods: &mut HashMap<String, TlaModule>,
@@ -279,7 +292,7 @@ fn load_rec(
     for m in all_mods {
         inline_mods.entry(m.name.clone()).or_insert(m);
     }
-    load_module_deps(main_mod, dir, visited, ordered, inline_mods)
+    load_module_deps(main_mod, dir, entry_dir, visited, ordered, inline_mods)
 }
 
 fn find_inline_module_in_dir(
@@ -441,20 +454,22 @@ fn load_instance_module(
     inst_module: &str,
     parent_name: &str,
     dir: &Path,
+    entry_dir: &Path,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<TlaModule, String> {
-    if let Some(sub_path) = find_module_file(inst_module, dir) {
+    if let Some(sub_path) = find_module_file_with_fallback(inst_module, dir, Some(entry_dir)) {
         let sub_canon =
             sub_path.canonicalize().map_err(|e| format!("{}: {e}", sub_path.display()))?;
         if !visited.insert(sub_canon.clone()) {
             return Err(format!("cyclic INSTANCE {inst_module}"));
         }
-        let sub_graph = load_module_graph(&sub_path)?;
+        let sub_graph = load_module_graph_with_entry_dir(&sub_path, entry_dir)?;
         if sub_graph.last().is_none_or(|m| m.name != inst_module) {
             return Err(format!("{} does not declare module {inst_module}", sub_path.display()));
         }
         let mut m = merge_extended_modules(sub_graph);
-        expand_aliased_instances_rec(&mut m, sub_path.parent().unwrap_or(dir), visited)?;
+        let sub_dir = normalize_dir(sub_path.parent().unwrap_or(dir));
+        expand_aliased_instances_rec(&mut m, &sub_dir, entry_dir, visited)?;
         visited.remove(&sub_canon);
         Ok(m)
     } else if let Some((found_mod, mut rest_inline)) = find_inline_module_in_dir(inst_module, dir) {
@@ -464,9 +479,9 @@ fn load_instance_module(
         }
         let mut v = HashSet::new();
         let mut ord = Vec::new();
-        load_module_deps(found_mod, dir, &mut v, &mut ord, &mut rest_inline)?;
+        load_module_deps(found_mod, dir, entry_dir, &mut v, &mut ord, &mut rest_inline)?;
         let mut m = merge_extended_modules(ord);
-        expand_aliased_instances_rec(&mut m, dir, visited)?;
+        expand_aliased_instances_rec(&mut m, dir, entry_dir, visited)?;
         visited.remove(&marker);
         Ok(m)
     } else {
@@ -655,6 +670,7 @@ fn expand_let_instances_in_expr(
     parent_vars: &HashSet<String>,
     parent_defs: &HashSet<String>,
     dir: &Path,
+    entry_dir: &Path,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<Expr, String> {
     if let ExprKind::Let { defs, body } = &expr.kind {
@@ -680,6 +696,7 @@ fn expand_let_instances_in_expr(
                 parent_vars,
                 parent_defs,
                 dir,
+                entry_dir,
                 visited,
             )?;
 
@@ -690,7 +707,7 @@ fn expand_let_instances_in_expr(
                 if is_stdlib_module(&inst.module) {
                     continue;
                 }
-                let sub = load_instance_module(&inst.module, parent_name, dir, visited)?;
+                let sub = load_instance_module(&inst.module, parent_name, dir, entry_dir, visited)?;
                 let expanded = expand_single_instance(
                     &inst,
                     &sub,
@@ -726,6 +743,7 @@ fn expand_let_instances_in_expr(
             parent_vars,
             parent_defs,
             dir,
+            entry_dir,
             visited,
         )?;
 
@@ -777,6 +795,7 @@ fn expand_let_instances_in_expr(
             parent_vars,
             parent_defs,
             dir,
+            entry_dir,
             visited,
         ) {
             Ok(e) => e,
@@ -791,16 +810,18 @@ fn expand_let_instances_in_expr(
 
 /// Expand aliased `INSTANCE` declarations (e.g., `V == INSTANCE Voting`,
 /// `InChan == INSTANCE Channel WITH Data <- Message, chan <- in`) by loading the target module
-/// from `dir` (or sibling subdirectories under `dir.parent()`), substituting `WITH` bindings,
+/// from `dir` (or sibling/repository subdirectories), substituting `WITH` bindings,
 /// prefixing its definitions as `{Alias}_{Op}`, and rewriting `Alias!Op` references.
 pub fn expand_aliased_instances(merged: &mut TlaModule, dir: &Path) -> Result<(), String> {
+    let dir = normalize_dir(dir);
     let mut visited = HashSet::new();
-    expand_aliased_instances_rec(merged, dir, &mut visited)
+    expand_aliased_instances_rec(merged, &dir, &dir, &mut visited)
 }
 
 fn expand_aliased_instances_rec(
     merged: &mut TlaModule,
     dir: &Path,
+    entry_dir: &Path,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<(), String> {
     let instances = merged.instances.clone();
@@ -820,7 +841,7 @@ fn expand_aliased_instances_rec(
         if inst.alias.is_none() && inst.substitutions.is_empty() && inst.params.is_empty() {
             continue;
         }
-        let sub = load_instance_module(&inst.module, &merged.name, dir, visited)?;
+        let sub = load_instance_module(&inst.module, &merged.name, dir, entry_dir, visited)?;
         let expanded = expand_single_instance(
             inst,
             &sub,
@@ -864,6 +885,7 @@ fn expand_aliased_instances_rec(
             &parent_vars,
             &all_parent_defs,
             dir,
+            entry_dir,
             visited,
         )?;
     }
@@ -875,6 +897,7 @@ fn expand_aliased_instances_rec(
             &parent_vars,
             &all_parent_defs,
             dir,
+            entry_dir,
             visited,
         )?;
     }
@@ -2342,26 +2365,175 @@ pub(super) fn map_expr_children_mut<F: FnMut(&Expr) -> Expr>(expr: &Expr, f: &mu
     Expr::new(kind, sp)
 }
 
-fn find_module_file(mod_name: &str, dir: &Path) -> Option<PathBuf> {
-    let direct = dir.join(format!("{mod_name}.tla"));
-    if direct.exists() {
+fn normalize_dir(dir: &Path) -> PathBuf {
+    let abs = if dir.as_os_str().is_empty() {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    } else if dir.is_relative() {
+        std::env::current_dir().map(|cwd| cwd.join(dir)).unwrap_or_else(|_| dir.to_path_buf())
+    } else {
+        dir.to_path_buf()
+    };
+    abs.canonicalize().unwrap_or(abs)
+}
+
+fn should_skip_search_dir(name: &std::ffi::OsStr) -> bool {
+    matches!(
+        name.to_str(),
+        Some(
+            ".git"
+                | ".hg"
+                | ".svn"
+                | "target"
+                | "node_modules"
+                | ".venv"
+                | "venv"
+                | "__pycache__"
+                | ".cache"
+        )
+    )
+}
+
+fn find_repo_root(start: &Path) -> Option<PathBuf> {
+    let mut cur = start;
+    for _ in 0..16 {
+        if cur.join(".git").exists() {
+            return Some(cur.to_path_buf());
+        }
+        cur = cur.parent()?;
+    }
+    None
+}
+
+fn bfs_find_module(
+    root: &Path,
+    file_name: &str,
+    skip_subtree: Option<&Path>,
+    max_depth: Option<usize>,
+    visited_budget: &mut usize,
+) -> Option<PathBuf> {
+    let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
+    queue.push_back((root.to_path_buf(), 0));
+    while let Some((cur, depth)) = queue.pop_front() {
+        if *visited_budget == 0 {
+            return None;
+        }
+        *visited_budget -= 1;
+
+        let candidate = cur.join(file_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if max_depth.is_some_and(|limit| depth >= limit) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        let mut subdirs: Vec<PathBuf> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if skip_subtree.is_some_and(|skip| path == skip) {
+                continue;
+            }
+            if should_skip_search_dir(&entry.file_name()) {
+                continue;
+            }
+            if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                subdirs.push(path);
+            }
+        }
+        subdirs.sort();
+        for sub in subdirs {
+            queue.push_back((sub, depth + 1));
+        }
+    }
+    None
+}
+
+fn find_module_file_with_fallback(
+    mod_name: &str,
+    dir: &Path,
+    entry_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let file_name = format!("{mod_name}.tla");
+    let start_dir = normalize_dir(dir);
+
+    // 1. Exact same directory as the importing module.
+    let direct = start_dir.join(&file_name);
+    if direct.is_file() {
         return Some(direct);
     }
-    if let Some(parent) = dir.parent() {
-        let up = parent.join(format!("{mod_name}.tla"));
-        if up.exists() {
+
+    // 2. Entry module's directory (e.g. where CommunityModules or sibling specs live).
+    if let Some(ed) = entry_dir {
+        let ed_norm = normalize_dir(ed);
+        if ed_norm != start_dir {
+            let in_entry = ed_norm.join(&file_name);
+            if in_entry.is_file() {
+                return Some(in_entry);
+            }
+        }
+    }
+
+    // 3. Explicit TLC search path via TLA_LIBRARY.
+    if let Ok(lib_paths) = std::env::var("TLA_LIBRARY") {
+        for p in std::env::split_paths(&lib_paths) {
+            let candidate = p.join(&file_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    // 4. Nearest-ancestor-first BFS up to the enclosing repository root (`.git`).
+    let mut budget = 10_000usize;
+    if let Some(repo_root) = find_repo_root(&start_dir) {
+        let mut cur: &Path = &start_dir;
+        let mut prev: Option<PathBuf> = None;
+        loop {
+            if let Some(found) =
+                bfs_find_module(cur, &file_name, prev.as_deref(), None, &mut budget)
+            {
+                return Some(found);
+            }
+            if cur == repo_root {
+                break;
+            }
+            prev = Some(cur.to_path_buf());
+            let Some(parent) = cur.parent() else {
+                break;
+            };
+            cur = parent;
+        }
+        return None;
+    }
+
+    // 5. Fallback when outside a git repo (e.g. temporary directories in tests):
+    // search shallow subdirs of `start_dir`, then `parent` + its immediate subdirs, then `gp`.
+    if let Some(found) = bfs_find_module(&start_dir, &file_name, None, Some(2), &mut budget) {
+        return Some(found);
+    }
+    if let Some(parent) = start_dir.parent() {
+        let up = parent.join(&file_name);
+        if up.is_file() {
             return Some(up);
         }
         if let Some(gp) = parent.parent() {
-            let up2 = gp.join(format!("{mod_name}.tla"));
-            if up2.exists() {
+            let up2 = gp.join(&file_name);
+            if up2.is_file() {
                 return Some(up2);
             }
         }
         if let Ok(entries) = std::fs::read_dir(parent) {
-            for e in entries.flatten() {
-                let p = e.path().join(format!("{mod_name}.tla"));
-                if p.exists() {
+            let mut subdirs: Vec<PathBuf> = entries
+                .flatten()
+                .filter(|e| !should_skip_search_dir(&e.file_name()))
+                .map(|e| e.path())
+                .collect();
+            subdirs.sort();
+            for sub in subdirs {
+                let p = sub.join(&file_name);
+                if p.is_file() {
                     return Some(p);
                 }
             }
