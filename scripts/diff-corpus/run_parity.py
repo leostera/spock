@@ -126,12 +126,13 @@ def first_error_line(text: str, limit: int = 300) -> str:
 
 
 def normalize_msg(msg: str, limit: int = 200) -> str:
-    """Normalize a diagnostic line by stripping absolute paths and line/col spans."""
+    """Normalize a diagnostic line by stripping absolute paths, spans, and thread IDs."""
     s = first_meaningful_line(msg, limit=limit)
     if not s:
         return "(empty)"
     s = re.sub(r"/[^\s:]+", "<path>", s)
     s = re.sub(r":\d+:\d+", ":<line>:<col>", s)
+    s = re.sub(r"(thread '[^']+') \(\d+\)", r"\1 (<tid>)", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s
 

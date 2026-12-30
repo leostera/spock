@@ -35,6 +35,7 @@ def normalize_msg(msg: str | None, limit: int = 200) -> str:
         return "(empty)"
     s = re.sub(r"/[^\s:]+", "<path>", s)
     s = re.sub(r":\d+:\d+", ":<line>:<col>", s)
+    s = re.sub(r"(thread '[^']+') \(\d+\)", r"\1 (<tid>)", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s[:limit]
 
