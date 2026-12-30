@@ -33,6 +33,7 @@ pub(crate) struct FieldLayout {
 }
 
 /// The keys of a map field with a slot per key.
+#[derive(Clone)]
 pub(crate) struct Domain {
     /// Every value of the key type, in order: the key at index `i` has the field's slot `i`.
     pub keys: Vec<Word>,
@@ -40,6 +41,7 @@ pub(crate) struct Domain {
 }
 
 /// How a key's word gives its index.
+#[derive(Clone)]
 enum Index {
     /// An integer: its distance from `lo`.
     Range {
@@ -57,7 +59,7 @@ enum Index {
 }
 
 /// The state's layout: each field's slots.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Layout {
     pub fields: Vec<FieldLayout>,
     pub domains: Vec<Domain>,

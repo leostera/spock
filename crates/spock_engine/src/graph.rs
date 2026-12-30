@@ -3,21 +3,27 @@
 //! Unlike [`crate::check`], this runs with COI, POR, and automatic symmetry disabled, does not
 //! stop early on invariant or deadlock violations, and returns the full explored state graph
 //! (up to `max_states` / `max_depth`) along with per-property check outcomes.
+//!
+//! States are kept in a single flat row-major `Vec<Word>` arena backed by a hash-consed
+//! [`Store`], and outgoing transitions are stored in Compressed Sparse Row (CSR) layout so
+//! large graphs avoid eager `Vec<Value>` un-sharing and per-state heap allocations.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use rustc_hash::FxHashMap;
-use spock_ir::{ActionId, Program, Value};
+use spock_ir::{ActionId, Program, Type, TypeDef, TypeId, Value};
 
 use crate::{
     Backend,
     clock::Instant,
     code::{Code, Compiled, Fields},
     compile::compile_with_options,
-    report::decode_fields,
+    hash,
+    layout::Layout,
+    report::decode_field_with_types,
     rt::{Error, Heap},
     search::{failing, failing_step},
-    store::{FIRST_LOG2, Store},
+    store::{FIRST_LOG2, Kind, SESSION_FIRST_CHUNK, SESSION_LOG2, Store, StoreWriter},
     symmetry::{Renamer, Symmetry},
     threads,
     vm::Vm,
@@ -42,19 +48,41 @@ impl Default for GraphOptions {
     }
 }
 
+/// Lightweight IR type and slot-layout metadata retained by [`ExploredGraph`] for lazy
+/// decoding of encoded [`Word`] states into [`Value`]s on demand.
+#[derive(Clone)]
+struct DecodeSchema {
+    tys: Vec<Type>,
+    types: Vec<TypeDef>,
+    state: TypeId,
+    layout: Layout,
+    field_names: Vec<String>,
+}
+
 /// The explored transition system and property observations of one model.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ExploredGraph {
-    /// Decoded state field values in BFS discovery order (`0..initial_count` are initial states).
-    pub states: Vec<Vec<Value>>,
+    /// Flat row-major encoded state words (`state_count * word_width` words; state `id` lives
+    /// at `id * word_width..(id + 1) * word_width`).
+    state_words: Vec<Word>,
+    /// Number of encoded `Word` slots per state (`Layout::slots`).
+    word_width: usize,
+    /// Compressed Sparse Row (CSR) offsets (`state_count + 1` entries; state `id`'s sorted,
+    /// deduplicated outgoing transitions live at
+    /// `succ_targets[succ_offsets[id]..succ_offsets[id + 1]]`).
+    succ_offsets: Vec<usize>,
+    /// Flat sorted, deduplicated outgoing transition targets across all explored states.
+    succ_targets: Vec<u32>,
+    /// Hash-consed compound-value store backing `state_words` for lazy decoding.
+    store: Arc<Store>,
+    /// Type and slot-layout schema backing lazy decoding into [`Value`].
+    decode: Arc<DecodeSchema>,
     /// Number of initial states (`0..initial_count`).
     pub initial_count: usize,
     /// BFS depth of each state (1-indexed, matching TLC / `spock check`).
     pub state_depth: Vec<u32>,
     /// Shortest-path parent `(parent_idx, action_id)` for each state (`None` for initial states).
     pub parent: Vec<Option<(u32, Option<ActionId>)>>,
-    /// Outgoing transitions for each explored state (sorted, deduplicated, including self-loops).
-    pub succs: Vec<Vec<u32>>,
     /// Maximum BFS depth reached (0 if no initial states, 1 if only initial states, etc.).
     pub depth: u32,
     /// Highest BFS depth whose states were ALL completely expanded (all outgoing transitions
@@ -88,35 +116,100 @@ pub struct ExploredGraph {
     pub step_property_violations: BTreeMap<String, (u32, u32)>,
 }
 
+impl fmt::Debug for ExploredGraph {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExploredGraph")
+            .field("state_count", &self.state_count())
+            .field("word_width", &self.word_width)
+            .field("edge_count", &self.edge_count())
+            .field("initial_count", &self.initial_count)
+            .field("depth", &self.depth)
+            .field("complete_depth", &self.complete_depth)
+            .field("generated", &self.generated)
+            .field("deadlocks", &self.deadlocks)
+            .field("truncated", &self.truncated)
+            .field("truncation_reason", &self.truncation_reason)
+            .field("stopped_reason", &self.stopped_reason)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ExploredGraph {
     /// Number of distinct reachable states in the explored graph.
     pub fn state_count(&self) -> usize {
-        self.states.len()
+        self.state_depth.len()
     }
 
     /// Whether the explored graph contains no reachable states.
     pub fn is_empty(&self) -> bool {
-        self.states.is_empty()
+        self.state_depth.is_empty()
+    }
+
+    /// Number of encoded [`Word`] slots stored per state.
+    pub fn word_width(&self) -> usize {
+        self.word_width
+    }
+
+    /// Raw encoded [`Word`] slice for state `id` (`len == word_width()`).
+    pub fn state_words(&self, id: usize) -> &[Word] {
+        assert!(id < self.state_count(), "state index {id} out of range ({})", self.state_count());
+        let start = id * self.word_width;
+        &self.state_words[start..start + self.word_width]
+    }
+
+    /// Declared state field names in `Program::state_fields` order.
+    pub fn field_names(&self) -> &[String] {
+        &self.decode.field_names
     }
 
     /// Sorted, deduplicated outgoing transition targets for state `id` (including self-loops).
     pub fn successors(&self, id: usize) -> &[u32] {
-        &self.succs[id]
+        let start = self.succ_offsets[id];
+        let end = self.succ_offsets[id + 1];
+        &self.succ_targets[start..end]
     }
 
     /// Total number of deduplicated directed edges across all explored states.
     pub fn edge_count(&self) -> usize {
-        self.succs.iter().map(Vec::len).sum()
+        self.succ_targets.len()
     }
 
-    /// Decodes all field values of state `id` in `Program::state_fields` order.
+    /// Decodes all field values of state `id` in `Program::state_fields` order on demand.
     pub fn decode_state(&self, id: usize) -> Vec<Value> {
-        self.states[id].clone()
+        let slots = self.state_words(id);
+        let field_count = self.decode.field_names.len();
+        let mut out = Vec::with_capacity(field_count);
+        for field in 0..field_count {
+            if let Some(val) = decode_field_with_types(
+                &self.decode.tys,
+                &self.decode.types,
+                self.decode.state,
+                &self.decode.layout,
+                &self.store,
+                slots,
+                field,
+            ) {
+                out.push(val);
+            }
+        }
+        out
     }
 
-    /// Decodes a single field value of state `id` by `Program::state_fields` index.
+    /// Decodes a single field value of state `id` by `Program::state_fields` index on demand.
     pub fn decode_field(&self, id: usize, field: usize) -> Option<Value> {
-        self.states.get(id).and_then(|fields| fields.get(field)).cloned()
+        if id >= self.state_count() {
+            return None;
+        }
+        let slots = self.state_words(id);
+        decode_field_with_types(
+            &self.decode.tys,
+            &self.decode.types,
+            self.decode.state,
+            &self.decode.layout,
+            &self.store,
+            slots,
+            field,
+        )
     }
 
     /// 1-indexed BFS depth of state `id`.
@@ -128,19 +221,130 @@ impl ExploredGraph {
     pub fn parent_state(&self, id: usize) -> Option<u32> {
         self.parent[id].map(|(parent_idx, _)| parent_idx)
     }
+
+    /// Approximate heap bytes occupied by this graph's flat state arena, CSR adjacency, and
+    /// per-state metadata (excluding the shared hash-consed compound-value store).
+    pub fn compact_storage_bytes(&self) -> usize {
+        self.state_words.capacity() * std::mem::size_of::<Word>()
+            + self.succ_offsets.capacity() * std::mem::size_of::<usize>()
+            + self.succ_targets.capacity() * std::mem::size_of::<u32>()
+            + self.state_depth.capacity() * std::mem::size_of::<u32>()
+            + self.parent.capacity() * std::mem::size_of::<Option<(u32, Option<ActionId>)>>()
+            + self.deadlock_states.capacity() * std::mem::size_of::<u32>()
+    }
 }
 
-/// Computes the canonical deduplication key for `state` (respecting explicit model `symmetry`
-/// and `view`, never `auto_symmetry`).
-fn state_key<'s>(
+/// Collision-checked open-addressing hash index over a flat row-major `Vec<Word>` arena.
+///
+/// Each occupied slot packs `(tag << 32) | idx`, where `tag = ((hash >> 32) as u32) | 1` is
+/// always non-zero (`0` marks an empty slot) and `idx: u32` identifies the slice
+/// `arena[idx * width .. (idx + 1) * width]`. Lookups always verify exact `&[Word]` slice
+/// equality so hash collisions never merge distinct states.
+struct WordArenaIndex {
+    slots: Vec<u64>,
+    len: usize,
+}
+
+impl WordArenaIndex {
+    const INITIAL_CAPACITY: usize = 64;
+
+    fn new() -> Self {
+        Self { slots: vec![0; Self::INITIAL_CAPACITY], len: 0 }
+    }
+
+    #[inline]
+    fn tag(hash: u64) -> u32 {
+        ((hash >> 32) as u32) | 1
+    }
+
+    #[inline]
+    fn pack(tag: u32, idx: u32) -> u64 {
+        (u64::from(tag) << 32) | u64::from(idx)
+    }
+
+    #[inline]
+    fn slice(arena: &[Word], width: usize, idx: u32) -> &[Word] {
+        let start = (idx as usize) * width;
+        &arena[start..start + width]
+    }
+
+    #[inline]
+    fn get(&self, arena: &[Word], width: usize, key: &[Word], hash: u64) -> Option<u32> {
+        debug_assert_eq!(key.len(), width);
+        let mask = self.slots.len() - 1;
+        let tag = Self::tag(hash);
+        let mut pos = (hash as usize) & mask;
+        loop {
+            let slot = self.slots[pos];
+            if slot == 0 {
+                return None;
+            }
+            if (slot >> 32) as u32 == tag {
+                let idx = slot as u32;
+                if Self::slice(arena, width, idx) == key {
+                    return Some(idx);
+                }
+            }
+            pos = (pos + 1) & mask;
+        }
+    }
+
+    /// Inserts `idx` (whose words MUST already occupy `arena[idx * width .. (idx + 1) * width]`),
+    /// assuming `key` is not already present in the index.
+    fn insert(
+        &mut self,
+        arena: &[Word],
+        width: usize,
+        idx: u32,
+        hash: u64,
+        rehash: &impl Fn(&[Word]) -> u64,
+    ) {
+        if (self.len + 1) * 10 >= self.slots.len() * 7 {
+            self.grow(arena, width, rehash);
+        }
+        let mask = self.slots.len() - 1;
+        let packed = Self::pack(Self::tag(hash), idx);
+        let mut pos = (hash as usize) & mask;
+        while self.slots[pos] != 0 {
+            pos = (pos + 1) & mask;
+        }
+        self.slots[pos] = packed;
+        self.len += 1;
+    }
+
+    fn grow(&mut self, arena: &[Word], width: usize, rehash: &impl Fn(&[Word]) -> u64) {
+        let new_cap = self.slots.len() * 2;
+        let mask = new_cap - 1;
+        let mut new_slots = vec![0u64; new_cap];
+        for &slot in &self.slots {
+            if slot == 0 {
+                continue;
+            }
+            let idx = slot as u32;
+            let h = rehash(Self::slice(arena, width, idx));
+            let packed = Self::pack(Self::tag(h), idx);
+            let mut pos = (h as usize) & mask;
+            while new_slots[pos] != 0 {
+                pos = (pos + 1) & mask;
+            }
+            new_slots[pos] = packed;
+        }
+        self.slots = new_slots;
+    }
+}
+
+/// Computes the canonical deduplication key slice for `state` without heap allocation
+/// (respecting explicit model `symmetry` and `view`, never `auto_symmetry`).
+fn state_key_slice<'a, 's>(
     compiled: &Compiled,
     checks: &mut Vm<'_, 's>,
     heap: &mut Heap<'s>,
-    renamer: &mut Renamer,
-    state: &[Word],
-) -> Result<Vec<Word>, Error> {
+    renamer: &'a mut Renamer,
+    state: &'a [Word],
+    view_slot: &'a mut [Word; 1],
+) -> Result<&'a [Word], Error> {
     if !compiled.keyed() {
-        return Ok(state.to_vec());
+        return Ok(state);
     }
     let target = match &compiled.symmetry {
         Some(symmetry) => renamer.key(symmetry, heap, state, compiled.view.is_some()),
@@ -148,9 +352,10 @@ fn state_key<'s>(
     };
     if let Some(view) = &compiled.view {
         let v = checks.eval(heap, &view.entry, target).map_err(|e| e.context(&view.name))?;
-        Ok(vec![v])
+        view_slot[0] = v;
+        Ok(&view_slot[..])
     } else {
-        Ok(target.to_vec())
+        Ok(target)
     }
 }
 
@@ -253,15 +458,32 @@ pub fn explore_graph(program: &Program, options: &GraphOptions) -> Result<Explor
 }
 
 fn explore_here(program: &Program, options: &GraphOptions) -> Result<ExploredGraph, String> {
-    explore_here_with_stats(program, options).map(|(graph, _)| graph)
+    explore_here_with_hash(program, options, hash::state_words)
 }
 
+#[cfg(test)]
 fn explore_here_with_stats(
     program: &Program,
     options: &GraphOptions,
 ) -> Result<(ExploredGraph, bool), String> {
+    explore_here_with_hash_stats(program, options, hash::state_words)
+}
+
+fn explore_here_with_hash(
+    program: &Program,
+    options: &GraphOptions,
+    hash_fn: impl Fn(&[Word]) -> u64,
+) -> Result<ExploredGraph, String> {
+    explore_here_with_hash_stats(program, options, hash_fn).map(|(graph, _)| graph)
+}
+
+fn explore_here_with_hash_stats(
+    program: &Program,
+    options: &GraphOptions,
+    hash_fn: impl Fn(&[Word]) -> u64,
+) -> Result<(ExploredGraph, bool), String> {
     let started = Instant::now();
-    let store = Store::new(FIRST_LOG2, 1);
+    let store = Arc::new(Store::new(FIRST_LOG2, 1));
     let mut heap = Heap::new(store.writer(0));
 
     let mut compiled = compile_with_options(
@@ -295,12 +517,30 @@ fn explore_here_with_stats(
         Symmetry::new(program, &compiled.code.layout, &mut heap, &compiled.consts, false)
             .map_err(|e| e.message)?;
 
+    // Promote to Cranelift native machine code before `init` when `init` iterates over large
+    // function/subset spaces (matching `search.rs`).
+    if compiled.code.init_heavy
+        && compiled.code.wants_native
+        && compiled.code.native.get().is_none()
+    {
+        let _ = compiled.code.promote_native(&store);
+    }
+
+    let word_width = compiled.vars;
+    let keyed = compiled.keyed();
+    let key_width = if compiled.view.is_some() { 1 } else { word_width };
+
     let mut renamer = Renamer::default();
-    let mut seen: FxHashMap<Vec<Word>, u32> = FxHashMap::default();
-    let mut state_words: Vec<Vec<Word>> = Vec::new();
+    let mut view_slot = [Word::FALSE; 1];
+    let mut seen = WordArenaIndex::new();
+    let mut state_words: Vec<Word> = Vec::new();
+    // Separate flat key arena only populated when explicit `symmetry` or `view` is active;
+    // dropped before returning `ExploredGraph`.
+    let mut key_words: Vec<Word> = Vec::new();
     let mut state_depth: Vec<u32> = Vec::new();
     let mut parent: Vec<Option<(u32, Option<ActionId>)>> = Vec::new();
-    let mut succs: Vec<Vec<u32>> = Vec::new();
+    let mut succ_offsets: Vec<usize> = vec![0];
+    let mut succ_targets: Vec<u32> = Vec::new();
     let mut invariant_violations: BTreeMap<String, u32> = BTreeMap::new();
     let mut type_violations: BTreeMap<String, u32> = BTreeMap::new();
     let mut step_property_violations: BTreeMap<String, (u32, u32)> = BTreeMap::new();
@@ -320,7 +560,7 @@ fn explore_here_with_stats(
     let init_res = walk.run(&mut heap, &compiled.init, &[], &mut |heap, state, emit| {
         generated += 1;
         if generated.is_multiple_of(256) {
-            maybe_promote_native(&compiled.code, heap.store, state_words.len(), generated, started);
+            maybe_promote_native(&compiled.code, heap.store, state_depth.len(), generated, started);
         }
         if let Some(0) = options.max_depth {
             truncated = true;
@@ -339,19 +579,29 @@ fn explore_here_with_stats(
         if !in_model {
             return Ok(true);
         }
-        let key = state_key(&compiled, &mut checks, heap, &mut renamer, state)?;
-        if let std::collections::hash_map::Entry::Vacant(slot) = seen.entry(key) {
-            if state_words.len() as u64 >= options.max_states {
+        let key =
+            state_key_slice(&compiled, &mut checks, heap, &mut renamer, state, &mut view_slot)?;
+        let h = hash_fn(key);
+        let lookup_arena: &[Word] = if keyed { &key_words } else { &state_words };
+        if seen.get(lookup_arena, key_width, key, h).is_none() {
+            if state_depth.len() as u64 >= options.max_states {
                 truncated = true;
                 truncation_reason = Some(format!("max_states ({})", options.max_states));
                 return Ok(false);
             }
-            let idx = state_words.len() as u32;
-            slot.insert(idx);
-            state_words.push(state.to_vec());
+            let Ok(idx) = u32::try_from(state_depth.len()) else {
+                truncated = true;
+                truncation_reason = Some(format!("max_states ({})", u32::MAX));
+                return Ok(false);
+            };
+            state_words.extend_from_slice(state);
+            if keyed {
+                key_words.extend_from_slice(key);
+            }
+            let insert_arena: &[Word] = if keyed { &key_words } else { &state_words };
+            seen.insert(insert_arena, key_width, idx, h, &hash_fn);
             state_depth.push(1);
             parent.push(None);
-            succs.push(Vec::new());
             if let Err(e) = check_state_props(
                 &compiled,
                 idx,
@@ -373,32 +623,36 @@ fn explore_here_with_stats(
     }
     init_res.map_err(|e| format!("computing initial states: {}", e.message))?;
 
-    let initial_count = state_words.len();
+    let initial_count = state_depth.len();
     let mut depth: u32 = u32::from(initial_count > 0);
     let mut complete_depth: u32 = 0;
     let mut deadlocks: u64 = 0;
     let mut deadlock_states: Vec<u32> = Vec::new();
 
-    // 2. Level-by-level exact BFS.
+    // 2. Level-by-level exact BFS with reusable current-state and successor scratch buffers.
     let mut level_start: usize = 0;
     let mut level_end: usize = initial_count;
+    let mut cur: Vec<Word> = Vec::with_capacity(word_width);
+    let mut out: Vec<u32> = Vec::new();
 
     while !truncated && level_start < level_end {
         let cur_depth = state_depth[level_start];
         let depth_cap = options.max_depth.filter(|&cap| cur_depth >= cap);
 
-        maybe_promote_native(&compiled.code, &store, state_words.len(), generated, started);
+        maybe_promote_native(&compiled.code, &store, state_depth.len(), generated, started);
 
         let mut level_truncated = false;
 
         for u_usize in level_start..level_end {
             if u_usize > level_start {
-                maybe_promote_native(&compiled.code, &store, state_words.len(), generated, started);
+                maybe_promote_native(&compiled.code, &store, state_depth.len(), generated, started);
             }
             let u = u_usize as u32;
-            let cur = state_words[u_usize].clone();
+            cur.clear();
+            let start = u_usize * word_width;
+            cur.extend_from_slice(&state_words[start..start + word_width]);
             let mut raw_succs: u64 = 0;
-            let mut out: Vec<u32> = Vec::new();
+            out.clear();
             let mut step_err: Option<String> = None;
 
             let step_res = walk.run(&mut heap, &compiled.next, &cur, &mut |heap, succ, emit| {
@@ -440,8 +694,17 @@ fn explore_here_with_stats(
                     return Ok(true);
                 }
 
-                let key = state_key(&compiled, &mut checks, heap, &mut renamer, succ)?;
-                let target_idx = if let Some(&existing) = seen.get(&key) {
+                let key = state_key_slice(
+                    &compiled,
+                    &mut checks,
+                    heap,
+                    &mut renamer,
+                    succ,
+                    &mut view_slot,
+                )?;
+                let h = hash_fn(key);
+                let lookup_arena: &[Word] = if keyed { &key_words } else { &state_words };
+                let target_idx = if let Some(existing) = seen.get(lookup_arena, key_width, key, h) {
                     existing
                 } else {
                     if let Some(cap) = depth_cap {
@@ -450,20 +713,28 @@ fn explore_here_with_stats(
                         truncation_reason = Some(format!("max_depth ({cap})"));
                         return Ok(true);
                     }
-                    if state_words.len() as u64 >= options.max_states {
+                    if state_depth.len() as u64 >= options.max_states {
                         truncated = true;
                         level_truncated = true;
                         truncation_reason = Some(format!("max_states ({})", options.max_states));
                         return Ok(false);
                     }
-                    let idx = state_words.len() as u32;
+                    let Ok(idx) = u32::try_from(state_depth.len()) else {
+                        truncated = true;
+                        level_truncated = true;
+                        truncation_reason = Some(format!("max_states ({})", u32::MAX));
+                        return Ok(false);
+                    };
                     let action =
                         compiled.code.sites.get(emit.site as usize).map(|s| ActionId(s.action));
-                    seen.insert(key, idx);
-                    state_words.push(succ.to_vec());
+                    state_words.extend_from_slice(succ);
+                    if keyed {
+                        key_words.extend_from_slice(key);
+                    }
+                    let insert_arena: &[Word] = if keyed { &key_words } else { &state_words };
+                    seen.insert(insert_arena, key_width, idx, h, &hash_fn);
                     state_depth.push(cur_depth + 1);
                     parent.push(Some((u, action)));
-                    succs.push(Vec::new());
                     if let Err(e) = check_state_props(
                         &compiled,
                         idx,
@@ -530,7 +801,8 @@ fn explore_here_with_stats(
 
             out.sort_unstable();
             out.dedup();
-            succs[u_usize] = out;
+            succ_targets.extend_from_slice(&out);
+            succ_offsets.push(succ_targets.len());
 
             if level_truncated && depth_cap.is_none() {
                 // Stopped mid-state due to max_states; do not classify this state as deadlock.
@@ -577,7 +849,7 @@ fn explore_here_with_stats(
         if !level_truncated {
             complete_depth = cur_depth;
         }
-        let next_end = state_words.len();
+        let next_end = state_depth.len();
         if next_end > level_end {
             depth = cur_depth + 1;
         }
@@ -585,21 +857,57 @@ fn explore_here_with_stats(
         level_end = next_end;
     }
 
-    // Decode all explored states into `spock_ir::Value` vectors.
-    let states: Vec<Vec<Value>> = state_words
-        .iter()
-        .map(|words| decode_fields(program, &compiled.code.layout, &store, words))
-        .collect();
+    // Pad CSR offsets for any unexpanded frontier/tail states with empty successor slices.
+    let state_count = state_depth.len();
+    succ_offsets.resize(state_count + 1, succ_targets.len());
+
+    // Free exploration-only allocations (seen hash table, symmetry/view key arena, VM, JIT code)
+    // before retaining only the compact graph + lazy decode schema.
+    drop(seen);
+    drop(key_words);
+    drop(renamer);
+    drop(walk);
+    drop(checks);
+    drop(heap);
 
     let promoted = compiled.code.native.get().is_some();
+    let mut layout = match Arc::try_unwrap(compiled.code) {
+        Ok(code) => code.layout,
+        Err(arc) => arc.layout.clone(),
+    };
+    // Reclaim dead exploration-only compound values (e.g. symmetry renamings, `init`
+    // comprehensions, filtered-out states) by copying only live words reachable from
+    // `state_words` and `layout.domains` into a compact store.
+    let store = match compact_live_store(&store, &mut state_words, &mut layout) {
+        Some(compacted) => compacted,
+        None => store,
+    };
+    let field_names: Vec<String> = program.state_fields().iter().map(|f| f.name.clone()).collect();
+    let decode = Arc::new(DecodeSchema {
+        tys: program.tys.clone(),
+        types: program.types.clone(),
+        state: program.state,
+        layout,
+        field_names,
+    });
+
+    state_words.shrink_to_fit();
+    succ_offsets.shrink_to_fit();
+    succ_targets.shrink_to_fit();
+    state_depth.shrink_to_fit();
+    parent.shrink_to_fit();
 
     Ok((
         ExploredGraph {
-            states,
+            state_words,
+            word_width,
+            succ_offsets,
+            succ_targets,
+            store,
+            decode,
             initial_count,
             state_depth,
             parent,
-            succs,
             depth,
             complete_depth,
             generated,
@@ -626,11 +934,15 @@ mod tests {
     }
 
     fn assert_graphs_identical(a: &ExploredGraph, b: &ExploredGraph) {
-        assert_eq!(a.states, b.states, "states differ");
+        assert_eq!(a.state_count(), b.state_count(), "state counts differ");
+        for u in 0..a.state_count() {
+            assert_eq!(a.decode_state(u), b.decode_state(u), "state {u} differs");
+        }
         assert_eq!(a.initial_count, b.initial_count, "initial_count differs");
         assert_eq!(a.state_depth, b.state_depth, "state_depth differs");
         assert_eq!(a.parent, b.parent, "parent differs");
-        assert_eq!(a.succs, b.succs, "succs differ");
+        assert_eq!(a.succ_offsets, b.succ_offsets, "successor offsets differ");
+        assert_eq!(a.succ_targets, b.succ_targets, "successor targets differ");
         assert_eq!(a.depth, b.depth, "depth differs");
         assert_eq!(a.complete_depth, b.complete_depth, "complete_depth differs");
         assert_eq!(a.generated, b.generated, "generated differs");
@@ -684,7 +996,7 @@ model m {
         let (vm_graph, vm_promoted) =
             explore_here_with_stats(&program, &vm_opts).expect("VM explore_graph");
         assert!(!vm_promoted);
-        assert_eq!(vm_graph.states.len(), 16);
+        assert_eq!(vm_graph.state_count(), 16);
 
         #[cfg(not(target_family = "wasm"))]
         {
@@ -731,7 +1043,7 @@ model m {
         let (vm_graph, vm_promoted) =
             explore_here_with_stats(&program, &vm_opts).expect("VM explore_graph");
         assert!(!vm_promoted);
-        assert_eq!(vm_graph.states.len(), 12);
+        assert_eq!(vm_graph.state_count(), 12);
         assert_eq!(vm_graph.deadlocks, 1);
         assert_eq!(vm_graph.invariant_violations.get("State::inv_small"), Some(&10));
 
@@ -771,7 +1083,7 @@ model m {
         let vm_graph = explore_graph(&program, &vm_opts).expect("VM explore_graph");
         assert!(vm_graph.truncated);
         assert_eq!(vm_graph.truncation_reason.as_deref(), Some("max_depth (3)"));
-        assert_eq!(vm_graph.states.len(), 3);
+        assert_eq!(vm_graph.state_count(), 3);
 
         #[cfg(not(target_family = "wasm"))]
         {
@@ -784,4 +1096,70 @@ model m {
             assert_graphs_identical(&native_graph, &vm_graph);
         }
     }
+}
+
+/// Copies a single `Word` (and any transitively referenced compound entries) from `src` into
+/// `dst`, preserving DAG sharing via `memo`. Immediate words and leaf bit/string blobs are
+/// handled directly; compound collections keep their canonical sorted word order because
+/// Spock's value order never depends on store IDs.
+fn compact_word(
+    src: &Store,
+    dst: &mut StoreWriter<'_>,
+    w: Word,
+    memo: &mut FxHashMap<Word, Word>,
+    scratch: &mut Vec<Word>,
+) -> Word {
+    if !w.is_compound() {
+        return w;
+    }
+    if let Some(&mapped) = memo.get(&w) {
+        return mapped;
+    }
+    let (kind, words) = src.get(w);
+    let mapped = match kind {
+        Kind::Big | Kind::BitVec | Kind::String | Kind::Float | Kind::Rational => {
+            dst.intern(kind, words)
+        }
+        Kind::Data | Kind::Tuple | Kind::Set | Kind::Seq | Kind::Map => {
+            let base = scratch.len();
+            scratch.resize(base + words.len(), Word::FALSE);
+            for (i, &child) in words.iter().enumerate() {
+                let remapped = compact_word(src, dst, child, memo, scratch);
+                scratch[base + i] = remapped;
+            }
+            let res = dst.intern(kind, &scratch[base..]);
+            scratch.truncate(base);
+            res
+        }
+    };
+    memo.insert(w, mapped);
+    mapped
+}
+
+/// Copies only compound values reachable from `state_words` and `layout.domains` into a fresh
+/// compact `Store`, allowing the exploration `Store` (and any dead intermediate values from
+/// symmetry renamings, `init` comprehensions, or filtered states) to be freed immediately.
+fn compact_live_store(
+    src: &Store,
+    state_words: &mut [Word],
+    layout: &mut Layout,
+) -> Option<Arc<Store>> {
+    if src.len() == 0 {
+        return None;
+    }
+    let dst = Store::try_new_with_chunk(SESSION_LOG2, 1, SESSION_FIRST_CHUNK).ok()?;
+    {
+        let mut writer = dst.writer(0);
+        let mut memo: FxHashMap<Word, Word> = FxHashMap::default();
+        let mut scratch: Vec<Word> = Vec::new();
+        for w in state_words.iter_mut() {
+            *w = compact_word(src, &mut writer, *w, &mut memo, &mut scratch);
+        }
+        for domain in &mut layout.domains {
+            for k in &mut domain.keys {
+                *k = compact_word(src, &mut writer, *k, &mut memo, &mut scratch);
+            }
+        }
+    }
+    Some(Arc::new(dst))
 }

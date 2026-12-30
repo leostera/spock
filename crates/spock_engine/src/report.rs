@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub use spock_ir::Value;
-use spock_ir::{ActionId, Program, Span, Ty, Type, TypeDefKind};
+use spock_ir::{ActionId, Program, Span, Ty, Type, TypeDef, TypeDefKind, TypeId};
 
 use crate::{
     layout::Layout,
@@ -308,10 +308,22 @@ pub struct State {
 
 /// The value the word `w`, of type `ty`, is.
 pub(crate) fn decode(program: &Program, store: &Store, w: Word, ty: Ty) -> Value {
+    decode_with_types(&program.tys, &program.types, store, w, ty)
+}
+
+/// Decodes `w` of type `ty` using only the IR type tables (`tys` and `types`), without needing
+/// the full [`Program`].
+pub(crate) fn decode_with_types(
+    tys: &[Type],
+    types: &[TypeDef],
+    store: &Store,
+    w: Word,
+    ty: Ty,
+) -> Value {
     let all = |words: &[Word], ty: Ty| -> Vec<Value> {
-        words.iter().map(|w| decode(program, store, *w, ty)).collect()
+        words.iter().map(|w| decode_with_types(tys, types, store, *w, ty)).collect()
     };
-    match program.ty(ty) {
+    match &tys[ty.index()] {
         Type::Bool => Value::Bool(w == Word::TRUE),
         Type::Int | Type::Nat | Type::Range { .. } => Value::Int(int_of(store, w)),
         Type::BitVec(_) => Value::BitVec(crate::bitvec::read(store, w)),
@@ -319,7 +331,7 @@ pub(crate) fn decode(program: &Program, store: &Store, w: Word, ty: Ty) -> Value
         Type::Rational => Value::Rational(crate::rational::read(store, w)),
         Type::Char => Value::Char(w.as_char()),
         Type::String => Value::String(crate::text::read_str(store, w)),
-        Type::Def(id) => match &program.def(*id).kind {
+        Type::Def(id) => match &types[id.index()].kind {
             TypeDefKind::Atoms(_) | TypeDefKind::Abstract => Value::Atom(*id, w.index()),
             TypeDefKind::Variant(ctors) => {
                 let (ctor, fields) = data_of(store, w);
@@ -328,12 +340,15 @@ pub(crate) fn decode(program: &Program, store: &Store, w: Word, ty: Ty) -> Value
                 Value::Ctor(
                     *id,
                     ctor.index(),
-                    fields.map(|(w, f)| decode(program, store, *w, f.ty)).collect(),
+                    fields.map(|(w, f)| decode_with_types(tys, types, store, *w, f.ty)).collect(),
                 )
             }
             TypeDefKind::Struct(decl) => {
                 let fields = store.words(w).iter().zip(decl);
-                Value::Struct(*id, fields.map(|(w, f)| decode(program, store, *w, f.ty)).collect())
+                Value::Struct(
+                    *id,
+                    fields.map(|(w, f)| decode_with_types(tys, types, store, *w, f.ty)).collect(),
+                )
             }
         },
         Type::Set(t) => {
@@ -347,12 +362,53 @@ pub(crate) fn decode(program: &Program, store: &Store, w: Word, ty: Ty) -> Value
                 .as_chunks::<2>()
                 .0
                 .iter()
-                .map(|p| (decode(program, store, p[0], *k), decode(program, store, p[1], *v)))
+                .map(|p| {
+                    (
+                        decode_with_types(tys, types, store, p[0], *k),
+                        decode_with_types(tys, types, store, p[1], *v),
+                    )
+                })
                 .collect(),
         ),
-        Type::Tuple(tys) => Value::Tuple(
-            store.words(w).iter().zip(tys).map(|(w, t)| decode(program, store, *w, *t)).collect(),
+        Type::Tuple(tys_inner) => Value::Tuple(
+            store
+                .words(w)
+                .iter()
+                .zip(tys_inner)
+                .map(|(w, t)| decode_with_types(tys, types, store, *w, *t))
+                .collect(),
         ),
+    }
+}
+
+/// Decodes a single field `field` of the state whose slots are `slots`, returning `None` if
+/// `field` is out of range for the state struct.
+pub(crate) fn decode_field_with_types(
+    tys: &[Type],
+    types: &[TypeDef],
+    state: TypeId,
+    layout: &Layout,
+    store: &Store,
+    slots: &[Word],
+    field: usize,
+) -> Option<Value> {
+    let TypeDefKind::Struct(fields) = &types.get(state.index())?.kind else {
+        return None;
+    };
+    let f = fields.get(field)?;
+    let at = layout.fields.get(field)?;
+    if let (Some(keys), Type::Map(k, v)) = (at.keys, &tys[f.ty.index()]) {
+        let keys = &layout.domains[keys as usize].keys;
+        let held = keys.iter().zip(layout.slots(field, slots)).filter(|(_, w)| **w != Word::ABSENT);
+        let pair = |(key, w): (&Word, &Word)| {
+            (
+                decode_with_types(tys, types, store, *key, *k),
+                decode_with_types(tys, types, store, *w, *v),
+            )
+        };
+        Some(Value::Map(held.map(pair).collect()))
+    } else {
+        Some(decode_with_types(tys, types, store, slots[at.slot as usize], f.ty))
     }
 }
 
