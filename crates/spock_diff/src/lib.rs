@@ -22,7 +22,9 @@ pub use witness::{PropertyStatus, PropertyVerdict, Witness};
 use crate::{
     bisim::{BisimLabels, BisimResult, check_bisimulation, check_completed_simulation},
     canonical::{CommonFields, project_labels},
-    isomorphism::{IsoResult, check_isomorphism},
+    isomorphism::{
+        IsoBudget, IsoResult, check_isomorphism_with_budget, try_exact_state_isomorphism,
+    },
     load::{
         InspectedSide, LoadedSource, git_changed_specs, git_repo_root, load_side_from_disk,
         load_side_from_git, lower_model, pair_models, resolve_git_base,
@@ -319,6 +321,17 @@ fn evaluate_both_properties(
     EvaluatedSides { a, b }
 }
 
+/// Maximum prefix size for the optional renaming-isomorphism hint on truncated pairs with
+/// different schemas. Larger truncated prefixes use only the O(V + E) exact-state fast path.
+const TRUNCATED_PREFIX_RENAME_LIMIT: usize = 4_096;
+
+/// Tight budget for the optional small-prefix renaming-isomorphism hint on truncated pairs.
+const TRUNCATED_PREFIX_RENAME_BUDGET: IsoBudget = IsoBudget {
+    max_states: TRUNCATED_PREFIX_RENAME_LIMIT,
+    max_search_nodes: 64,
+    max_work_units: 256_000,
+};
+
 /// Diffs two already-lowered `spock_ir::Program`s with exact transition-system exploration.
 pub fn diff_programs(
     info_a: SideInfo,
@@ -326,6 +339,18 @@ pub fn diff_programs(
     info_b: SideInfo,
     prog_b: &Program,
     options: &DiffOptions,
+) -> DiffReport {
+    diff_programs_with_iso_budget(info_a, prog_a, info_b, prog_b, options, IsoBudget::default())
+}
+
+/// Same as [`diff_programs`], with an explicit isomorphism resource budget.
+pub fn diff_programs_with_iso_budget(
+    info_a: SideInfo,
+    prog_a: &Program,
+    info_b: SideInfo,
+    prog_b: &Program,
+    options: &DiffOptions,
+    iso_budget: IsoBudget,
 ) -> DiffReport {
     let structural = structural::structural_diff(prog_a, prog_b);
     let mut notes = Vec::new();
@@ -434,6 +459,7 @@ pub fn diff_programs(
 
     let both_complete = !ga.truncated && !gb.truncated;
     let mut cached_bisim_witness: Option<Witness> = None;
+    let mut iso_undecided = false;
 
     // 1. Proven isomorphism -> Identical.
     if both_complete {
@@ -441,7 +467,7 @@ pub fn diff_programs(
             .as_ref()
             .filter(|_| common.exact_schema_match)
             .map(|p| (p.a_labels.as_slice(), p.b_labels.as_slice()));
-        match check_isomorphism(&ga, &gb, exact_labels) {
+        match check_isomorphism_with_budget(&ga, &gb, exact_labels, iso_budget) {
             IsoResult::Isomorphic { exact_states } => {
                 if !exact_states {
                     notes.push(
@@ -461,6 +487,7 @@ pub fn diff_programs(
             }
             IsoResult::NotIsomorphic => {}
             IsoResult::Unknown(reason) => {
+                iso_undecided = true;
                 notes.push(format!("isomorphism undecided: {reason}"));
             }
         }
@@ -650,12 +677,22 @@ pub fn diff_programs(
             && !ga.is_empty()
             && ga.state_count() == gb.state_count()
             && ga.depth == gb.depth
+            && ga.initial_count == gb.initial_count
+            && ga.deadlocks == gb.deadlocks
+            && ga.edge_count() == gb.edge_count()
         {
-            let exact_labels = projected
-                .as_ref()
-                .filter(|_| common.exact_schema_match)
-                .map(|p| (p.a_labels.as_slice(), p.b_labels.as_slice()));
-            if matches!(check_isomorphism(&ga, &gb, exact_labels), IsoResult::Isomorphic { .. }) {
+            let exact_prefix_iso =
+                projected.as_ref().filter(|_| common.exact_schema_match).is_some_and(|p| {
+                    try_exact_state_isomorphism(&ga, &gb, &p.a_labels, &p.b_labels).is_some()
+                });
+            let small_renamed_prefix_iso = !exact_prefix_iso
+                && !common.exact_schema_match
+                && ga.state_count() <= TRUNCATED_PREFIX_RENAME_LIMIT
+                && matches!(
+                    check_isomorphism_with_budget(&ga, &gb, None, TRUNCATED_PREFIX_RENAME_BUDGET),
+                    IsoResult::Isomorphic { .. }
+                );
+            if exact_prefix_iso || small_renamed_prefix_iso {
                 notes.push(format!(
                     "explored prefixes ({} states each) are isomorphic up to renaming; verdict stays unknown — raise --max-states to prove",
                     ga.state_count()
@@ -664,6 +701,11 @@ pub fn diff_programs(
         }
         notes.push(
             "exploration truncated before proving equivalence or finding a verified witness".into(),
+        );
+    } else if iso_undecided {
+        notes.push(
+            "isomorphism could not be decided within budget and no verified witness could be constructed"
+                .into(),
         );
     } else {
         notes.push(
