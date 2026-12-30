@@ -53,8 +53,20 @@ pub fn evaluate_properties(
     graph: &ExploredGraph,
     max_states: u64,
 ) -> BTreeMap<String, (String, PropertyStatus)> {
+    evaluate_properties_with_workers(prog, graph, max_states, 1)
+}
+
+/// Evaluates all properties declared on `prog` using `graph`, bounding each exact temporal
+/// property recheck to `workers` engine threads (`>= 1`).
+pub fn evaluate_properties_with_workers(
+    prog: &Program,
+    graph: &ExploredGraph,
+    max_states: u64,
+    workers: usize,
+) -> BTreeMap<String, (String, PropertyStatus)> {
     let mut out: BTreeMap<String, (String, PropertyStatus)> = BTreeMap::new();
     let complete = !graph.truncated;
+    let engine_workers = workers.max(1);
 
     // Assumptions are evaluated before init, so they are always decided even if truncated.
     let failed_assumes: FxHashSet<&str> =
@@ -114,7 +126,7 @@ pub fn evaluate_properties(
                 single.model.properties = vec![prop.clone()];
                 let mut opts = EngineOptions::exact();
                 opts.max_distinct = Some(max_states);
-                opts.workers = 1;
+                opts.workers = engine_workers;
                 let report = spock_engine::check(&single, &opts);
                 match report.outcome {
                     Outcome::Ok => PropertyStatus::Pass,

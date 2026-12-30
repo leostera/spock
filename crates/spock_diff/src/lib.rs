@@ -9,7 +9,7 @@ pub mod load;
 pub mod structural;
 pub mod witness;
 
-use std::path::Path;
+use std::{collections::BTreeMap, num::NonZeroUsize, path::Path};
 
 use serde::{Deserialize, Serialize};
 use spock_engine::{ExploredGraph, GraphOptions, explore_graph};
@@ -28,7 +28,7 @@ use crate::{
         load_side_from_git, lower_model, pair_models, resolve_git_base,
     },
     witness::{
-        compare_properties, evaluate_properties, find_observable_trace_witness,
+        compare_properties, evaluate_properties_with_workers, find_observable_trace_witness,
         find_structural_trace_witness, format_trace,
     },
 };
@@ -51,11 +51,52 @@ pub struct DiffOptions {
     pub structural_only: bool,
     /// Optional model name filter.
     pub model: Option<String>,
+    /// Worker budget for concurrent exploration (`None` or `Some(0)` = auto
+    /// `std::thread::available_parallelism()`, `Some(1)` = strictly sequential on the current
+    /// thread). Retains the full requested budget so side-level A||B parallelism and per-side
+    /// engine workers can split it (`ceil(N/2)` / `floor(N/2)`).
+    pub workers: Option<usize>,
 }
 
 impl Default for DiffOptions {
     fn default() -> Self {
-        Self { max_states: DEFAULT_MAX_STATES, depth: None, structural_only: false, model: None }
+        Self {
+            max_states: DEFAULT_MAX_STATES,
+            depth: None,
+            structural_only: false,
+            model: None,
+            workers: None,
+        }
+    }
+}
+
+/// Per-side worker budgets allocated from [`DiffOptions::workers`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SideWorkerBudgets {
+    pub a: usize,
+    pub b: usize,
+}
+
+impl DiffOptions {
+    /// Resolves the effective worker budget (`>= 1`).
+    pub fn effective_workers(&self) -> usize {
+        match self.workers {
+            Some(0) | None => {
+                std::thread::available_parallelism().map(NonZeroUsize::get).unwrap_or(1)
+            }
+            Some(n) => n,
+        }
+    }
+
+    /// Splits a multi-worker budget (`>= 2`) across concurrent sides A and B as
+    /// `(ceil(N/2), floor(N/2))`. Returns `(1, 1)` when running sequentially.
+    pub fn side_worker_budgets(&self) -> SideWorkerBudgets {
+        let total = self.effective_workers();
+        if total >= 2 {
+            SideWorkerBudgets { a: total.div_ceil(2), b: total / 2 }
+        } else {
+            SideWorkerBudgets { a: 1, b: 1 }
+        }
     }
 }
 
@@ -167,6 +208,115 @@ pub struct DiffReport {
     pub notes: Vec<String>,
 }
 
+enum SideExploreError {
+    SideA(String),
+    SideB(String),
+}
+
+struct ExploredSides {
+    a: ExploredGraph,
+    b: ExploredGraph,
+}
+
+/// Explores side A and side B transition systems, running them concurrently under
+/// `std::thread::scope` when `effective_workers >= 2` and strictly sequentially on the current
+/// thread when `effective_workers <= 1`.
+///
+/// Always enforces deterministic A-first error precedence after joining both sides so errors
+/// match sequential execution even if side B fails before side A in wall time.
+fn explore_both_sides(
+    prog_a: &Program,
+    prog_b: &Program,
+    graph_opts: &GraphOptions,
+    effective_workers: usize,
+) -> Result<ExploredSides, SideExploreError> {
+    if effective_workers <= 1 {
+        let a = explore_graph(prog_a, graph_opts).map_err(SideExploreError::SideA)?;
+        let b = explore_graph(prog_b, graph_opts).map_err(SideExploreError::SideB)?;
+        return Ok(ExploredSides { a, b });
+    }
+
+    let (res_a, res_b) = std::thread::scope(|s| {
+        let spawned = std::thread::Builder::new()
+            .name("spock-diff-b".into())
+            .spawn_scoped(s, || explore_graph(prog_b, graph_opts));
+        match spawned {
+            Ok(handle_b) => {
+                let res_a = explore_graph(prog_a, graph_opts);
+                let res_b = handle_b.join().unwrap_or_else(|_| {
+                    Err("the engine panicked during graph exploration".to_owned())
+                });
+                (res_a, res_b)
+            }
+            Err(_) => {
+                let res_a = explore_graph(prog_a, graph_opts);
+                let res_b = match &res_a {
+                    Ok(_) => explore_graph(prog_b, graph_opts),
+                    Err(_) => Err(String::new()),
+                };
+                (res_a, res_b)
+            }
+        }
+    });
+
+    // Enforce deterministic A-first error precedence regardless of thread completion order.
+    let a = res_a.map_err(SideExploreError::SideA)?;
+    let b = res_b.map_err(SideExploreError::SideB)?;
+    Ok(ExploredSides { a, b })
+}
+
+type EvaluatedProperties = BTreeMap<String, (String, PropertyStatus)>;
+
+struct EvaluatedSides {
+    a: EvaluatedProperties,
+    b: EvaluatedProperties,
+}
+
+/// Evaluates properties for both sides, running two-sided temporal/liveness rechecks concurrently
+/// under `std::thread::scope` when `options.effective_workers() >= 2` and splitting the worker
+/// budget `(ceil(N/2), floor(N/2))`. Preserves exact A-then-B result ordering.
+fn evaluate_both_properties(
+    prog_a: &Program,
+    ga: &ExploredGraph,
+    prog_b: &Program,
+    gb: &ExploredGraph,
+    options: &DiffOptions,
+) -> EvaluatedSides {
+    let total = options.effective_workers();
+    let a_has_temporal = !ga.truncated && !prog_a.model.properties.is_empty();
+    let b_has_temporal = !gb.truncated && !prog_b.model.properties.is_empty();
+
+    if total >= 2 && a_has_temporal && b_has_temporal {
+        let budgets = options.side_worker_budgets();
+        return std::thread::scope(|s| {
+            let spawned = std::thread::Builder::new()
+                .name("spock-diff-props-b".into())
+                .spawn_scoped(s, || {
+                    evaluate_properties_with_workers(prog_b, gb, options.max_states, budgets.b)
+                });
+            match spawned {
+                Ok(handle_b) => {
+                    let a =
+                        evaluate_properties_with_workers(prog_a, ga, options.max_states, budgets.a);
+                    let b = handle_b.join().unwrap_or_else(|_| {
+                        evaluate_properties_with_workers(prog_b, gb, options.max_states, 1)
+                    });
+                    EvaluatedSides { a, b }
+                }
+                Err(_) => EvaluatedSides {
+                    a: evaluate_properties_with_workers(prog_a, ga, options.max_states, total),
+                    b: evaluate_properties_with_workers(prog_b, gb, options.max_states, total),
+                },
+            }
+        });
+    }
+
+    let per_side = if a_has_temporal || b_has_temporal { total } else { 1 };
+    let a = evaluate_properties_with_workers(prog_a, ga, options.max_states, per_side);
+    let b = evaluate_properties_with_workers(prog_b, gb, options.max_states, per_side);
+    EvaluatedSides { a, b }
+}
+
 /// Diffs two already-lowered `spock_ir::Program`s with exact transition-system exploration.
 pub fn diff_programs(
     info_a: SideInfo,
@@ -198,39 +348,30 @@ pub fn diff_programs(
         ..Default::default()
     };
 
-    let ga = match explore_graph(prog_a, &graph_opts) {
-        Ok(g) => g,
-        Err(err) => {
-            notes.push(format!("error exploring side a: {err}"));
-            return DiffReport {
-                a: info_a,
-                b: info_b,
-                verdict: Verdict::Error,
-                structural,
-                behaviour: None,
-                witness: None,
-                properties: Vec::new(),
-                notes,
-            };
-        }
-    };
-
-    let gb = match explore_graph(prog_b, &graph_opts) {
-        Ok(g) => g,
-        Err(err) => {
-            notes.push(format!("error exploring side b: {err}"));
-            return DiffReport {
-                a: info_a,
-                b: info_b,
-                verdict: Verdict::Error,
-                structural,
-                behaviour: None,
-                witness: None,
-                properties: Vec::new(),
-                notes,
-            };
-        }
-    };
+    let ExploredSides { a: ga, b: gb } =
+        match explore_both_sides(prog_a, prog_b, &graph_opts, options.effective_workers()) {
+            Ok(sides) => sides,
+            Err(err) => {
+                match err {
+                    SideExploreError::SideA(msg) => {
+                        notes.push(format!("error exploring side a: {msg}"));
+                    }
+                    SideExploreError::SideB(msg) => {
+                        notes.push(format!("error exploring side b: {msg}"));
+                    }
+                }
+                return DiffReport {
+                    a: info_a,
+                    b: info_b,
+                    verdict: Verdict::Error,
+                    structural,
+                    behaviour: None,
+                    witness: None,
+                    properties: Vec::new(),
+                    notes,
+                };
+            }
+        };
 
     if let Some(reason) = &ga.truncation_reason {
         notes.push(format!("side a truncated: {reason}"));
@@ -243,8 +384,8 @@ pub fn diff_programs(
         BehaviourDiff { a: BehaviourSide::from_graph(&ga), b: BehaviourSide::from_graph(&gb) };
 
     // Per-property verdict table (recorded even when exploration stopped early).
-    let props_a = evaluate_properties(prog_a, &ga, options.max_states);
-    let props_b = evaluate_properties(prog_b, &gb, options.max_states);
+    let EvaluatedSides { a: props_a, b: props_b } =
+        evaluate_both_properties(prog_a, &ga, prog_b, &gb, options);
     let (properties, prop_witness) = compare_properties(&props_a, &props_b);
 
     // If either side stopped due to a post-violation runtime evaluation error, exploration is

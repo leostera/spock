@@ -505,6 +505,8 @@ struct DiffToolArgs {
     /// Structural diff only (skip behavioural transition-system exploration).
     #[serde(default)]
     structural: bool,
+    /// Worker thread budget for parallel exploration (`>= 1`; default: auto per-core).
+    workers: Option<usize>,
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -1386,10 +1388,14 @@ impl SpockMcpServer {
         description = "Structurally and behaviourally diff two specs (`.spock` or `.tla` + `.cfg`) in pair mode, or diff specs changed in git vs `base` when `a` and `b` are omitted. Uses exact exploration (COI+POR disabled), proves isomorphism/bisimulation/refinement, and produces verified trace or formula witnesses."
     )]
     fn spock_diff(&self, Parameters(args): Parameters<DiffToolArgs>) -> Result<String, String> {
+        if let Some(0) = args.workers {
+            return Err("`workers` must be a positive integer (>= 1)".into());
+        }
         let mut opts = spock_diff::DiffOptions {
             depth: args.depth,
             structural_only: args.structural,
             model: args.model.clone(),
+            workers: args.workers,
             ..Default::default()
         };
         if let Some(max_states) = args.max_states {

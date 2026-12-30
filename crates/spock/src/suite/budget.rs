@@ -48,6 +48,11 @@ impl WorkerBudget {
         WorkerBudget { total }
     }
 
+    /// Total worker count in this budget.
+    pub(crate) fn total(self) -> NonZeroUsize {
+        self.total
+    }
+
     /// The share of each execution lane for `cases` cases: min(budget, cases) lanes whose
     /// shares add up to the budget, the first lanes taking one more worker each while the
     /// remainder lasts. No case: no lanes.
