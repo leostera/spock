@@ -15,9 +15,71 @@ use crate::ast::*;
 use crate::cfg::TlcConfig;
 use crate::infer::{
     Diagnostic, Ty, TypeEnv, eval_const_int_str, extract_string_set, flatten_cup,
-    is_type_invariant_name, split_conjuncts, split_disjuncts, to_pascal, to_snake,
-    try_range_extend_cup, try_range_type,
+    is_type_invariant_name, split_conjuncts, split_disjuncts, to_pascal, try_range_extend_cup,
+    try_range_type,
 };
+
+fn to_snake(s: &str) -> String {
+    match crate::infer::to_snake(s).as_str() {
+        "as" => "as_v".into(),
+        other => other.to_string(),
+    }
+}
+
+fn match_scrutinee(s: &str) -> String {
+    let t = s.trim();
+    if t.ends_with('}') && !t.starts_with('(') && !t.starts_with('{') {
+        format!("({t})")
+    } else {
+        s.to_string()
+    }
+}
+
+fn disambiguate_enum_variants(env: &TypeEnv) -> Option<TypeEnv> {
+    let needs_fix = env.enums.values().any(|ed| {
+        let mut seen = HashSet::new();
+        ed.variants.iter().any(|(_, ctor)| !seen.insert(ctor.as_str()))
+    });
+    if !needs_fix {
+        return None;
+    }
+    let mut fixed = env.clone();
+    let mut ctor_counts: HashMap<String, usize> = HashMap::new();
+    for ed in fixed.enums.values_mut() {
+        let mut used: HashSet<String> = HashSet::new();
+        for (_, ctor) in &mut ed.variants {
+            if !used.insert(ctor.clone()) {
+                let base = ctor.clone();
+                let mut n = 2usize;
+                loop {
+                    let cand = format!("{base}_{n}");
+                    if used.insert(cand.clone()) {
+                        *ctor = cand;
+                        break;
+                    }
+                    n += 1;
+                }
+            }
+            *ctor_counts.entry(ctor.clone()).or_insert(0) += 1;
+        }
+    }
+    for te in fixed.tagged_enums.values() {
+        for v in &te.variants {
+            *ctor_counts.entry(v.ctor_name.clone()).or_insert(0) += 1;
+        }
+    }
+    for sd in fixed.sums.values() {
+        for (ctor, _) in &sd.variants {
+            *ctor_counts.entry(ctor.clone()).or_insert(0) += 1;
+        }
+    }
+    for (ctor, count) in ctor_counts {
+        if count > 1 {
+            fixed.duplicate_ctors.insert(ctor);
+        }
+    }
+    Some(fixed)
+}
 
 #[derive(Clone, Debug)]
 pub struct EmitOptions {
@@ -251,6 +313,8 @@ fn emit_layout(
     opts: &EmitOptions,
     original: Option<&TlaModule>,
 ) -> EmitOutput {
+    let fixed_env = disambiguate_enum_variants(env);
+    let env = fixed_env.as_ref().unwrap_or(env);
     let defs: HashMap<&str, &OpDef> = module.defs.iter().map(|d| (d.name.as_str(), d)).collect();
     let var_set: HashSet<&str> = module.variables.iter().map(String::as_str).collect();
     let spec = unpack_spec(module, cfg);
@@ -524,7 +588,39 @@ impl<'a> Emitter<'a> {
         }
 
         // 5b. Disjoint sum enums (`MReq \cup Val`, `Floor \cup Elevator`).
+        let split_struct_names: HashSet<&str> = self
+            .split_vars
+            .values()
+            .flat_map(|sv| sv.tags.values().filter_map(|b| b.struct_name.as_deref()))
+            .collect();
+        fn ty_has_missing_struct(
+            ty: &Ty,
+            structs: &BTreeMap<String, crate::infer::StructDef>,
+            split_structs: &HashSet<&str>,
+        ) -> bool {
+            match ty {
+                Ty::Struct(sn) => {
+                    !structs.contains_key(sn) && !split_structs.contains(sn.as_str())
+                }
+                Ty::Set(a) | Ty::Seq(a) | Ty::Option(a) => {
+                    ty_has_missing_struct(a, structs, split_structs)
+                }
+                Ty::Map(k, v) => {
+                    ty_has_missing_struct(k, structs, split_structs)
+                        || ty_has_missing_struct(v, structs, split_structs)
+                }
+                Ty::Tuple(ts) => ts.iter().any(|t| ty_has_missing_struct(t, structs, split_structs)),
+                _ => false,
+            }
+        }
         for sd in self.env.sums.values() {
+            if sd
+                .variants
+                .iter()
+                .any(|(_, ty)| ty_has_missing_struct(ty, &self.env.structs, &split_struct_names))
+            {
+                continue;
+            }
             let variants: Vec<String> = sd
                 .variants
                 .iter()
@@ -2378,11 +2474,13 @@ impl<'a> Emitter<'a> {
                     match_arms.push(format!("{fq} {{ .. }} => false"));
                 } else if disj.iter().any(|d| d == "true") {
                     match_arms.push(format!("{fq} {{ .. }} => true"));
+                } else if disj.len() == 1 {
+                    match_arms.push(format!("{fq} {{ val: {sv} }} => {}", disj[0]));
                 } else {
-                    match_arms.push(format!("{fq} {{ val: {sv} }} => {}", disj.join(" || ")));
+                    match_arms.push(format!("{fq} {{ val: {sv} }} => ({})", disj.join(" || ")));
                 }
             }
-            return format!("(match {lhs_str} {{ {} }})", match_arms.join(", "));
+            return format!("(match {} {{ {} }})", match_scrutinee(lhs_str), match_arms.join(", "));
         }
 
         // 8. `RecordSet` for `Struct(sn)`: check each field directly instead of materializing all records.
@@ -2393,12 +2491,12 @@ impl<'a> Emitter<'a> {
             // A record must have exactly the specified keys. Even when the keys
             // differ the left operand must still be evaluated.
             if fields.len() != sd.fields.len() {
-                return format!("{{ let _record = {lhs_str}; false }}");
+                return format!("({{ let _record = {lhs_str}; false }})");
             }
             let mut fchecks = Vec::new();
             for (fk, fty) in &sd.fields {
                 let Some((_, fset)) = fields.iter().find(|(k, _)| k == fk) else {
-                    return format!("{{ let _record = {lhs_str}; false }}");
+                    return format!("({{ let _record = {lhs_str}; false }})");
                 };
                 let fstr = format!("{lhs_recv}.{}", to_snake(fk));
                 let chk = self.emit_typed_membership_with_recv(
@@ -2495,7 +2593,7 @@ impl<'a> Emitter<'a> {
                     ));
                 }
             }
-            return format!("(match {lhs_str} {{ {} }})", match_arms.join(", "));
+            return format!("(match {} {{ {} }})", match_scrutinee(lhs_str), match_arms.join(", "));
         }
 
         // 10. Fallback: standard set membership `lhs in rhs`.
@@ -3914,8 +4012,39 @@ impl<'a> Emitter<'a> {
                 .into_iter()
                 .map(|arm| {
                     let mut arm_conjs = conjs.clone();
-                    arm_conjs.push(arm.clone());
+                    arm_conjs.insert(disj_idx, arm.clone());
                     let combined = Expr::new(ExprKind::ConjList(arm_conjs), arm.span);
+                    let body = self.emit_init_owned(&combined, &scope);
+                    format!("{{\n{body}\n}}")
+                })
+                .collect();
+            let inner = format!("any {{\n{}\n}}", arms.join(",\n"));
+            return if any_wrappers.is_empty() {
+                inner
+            } else {
+                format!("any {} {{\n{inner}\n}}", any_wrappers.join(", "))
+            };
+        }
+
+        // If any conjunct is `IF cond THEN A ELSE B` whose branches bind state variables
+        // (e.g. `IF Bootstrapped THEN BootInit ELSE Init`) and is not already handled by
+        // `conditional_init_clauses`, split into two `any` branches guarded by `cond` / `!cond`.
+        if let Some(if_idx) = conjs.iter().position(|c| {
+            matches!(&c.kind, ExprKind::If { then_br, else_br, .. }
+                if self.init_expr_binds_var(then_br) || self.init_expr_binds_var(else_br))
+                && self.conditional_init_clauses(c).is_none()
+        }) {
+            let if_expr = conjs.remove(if_idx);
+            let ExprKind::If { cond, then_br, else_br } = if_expr.kind else { unreachable!() };
+            let not_cond = Expr::new(ExprKind::Prefix(PrefixOp::Not, cond.clone()), cond.span);
+            let branches = [(*cond, *then_br), (not_cond, *else_br)];
+            let arms: Vec<String> = branches
+                .into_iter()
+                .map(|(guard_expr, branch_expr)| {
+                    let mut arm_conjs = conjs.clone();
+                    arm_conjs.insert(if_idx, branch_expr);
+                    arm_conjs.insert(if_idx, guard_expr);
+                    let combined = Expr::new(ExprKind::ConjList(arm_conjs), if_expr.span);
                     let body = self.emit_init_owned(&combined, &scope);
                     format!("{{\n{body}\n}}")
                 })
@@ -4366,16 +4495,34 @@ impl<'a> Emitter<'a> {
     }
 
     fn init_expr_binds_var(&self, expr: &Expr) -> bool {
+        self.init_expr_binds_var_depth(expr, 0)
+    }
+
+    fn init_expr_binds_var_depth(&self, expr: &Expr, depth: usize) -> bool {
+        if depth > 6 {
+            return false;
+        }
         match &expr.kind {
             ExprKind::Infix(InfixOp::Eq | InfixOp::In, lhs, _) => {
                 matches!(&lhs.kind, ExprKind::Ident(v) if self.var_set.contains(v.as_str()))
             }
-            ExprKind::Let { body, .. } => self.init_expr_binds_var(body),
+            ExprKind::Let { body, .. }
+            | ExprKind::Quant { kind: QuantKind::Exists, body, .. } => {
+                self.init_expr_binds_var_depth(body, depth + 1)
+            }
+            ExprKind::If { then_br, else_br, .. } => {
+                self.init_expr_binds_var_depth(then_br, depth + 1)
+                    || self.init_expr_binds_var_depth(else_br, depth + 1)
+            }
+            ExprKind::Ident(n) => self.defs.get(n.as_str()).is_some_and(|d| {
+                d.params.is_empty() && !d.is_recursive && self.init_expr_binds_var_depth(&d.body, depth + 1)
+            }),
             ExprKind::ConjList(xs) | ExprKind::DisjList(xs) => {
-                xs.iter().any(|x| self.init_expr_binds_var(x))
+                xs.iter().any(|x| self.init_expr_binds_var_depth(x, depth + 1))
             }
             ExprKind::Infix(InfixOp::And | InfixOp::Or, a, b) => {
-                self.init_expr_binds_var(a) || self.init_expr_binds_var(b)
+                self.init_expr_binds_var_depth(a, depth + 1)
+                    || self.init_expr_binds_var_depth(b, depth + 1)
             }
             _ => false,
         }
@@ -7888,7 +8035,7 @@ impl<'a> Emitter<'a> {
                         {
                             arms.push(format!("_ => {}", missing_field_value(&ft)));
                         }
-                        return format!("(match {b} {{ {} }})", arms.join(", "));
+                        return format!("(match {} {{ {} }})", match_scrutinee(&b), arms.join(", "));
                     }
                     if let Some((ctor, inner_ty)) = matching.into_iter().next() {
                         let fq = self.env.format_ctor(sn, &ctor);
@@ -7899,11 +8046,13 @@ impl<'a> Emitter<'a> {
                             let sp_f = to_snake(field);
                             let def_s = missing_field_value(fty);
                             return format!(
-                                "(match {b} {{ {fq} {{ val }} => val.{sp_f}, _ => ({def_s}) }})"
+                                "(match {} {{ {fq} {{ val }} => val.{sp_f}, _ => ({def_s}) }})",
+                                match_scrutinee(&b)
                             );
                         }
                         b = format!(
-                            "(match {b} {{ {fq} {{ val }} => val, _ => choose _d: {} {{ false }} }})",
+                            "(match {} {{ {fq} {{ val }} => val, _ => choose _d: {} {{ false }} }})",
+                            match_scrutinee(&b),
                             inner_ty.render()
                         );
                         bty = Some(inner_ty);
@@ -7957,7 +8106,7 @@ impl<'a> Emitter<'a> {
                                 format!("{pat} => {tv}")
                             })
                             .collect();
-                        return format!("(match {b} {{ {} }})", arms.join(", "));
+                        return format!("(match {} {{ {} }})", match_scrutinee(&b), arms.join(", "));
                     }
                     let all_have =
                         te.variants.iter().all(|v| v.fields.iter().any(|(k, _)| k == field));
@@ -7970,7 +8119,7 @@ impl<'a> Emitter<'a> {
                                 format!("{ctor} {{ {sp_f}, .. }} => {sp_f}")
                             })
                             .collect();
-                        return format!("(match {b} {{ {} }})", arms.join(", "));
+                        return format!("(match {} {{ {} }})", match_scrutinee(&b), arms.join(", "));
                     }
                     let field_tys: Vec<&Ty> = te
                         .variants
@@ -8018,7 +8167,7 @@ impl<'a> Emitter<'a> {
                                 })
                                 .collect();
                             arms.push(format!("_ => ({default_val})"));
-                            return format!("(match {b} {{ {} }})", arms.join(", "));
+                            return format!("(match {} {{ {} }})", match_scrutinee(&b), arms.join(", "));
                         }
                         if fty.is_finite_type(self.env) {
                             // If caller explicitly expects a concrete member of a `Ty::Sum` field
@@ -8065,8 +8214,9 @@ impl<'a> Emitter<'a> {
                                 .collect();
                             arms.push("_ => false".into());
                             return format!(
-                                "(choose _fv: {} {{ match {b} {{ {} }} }})",
+                                "(choose _fv: {} {{ match {} {{ {} }} }})",
                                 choose_ty.render(),
+                                match_scrutinee(&b),
                                 arms.join(", ")
                             );
                         }
@@ -9670,7 +9820,7 @@ impl<'a> Emitter<'a> {
                         .collect();
                     if !arms.is_empty() {
                         arms.push("_ => false".into());
-                        let m = format!("match {b_str} {{ {} }}", arms.join(", "));
+                        let m = format!("match {} {{ {} }}", match_scrutinee(&b_str), arms.join(", "));
                         return Some(if matches!(op, InfixOp::Neq) {
                             format!("!({m})")
                         } else {
@@ -12709,8 +12859,23 @@ impl<'a> Emitter<'a> {
                         }
                         ("/* TODO: Struct */".into(), None)
                     }
-                    _ => {
-                        // Fallback: find a struct in `self.env.structs` that owns field `f`!
+                        Some(Ty::Map(kt, _))
+                            if matches!(kt.as_ref(), Ty::Str | Ty::Enum(_)) =>
+                        {
+                            let key_expr = Expr::new(ExprKind::Str(f.clone()), val_expr.span);
+                            let mut idx_path = Vec::with_capacity(1 + rest.len());
+                            idx_path.push(ExceptStep::Index(vec![key_expr]));
+                            idx_path.extend_from_slice(rest);
+                            return self.apply_except_path(
+                                base_str,
+                                base_ty,
+                                &idx_path,
+                                val_expr,
+                                scope,
+                            );
+                        }
+                        _ => {
+                            // Fallback: find a struct in `self.env.structs` that owns field `f`!
                         if let Some(sd) = self
                             .env
                             .structs
@@ -14585,7 +14750,9 @@ fn safe_atom_name(name: &str) -> String {
         "any" | "all" | "exists" | "in" | "let" | "fn" | "type" | "struct" | "impl" | "model"
         | "action" | "require" | "choose" | "one_of" | "match" | "if" | "else" | "self"
         | "Self" | "true" | "false" | "return" | "const" | "for" | "where" | "use" | "test"
-        | "assert" | "assume" | "property" | "invariant" => format!("{name}_v"),
+        | "as" | "spec" | "trait" | "assert" | "assume" | "property" | "invariant" => {
+            format!("{name}_v")
+        }
         _ => name.to_string(),
     }
 }
