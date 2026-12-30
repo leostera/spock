@@ -1195,6 +1195,223 @@ fn infer_layout(
         }
     }
 
+    // String-valued sentinels: either a configured sentinel constant (`None = "none"`)
+    // or a 0-arg `No* == "unpublished"` operator whose string literal appears nowhere
+    // else and that is assigned to a variable holding a non-string structural value
+    // (record, sequence, set, map, tuple).
+    fn expr_mentions_str(e: &Expr, target: &str) -> bool {
+        match &e.kind {
+            ExprKind::Str(s) => s == target,
+            ExprKind::Prefix(_, x) | ExprKind::Postfix(_, x) | ExprKind::FieldAccess(x, _) => {
+                expr_mentions_str(x, target)
+            }
+            ExprKind::Infix(_, a, b) => {
+                expr_mentions_str(a, target) || expr_mentions_str(b, target)
+            }
+            ExprKind::ConjList(xs)
+            | ExprKind::DisjList(xs)
+            | ExprKind::SetLit(xs)
+            | ExprKind::TupleLit(xs) => xs.iter().any(|x| expr_mentions_str(x, target)),
+            ExprKind::RecordLit(fs) | ExprKind::RecordSet(fs) => {
+                fs.iter().any(|(_, v)| expr_mentions_str(v, target))
+            }
+            ExprKind::FuncSet { domain, codomain } => {
+                expr_mentions_str(domain, target) || expr_mentions_str(codomain, target)
+            }
+            ExprKind::FuncLit { bounds, body } | ExprKind::SetMap { bounds, expr: body } => {
+                bounds.iter().any(|b| expr_mentions_str(&b.domain, target))
+                    || expr_mentions_str(body, target)
+            }
+            ExprKind::SetFilter { bound, filter } => {
+                expr_mentions_str(&bound.domain, target) || expr_mentions_str(filter, target)
+            }
+            ExprKind::Quant { bounds, body, .. } => {
+                bounds.iter().any(|b| expr_mentions_str(&b.domain, target))
+                    || expr_mentions_str(body, target)
+            }
+            ExprKind::UnboundedQuant { body, .. } | ExprKind::TemporalQuant { body, .. } => {
+                expr_mentions_str(body, target)
+            }
+            ExprKind::Choose { domain, body, .. } => {
+                domain.as_ref().is_some_and(|d| expr_mentions_str(d, target))
+                    || expr_mentions_str(body, target)
+            }
+            ExprKind::If { cond, then_br, else_br } => {
+                expr_mentions_str(cond, target)
+                    || expr_mentions_str(then_br, target)
+                    || expr_mentions_str(else_br, target)
+            }
+            ExprKind::Case { arms, other } => {
+                arms.iter()
+                    .any(|(g, v)| expr_mentions_str(g, target) || expr_mentions_str(v, target))
+                    || other.as_ref().is_some_and(|o| expr_mentions_str(o, target))
+            }
+            ExprKind::Let { defs: ldefs, body } => {
+                ldefs.iter().any(|d| expr_mentions_str(&d.body, target))
+                    || expr_mentions_str(body, target)
+            }
+            ExprKind::Apply { callee, args } => {
+                expr_mentions_str(callee, target)
+                    || args.iter().any(|a| expr_mentions_str(a, target))
+            }
+            ExprKind::FuncApply { base, args } => {
+                expr_mentions_str(base, target)
+                    || args.iter().any(|a| expr_mentions_str(a, target))
+            }
+            ExprKind::Except { base, updates } => {
+                expr_mentions_str(base, target)
+                    || updates.iter().any(|u| expr_mentions_str(&u.value, target))
+            }
+            _ => false,
+        }
+    }
+    fn cfg_val_mentions_str(v: &CfgVal, target: &str) -> bool {
+        match v {
+            CfgVal::Str(s) => s == target,
+            CfgVal::Set(xs) => xs.iter().any(|x| cfg_val_mentions_str(x, target)),
+            _ => false,
+        }
+    }
+    fn collect_var_assigns<'a>(
+        e: &'a Expr,
+        var_set: &HashSet<String>,
+        out: &mut Vec<(String, &'a Expr)>,
+    ) {
+        match &e.kind {
+            ExprKind::Infix(InfixOp::Eq, lhs, rhs) => {
+                if let ExprKind::Ident(v) = &lhs.kind
+                    && var_set.contains(v)
+                {
+                    out.push((v.clone(), rhs));
+                } else if let ExprKind::Postfix(PostfixOp::Prime, inner) = &lhs.kind
+                    && let ExprKind::Ident(v) = &inner.kind
+                    && var_set.contains(v)
+                {
+                    out.push((v.clone(), rhs));
+                }
+            }
+            ExprKind::ConjList(xs) | ExprKind::DisjList(xs) => {
+                for x in xs {
+                    collect_var_assigns(x, var_set, out);
+                }
+            }
+            ExprKind::Infix(InfixOp::And | InfixOp::Or, a, b) => {
+                collect_var_assigns(a, var_set, out);
+                collect_var_assigns(b, var_set, out);
+            }
+            ExprKind::Quant { body, .. } | ExprKind::Let { body, .. } => {
+                collect_var_assigns(body, var_set, out);
+            }
+            ExprKind::If { then_br, else_br, .. } => {
+                collect_var_assigns(then_br, var_set, out);
+                collect_var_assigns(else_br, var_set, out);
+            }
+            _ => {}
+        }
+    }
+    let mut var_assigns: Vec<(String, &Expr)> = Vec::new();
+    for def in &module.defs {
+        collect_var_assigns(&def.body, &var_set, &mut var_assigns);
+    }
+    let mut non_str_vars: HashSet<String> = HashSet::new();
+    let is_structural_rhs = |e: &Expr, nsv: &HashSet<String>| -> bool {
+        match &e.kind {
+            ExprKind::RecordLit(_)
+            | ExprKind::RecordSet(_)
+            | ExprKind::TupleLit(_)
+            | ExprKind::FuncLit { .. }
+            | ExprKind::FuncSet { .. } => true,
+            ExprKind::Apply { callee, .. } => matches!(
+                &callee.kind,
+                ExprKind::Ident(f) if matches!(f.as_str(), "Append" | "SubSeq" | "Tail" | "SelectSeq")
+            ),
+            ExprKind::Ident(v) => nsv.contains(v),
+            _ => false,
+        }
+    };
+    for _ in 0..4 {
+        let mut changed = false;
+        for (v, rhs) in &var_assigns {
+            if !non_str_vars.contains(v) && is_structural_rhs(rhs, &non_str_vars) {
+                non_str_vars.insert(v.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let is_std_sentinel_name = |name: &str| {
+        matches!(
+            name,
+            "None"
+                | "NONE"
+                | "none"
+                | "Nil"
+                | "NIL"
+                | "NoVal"
+                | "NoValue"
+                | "NoData"
+                | "NoNode"
+                | "NoPrnt"
+                | "NoParent"
+                | "NoColor"
+                | "NoMessage"
+                | "NoLeader"
+                | "defaultInitValue"
+                | "DefaultInitValue"
+                | "NULL"
+                | "Null"
+                | "null"
+                | "UNDEFINED"
+                | "Undefined"
+        )
+    };
+    for assign in &cfg.constants {
+        if let AssignKind::Value(CfgVal::Str(s)) = &assign.kind
+            && is_std_sentinel_name(&assign.name)
+            && !cfg.constants.iter().any(|other| {
+                other.name != assign.name
+                    && matches!(&other.kind, AssignKind::Value(v) if cfg_val_mentions_str(v, s))
+            })
+            && !module.defs.iter().any(|d| expr_mentions_str(&d.body, s))
+            && !module.assumes.iter().any(|a| expr_mentions_str(&a.expr, s))
+            && var_assigns.iter().any(|(v, rhs)| {
+                non_str_vars.contains(v)
+                    && matches!(&rhs.kind, ExprKind::Ident(n) if n == &assign.name)
+            })
+        {
+            env.sentinels
+                .entry(assign.name.clone())
+                .or_insert(SentinelInfo { tla_name: assign.name.clone(), base_ty: solver.fresh() });
+        }
+    }
+    for def in &module.defs {
+        if def.params.is_empty()
+            && let ExprKind::Str(s) = &def.body.kind
+            && (is_std_sentinel_name(&def.name)
+                || (def.name.starts_with("No")
+                    && def.name.as_bytes().get(2).is_some_and(u8::is_ascii_uppercase)))
+            && !cfg.constants.iter().any(|c| {
+                matches!(&c.kind, AssignKind::Value(v) if cfg_val_mentions_str(v, s))
+            })
+            && !module
+                .defs
+                .iter()
+                .any(|other| other.name != def.name && expr_mentions_str(&other.body, s))
+            && !module.assumes.iter().any(|a| expr_mentions_str(&a.expr, s))
+            && var_assigns.iter().any(|(v, rhs)| {
+                non_str_vars.contains(v)
+                    && matches!(&rhs.kind, ExprKind::Ident(n) if n == &def.name)
+            })
+        {
+            env.str_const_ops.remove(&def.name);
+            env.sentinels
+                .entry(def.name.clone())
+                .or_insert(SentinelInfo { tla_name: def.name.clone(), base_ty: solver.fresh() });
+        }
+    }
+
     // Also detect 1-field record sentinels unioned with a disjoint RecordSet in `TypeOK`
     // (e.g. `top == [top |-> "top"]` in `s \in {top} \cup [id : {"l1"}, ctxt : {1, 2}, val : 1..2]`
     // in LockHS / Stuttering.tla)!
@@ -2605,10 +2822,13 @@ fn discover_named_types(
         // A membership predicate need not describe every value that can
         // inhabit the same storage. An initial record with a sentinel tag,
         // for example, would be lost in a closed enum of the valid tags.
-        // Infer storage from the producers. Check each original arm at use.
-        if solver.join_fields
-            && let Some(fields) = uniform_record_union(&raw_arms)
-            && predicate_domain_only(module, &def.name)
+        // Similarly, if a record constructor supplies a dynamic (non-literal)
+        // tag expression for every candidate tag field, it cannot construct a
+        // closed TaggedEnum variant directly. Infer storage as a Struct and
+        // check each original arm at use.
+        if let Some(fields) = uniform_record_union(&raw_arms)
+            && ((solver.join_fields && predicate_domain_only(module, &def.name))
+                || has_dynamic_tag_record_lit(module, &raw_arms, fields, &env.str_const_ops))
         {
             let name = to_pascal(&def.name);
             let fields = fields.iter().map(|(k, _)| (k.clone(), solver.fresh())).collect();
@@ -2747,6 +2967,125 @@ pub(crate) fn uniform_record_union<'a>(arms: &[&'a Expr]) -> Option<&'a [(String
             fs.len() == fields.len() && fs.iter().map(|(k, _)| k).collect::<BTreeSet<_>>() == keys
         })
         .then_some(fields)
+}
+
+fn has_dynamic_tag_record_lit(
+    module: &TlaModule,
+    arms: &[&Expr],
+    fields: &[(String, Expr)],
+    str_const_ops: &HashMap<String, String>,
+) -> bool {
+    let keys: BTreeSet<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+    // Candidate tag fields are fields whose domain in every arm is a singleton string literal.
+    let tag_fields: Vec<&str> = fields
+        .iter()
+        .map(|(k, _)| k.as_str())
+        .filter(|k| {
+            arms.iter().all(|arm| {
+                let ExprKind::RecordSet(rfs) = &arm.kind else { return false };
+                rfs.iter().any(|(fk, fv)| {
+                    fk == k
+                        && matches!(&fv.kind, ExprKind::SetLit(xs) if xs.len() == 1 && matches!(xs[0].kind, ExprKind::Str(_)))
+                })
+            })
+        })
+        .collect();
+    if tag_fields.is_empty() {
+        return false;
+    }
+    let is_static_str = |e: &Expr| match &e.kind {
+        ExprKind::Str(_) => true,
+        ExprKind::Ident(n) => str_const_ops.contains_key(n),
+        _ => false,
+    };
+    fn walk(
+        e: &Expr,
+        keys: &BTreeSet<&str>,
+        tag_fields: &[&str],
+        is_static_str: &impl Fn(&Expr) -> bool,
+    ) -> bool {
+        match &e.kind {
+            ExprKind::RecordLit(rfs) => {
+                if rfs.len() == keys.len()
+                    && rfs.iter().map(|(k, _)| k.as_str()).collect::<BTreeSet<_>>() == *keys
+                    && tag_fields.iter().all(|tf| {
+                        rfs.iter()
+                            .find(|(k, _)| k == tf)
+                            .is_some_and(|(_, v)| !is_static_str(v))
+                    })
+                {
+                    return true;
+                }
+                rfs.iter().any(|(_, v)| walk(v, keys, tag_fields, is_static_str))
+            }
+            ExprKind::Prefix(_, x) | ExprKind::Postfix(_, x) | ExprKind::FieldAccess(x, _) => {
+                walk(x, keys, tag_fields, is_static_str)
+            }
+            ExprKind::Infix(_, a, b) => {
+                walk(a, keys, tag_fields, is_static_str)
+                    || walk(b, keys, tag_fields, is_static_str)
+            }
+            ExprKind::ConjList(xs)
+            | ExprKind::DisjList(xs)
+            | ExprKind::SetLit(xs)
+            | ExprKind::TupleLit(xs) => xs.iter().any(|x| walk(x, keys, tag_fields, is_static_str)),
+            ExprKind::RecordSet(fs) => {
+                fs.iter().any(|(_, v)| walk(v, keys, tag_fields, is_static_str))
+            }
+            ExprKind::FuncSet { domain, codomain } => {
+                walk(domain, keys, tag_fields, is_static_str)
+                    || walk(codomain, keys, tag_fields, is_static_str)
+            }
+            ExprKind::FuncLit { bounds, body } | ExprKind::SetMap { bounds, expr: body } => {
+                bounds.iter().any(|b| walk(&b.domain, keys, tag_fields, is_static_str))
+                    || walk(body, keys, tag_fields, is_static_str)
+            }
+            ExprKind::SetFilter { bound, filter } => {
+                walk(&bound.domain, keys, tag_fields, is_static_str)
+                    || walk(filter, keys, tag_fields, is_static_str)
+            }
+            ExprKind::Quant { bounds, body, .. } => {
+                bounds.iter().any(|b| walk(&b.domain, keys, tag_fields, is_static_str))
+                    || walk(body, keys, tag_fields, is_static_str)
+            }
+            ExprKind::UnboundedQuant { body, .. } | ExprKind::TemporalQuant { body, .. } => {
+                walk(body, keys, tag_fields, is_static_str)
+            }
+            ExprKind::Choose { domain, body, .. } => {
+                domain.as_ref().is_some_and(|d| walk(d, keys, tag_fields, is_static_str))
+                    || walk(body, keys, tag_fields, is_static_str)
+            }
+            ExprKind::If { cond, then_br, else_br } => {
+                walk(cond, keys, tag_fields, is_static_str)
+                    || walk(then_br, keys, tag_fields, is_static_str)
+                    || walk(else_br, keys, tag_fields, is_static_str)
+            }
+            ExprKind::Case { arms, other } => {
+                arms.iter().any(|(g, v)| {
+                    walk(g, keys, tag_fields, is_static_str)
+                        || walk(v, keys, tag_fields, is_static_str)
+                }) || other.as_ref().is_some_and(|o| walk(o, keys, tag_fields, is_static_str))
+            }
+            ExprKind::Let { defs: ldefs, body } => {
+                ldefs.iter().any(|d| walk(&d.body, keys, tag_fields, is_static_str))
+                    || walk(body, keys, tag_fields, is_static_str)
+            }
+            ExprKind::Apply { callee, args } => {
+                walk(callee, keys, tag_fields, is_static_str)
+                    || args.iter().any(|a| walk(a, keys, tag_fields, is_static_str))
+            }
+            ExprKind::FuncApply { base, args } => {
+                walk(base, keys, tag_fields, is_static_str)
+                    || args.iter().any(|a| walk(a, keys, tag_fields, is_static_str))
+            }
+            ExprKind::Except { base, updates } => {
+                walk(base, keys, tag_fields, is_static_str)
+                    || updates.iter().any(|u| walk(&u.value, keys, tag_fields, is_static_str))
+            }
+            _ => false,
+        }
+    }
+    module.defs.iter().any(|d| walk(&d.body, &keys, &tag_fields, &is_static_str))
 }
 
 // Never substitute a storage type for a domain used as a value or
@@ -5054,28 +5393,59 @@ fn infer_expr(
                         }
                     }
                 }
-                Ty::Option(inner) => {
-                    if let Ty::Sum(sname) = inner.as_ref()
-                        && let Some(sd) = env.sums.get(sname)
-                    {
-                        for (_, vt) in &sd.variants {
-                            if let Ty::TaggedEnum(tname) = vt
-                                && let Some(te) = env.tagged_enums.get(tname)
-                            {
-                                if field == &te.tag_field {
-                                    return Ty::Str;
-                                }
-                                for v in &te.variants {
-                                    if let Some((_, fty)) =
-                                        v.fields.iter().find(|(k, _)| k == field)
-                                    {
-                                        return fty.clone();
-                                    }
+                Ty::Option(inner) => match inner.as_ref() {
+                    Ty::Struct(sname) => {
+                        if let Some(sd) = env.structs.get(sname)
+                            && let Some((_, fty)) = sd.fields.iter().find(|(k, _)| k == field)
+                        {
+                            return fty.clone();
+                        }
+                    }
+                    Ty::TaggedEnum(tname) => {
+                        if let Some(te) = env.tagged_enums.get(tname) {
+                            if field == &te.tag_field {
+                                return Ty::Str;
+                            }
+                            for v in &te.variants {
+                                if let Some((_, fty)) = v.fields.iter().find(|(k, _)| k == field) {
+                                    return fty.clone();
                                 }
                             }
                         }
                     }
-                }
+                    Ty::Sum(sname) => {
+                        if let Some(sd) = env.sums.get(sname) {
+                            for (_, vt) in &sd.variants {
+                                match vt {
+                                    Ty::TaggedEnum(tname) => {
+                                        if let Some(te) = env.tagged_enums.get(tname) {
+                                            if field == &te.tag_field {
+                                                return Ty::Str;
+                                            }
+                                            for v in &te.variants {
+                                                if let Some((_, fty)) =
+                                                    v.fields.iter().find(|(k, _)| k == field)
+                                                {
+                                                    return fty.clone();
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Ty::Struct(st) => {
+                                        if let Some(stdef) = env.structs.get(st)
+                                            && let Some((_, fty)) =
+                                                stdef.fields.iter().find(|(k, _)| k == field)
+                                        {
+                                            return fty.clone();
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                },
                 // Record literals are discovered during the first pass. A
                 // single owner seen so far need not be unique: a message
                 // consumer can appear before any producer in the module.
