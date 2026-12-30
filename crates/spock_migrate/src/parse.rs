@@ -1474,19 +1474,32 @@ pub fn inline_higher_order_ops(module: &mut TlaModule) {
     // Strip any unexpanded LET-bound instance sentinels (e.g. in `migrate_str`, which skips
     // `expand_aliased_instances`) so unresolved `M!Op` references reach the emitter cleanly.
     strip_unexpanded_let_instances(module);
+    desugar_stdlib_value_ops(module);
     let mut ho_defs: HashMap<String, OpDef> = module
         .defs
         .iter()
         .filter(|d| d.params.iter().any(|p| p.arity > 0))
         .map(|d| (d.name.clone(), d.clone()))
         .collect();
+    let user_names: HashSet<String> = module
+        .defs
+        .iter()
+        .map(|d| d.name.clone())
+        .chain(module.constants.iter().map(|c| c.name.clone()))
+        .chain(module.variables.iter().cloned())
+        .collect();
+    let synthetic_ho = synthetic_stdlib_ho_defs(&user_names);
+    let synthetic_names: HashSet<String> = synthetic_ho.keys().cloned().collect();
+    ho_defs.extend(synthetic_ho);
     if ho_defs.is_empty() {
         return;
     }
     // Local or synthesized operators can mention themselves without
     // carrying a top-level RECURSIVE declaration. Check each body once.
-    for def in ho_defs.values_mut() {
-        def.is_recursive |= expr_mentions_ident(&def.body, &def.name);
+    for (name, def) in ho_defs.iter_mut() {
+        if !synthetic_names.contains(name) {
+            def.is_recursive |= expr_mentions_ident(&def.body, &def.name);
+        }
     }
     // Rewrite higher-order definition bodies to a fixpoint so calls from one
     // HO operator to another inline cleanly and mutual recursion is detected.
@@ -1495,6 +1508,9 @@ pub fn inline_higher_order_ops(module: &mut TlaModule) {
         let snapshot = ho_defs.clone();
         let mut changed = false;
         for (name, def) in &mut ho_defs {
+            if synthetic_names.contains(name) {
+                continue;
+            }
             let mut expanding = vec![name.clone()];
             let rewritten = rewrite_ho_calls(&def.body, &snapshot, 0, &mut expanding);
             if format!("{rewritten:?}") != format!("{:?}", def.body) {
@@ -1523,6 +1539,354 @@ pub fn inline_higher_order_ops(module: &mut TlaModule) {
     // `FoldSet`, `ApaFoldSeqLeft`, `ApaFoldSet`) stay as `Apply` nodes for the
     // emitter to lower by name (which checks `!self.defs.contains_key(...)`).
     module.defs.retain(|d| !ho_defs.contains_key(&d.name));
+}
+
+fn desugar_stdlib_value_ops(module: &mut TlaModule) {
+    let shadowed: HashSet<String> = module
+        .defs
+        .iter()
+        .map(|d| d.name.clone())
+        .chain(module.constants.iter().map(|c| c.name.clone()))
+        .chain(module.variables.iter().cloned())
+        .collect();
+    let desugar_last = !shadowed.contains("Last");
+    let desugar_contains = !shadowed.contains("Contains");
+    if !desugar_last && !desugar_contains {
+        return;
+    }
+    for d in &mut module.defs {
+        let mut locals: HashSet<String> = d.params.iter().map(|p| p.name.clone()).collect();
+        d.body = desugar_stdlib_value_expr(&d.body, desugar_last, desugar_contains, &mut locals);
+    }
+    for a in &mut module.assumes {
+        let mut locals = HashSet::new();
+        a.expr = desugar_stdlib_value_expr(&a.expr, desugar_last, desugar_contains, &mut locals);
+    }
+}
+
+fn desugar_stdlib_value_expr(
+    expr: &Expr,
+    desugar_last: bool,
+    desugar_contains: bool,
+    locals: &mut HashSet<String>,
+) -> Expr {
+    let sp = expr.span;
+    if let ExprKind::Apply { callee, args } = &expr.kind
+        && let ExprKind::Ident(name) = &callee.kind
+        && !locals.contains(name)
+    {
+        if desugar_last && name == "Last" && args.len() == 1 {
+            let seq = desugar_stdlib_value_expr(&args[0], desugar_last, desugar_contains, locals);
+            let tmp = "_last_s".to_string();
+            let tmp_id = Expr::new(ExprKind::Ident(tmp.clone()), sp);
+            let len_call = Expr::new(
+                ExprKind::Apply {
+                    callee: Box::new(Expr::new(ExprKind::Ident("Len".into()), sp)),
+                    args: vec![tmp_id.clone()],
+                },
+                sp,
+            );
+            let body = Expr::new(
+                ExprKind::FuncApply { base: Box::new(tmp_id), args: vec![len_call] },
+                sp,
+            );
+            return Expr::new(
+                ExprKind::Let {
+                    defs: vec![OpDef {
+                        name: tmp,
+                        params: vec![],
+                        body: seq,
+                        is_local: true,
+                        is_recursive: false,
+                        is_theorem: false,
+                        span: sp,
+                    }],
+                    body: Box::new(body),
+                },
+                sp,
+            );
+        }
+        if desugar_contains && name == "Contains" && args.len() == 2 {
+            let seq = desugar_stdlib_value_expr(&args[0], desugar_last, desugar_contains, locals);
+            let elem = desugar_stdlib_value_expr(&args[1], desugar_last, desugar_contains, locals);
+            let tmp = "_cnt_s".to_string();
+            let idx = "_cnt_i".to_string();
+            let tmp_id = Expr::new(ExprKind::Ident(tmp.clone()), sp);
+            let idx_id = Expr::new(ExprKind::Ident(idx.clone()), sp);
+            let len_call = Expr::new(
+                ExprKind::Apply {
+                    callee: Box::new(Expr::new(ExprKind::Ident("Len".into()), sp)),
+                    args: vec![tmp_id.clone()],
+                },
+                sp,
+            );
+            let range = Expr::new(
+                ExprKind::Infix(
+                    InfixOp::Range,
+                    Box::new(Expr::new(ExprKind::Int(1), sp)),
+                    Box::new(len_call),
+                ),
+                sp,
+            );
+            let eq = Expr::new(
+                ExprKind::Infix(
+                    InfixOp::Eq,
+                    Box::new(Expr::new(
+                        ExprKind::FuncApply { base: Box::new(tmp_id), args: vec![idx_id] },
+                        sp,
+                    )),
+                    Box::new(elem),
+                ),
+                sp,
+            );
+            let quant = Expr::new(
+                ExprKind::Quant {
+                    kind: QuantKind::Exists,
+                    bounds: vec![QuantBound { pats: vec![BoundPat::Ident(idx)], domain: range }],
+                    body: Box::new(eq),
+                },
+                sp,
+            );
+            return Expr::new(
+                ExprKind::Let {
+                    defs: vec![OpDef {
+                        name: tmp,
+                        params: vec![],
+                        body: seq,
+                        is_local: true,
+                        is_recursive: false,
+                        is_theorem: false,
+                        span: sp,
+                    }],
+                    body: Box::new(quant),
+                },
+                sp,
+            );
+        }
+    }
+    match &expr.kind {
+        ExprKind::Let { defs, body } => {
+            let mut added = Vec::new();
+            let mut new_defs = Vec::with_capacity(defs.len());
+            for d in defs {
+                let mut inner_locals = locals.clone();
+                for p in &d.params {
+                    inner_locals.insert(p.name.clone());
+                }
+                let mut nd = d.clone();
+                nd.body = desugar_stdlib_value_expr(
+                    &d.body,
+                    desugar_last,
+                    desugar_contains,
+                    &mut inner_locals,
+                );
+                if locals.insert(d.name.clone()) {
+                    added.push(d.name.clone());
+                }
+                new_defs.push(nd);
+            }
+            let new_body = desugar_stdlib_value_expr(body, desugar_last, desugar_contains, locals);
+            for n in added {
+                locals.remove(&n);
+            }
+            Expr::new(ExprKind::Let { defs: new_defs, body: Box::new(new_body) }, sp)
+        }
+        ExprKind::Lambda { params, body } => {
+            let mut inner = locals.clone();
+            for p in params {
+                inner.insert(p.clone());
+            }
+            let new_body =
+                desugar_stdlib_value_expr(body, desugar_last, desugar_contains, &mut inner);
+            Expr::new(ExprKind::Lambda { params: params.clone(), body: Box::new(new_body) }, sp)
+        }
+        _ => map_expr_children_mut(expr, &mut |c| {
+            desugar_stdlib_value_expr(c, desugar_last, desugar_contains, locals)
+        }),
+    }
+}
+
+fn synthetic_stdlib_ho_defs(user_names: &HashSet<String>) -> HashMap<String, OpDef> {
+    let mut out = HashMap::new();
+    let sp = Span::default();
+    let id = |s: &str| Expr::new(ExprKind::Ident(s.into()), sp);
+    let call = |name: &str, args: Vec<Expr>| {
+        Expr::new(ExprKind::Apply { callee: Box::new(id(name)), args }, sp)
+    };
+    let bv = |names: &[&str], dom: &str| QuantBound {
+        pats: names.iter().map(|n| BoundPat::Ident((*n).into())).collect(),
+        domain: id(dom),
+    };
+
+    // FiniteSetsExt!Quantify(S, P(_)) == Cardinality({s \in S : P(s)})
+    if !user_names.contains("Quantify") {
+        let filtered = Expr::new(
+            ExprKind::SetFilter {
+                bound: Box::new(bv(&["_q"], "_S")),
+                filter: Box::new(call("_P", vec![id("_q")])),
+            },
+            sp,
+        );
+        out.insert(
+            "Quantify".into(),
+            OpDef {
+                name: "Quantify".into(),
+                params: vec![
+                    OpParam { name: "_S".into(), arity: 0 },
+                    OpParam { name: "_P".into(), arity: 1 },
+                ],
+                body: call("Cardinality", vec![filtered]),
+                is_local: true,
+                is_recursive: false,
+                is_theorem: false,
+                span: sp,
+            },
+        );
+    }
+
+    // Relation!*Under(op(_, _), S)
+    let irrefl = Expr::new(
+        ExprKind::Quant {
+            kind: QuantKind::Forall,
+            bounds: vec![bv(&["_rx"], "_S")],
+            body: Box::new(Expr::new(
+                ExprKind::Prefix(PrefixOp::Not, Box::new(call("_op", vec![id("_rx"), id("_rx")]))),
+                sp,
+            )),
+        },
+        sp,
+    );
+    let refl = Expr::new(
+        ExprKind::Quant {
+            kind: QuantKind::Forall,
+            bounds: vec![bv(&["_rx"], "_S")],
+            body: Box::new(call("_op", vec![id("_rx"), id("_rx")])),
+        },
+        sp,
+    );
+    let sym = Expr::new(
+        ExprKind::Quant {
+            kind: QuantKind::Forall,
+            bounds: vec![bv(&["_rx", "_ry"], "_S")],
+            body: Box::new(Expr::new(
+                ExprKind::Infix(
+                    InfixOp::Implies,
+                    Box::new(call("_op", vec![id("_rx"), id("_ry")])),
+                    Box::new(call("_op", vec![id("_ry"), id("_rx")])),
+                ),
+                sp,
+            )),
+        },
+        sp,
+    );
+    let antisym = Expr::new(
+        ExprKind::Quant {
+            kind: QuantKind::Forall,
+            bounds: vec![bv(&["_rx", "_ry"], "_S")],
+            body: Box::new(Expr::new(
+                ExprKind::Infix(
+                    InfixOp::Implies,
+                    Box::new(Expr::new(
+                        ExprKind::Infix(
+                            InfixOp::And,
+                            Box::new(call("_op", vec![id("_rx"), id("_ry")])),
+                            Box::new(call("_op", vec![id("_ry"), id("_rx")])),
+                        ),
+                        sp,
+                    )),
+                    Box::new(Expr::new(
+                        ExprKind::Infix(InfixOp::Eq, Box::new(id("_rx")), Box::new(id("_ry"))),
+                        sp,
+                    )),
+                ),
+                sp,
+            )),
+        },
+        sp,
+    );
+    let trans = Expr::new(
+        ExprKind::Quant {
+            kind: QuantKind::Forall,
+            bounds: vec![bv(&["_rx", "_ry", "_rz"], "_S")],
+            body: Box::new(Expr::new(
+                ExprKind::Infix(
+                    InfixOp::Implies,
+                    Box::new(Expr::new(
+                        ExprKind::Infix(
+                            InfixOp::And,
+                            Box::new(call("_op", vec![id("_rx"), id("_ry")])),
+                            Box::new(call("_op", vec![id("_ry"), id("_rz")])),
+                        ),
+                        sp,
+                    )),
+                    Box::new(call("_op", vec![id("_rx"), id("_rz")])),
+                ),
+                sp,
+            )),
+        },
+        sp,
+    );
+    let trichot = Expr::new(
+        ExprKind::Quant {
+            kind: QuantKind::Forall,
+            bounds: vec![bv(&["_rx", "_ry"], "_S")],
+            body: Box::new(Expr::new(
+                ExprKind::Infix(
+                    InfixOp::Implies,
+                    Box::new(Expr::new(
+                        ExprKind::Infix(InfixOp::Neq, Box::new(id("_rx")), Box::new(id("_ry"))),
+                        sp,
+                    )),
+                    Box::new(Expr::new(
+                        ExprKind::Infix(
+                            InfixOp::Or,
+                            Box::new(call("_op", vec![id("_rx"), id("_ry")])),
+                            Box::new(call("_op", vec![id("_ry"), id("_rx")])),
+                        ),
+                        sp,
+                    )),
+                ),
+                sp,
+            )),
+        },
+        sp,
+    );
+
+    let rel_ops: [(&str, Expr); 7] = [
+        ("IsIrreflexiveUnder", irrefl.clone()),
+        ("IsReflexiveUnder", refl.clone()),
+        ("IsSymmetricUnder", sym),
+        ("IsAntiSymmetricUnder", antisym.clone()),
+        ("IsTransitiveUnder", trans.clone()),
+        (
+            "IsStrictlyPartiallyOrderedUnder",
+            Expr::new(ExprKind::ConjList(vec![irrefl.clone(), antisym.clone(), trans.clone()]), sp),
+        ),
+        (
+            "IsStrictlyTotallyOrderedUnder",
+            Expr::new(ExprKind::ConjList(vec![irrefl, antisym, trans, trichot]), sp),
+        ),
+    ];
+    for (name, body) in rel_ops {
+        if !user_names.contains(name) {
+            out.insert(
+                name.into(),
+                OpDef {
+                    name: name.into(),
+                    params: vec![
+                        OpParam { name: "_op".into(), arity: 2 },
+                        OpParam { name: "_S".into(), arity: 0 },
+                    ],
+                    body,
+                    is_local: true,
+                    is_recursive: false,
+                    is_theorem: false,
+                    span: sp,
+                },
+            );
+        }
+    }
+    out
 }
 
 fn rewrite_ho_calls(

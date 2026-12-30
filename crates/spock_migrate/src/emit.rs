@@ -318,7 +318,42 @@ fn emit_layout(
     let defs: HashMap<&str, &OpDef> = module.defs.iter().map(|d| (d.name.as_str(), d)).collect();
     let var_set: HashSet<&str> = module.variables.iter().map(String::as_str).collect();
     let spec = unpack_spec(module, cfg);
-    let inline_subactions = detect_inline_subactions(module, env, &spec);
+    let mut inline_subactions = detect_inline_subactions(module, env, &spec);
+    if var_set.len() > 1 {
+        let mut top_next_arms = HashSet::new();
+        if let Some(nn) = &spec.next_op
+            && let Some(&ndef) = defs.get(nn.as_str())
+        {
+            for arm in split_disjuncts(&ndef.body) {
+                if let ExprKind::Ident(n) = &arm.kind {
+                    top_next_arms.insert(n.clone());
+                } else if let ExprKind::Apply { callee, .. } = &arm.kind
+                    && let ExprKind::Ident(n) = &callee.kind
+                {
+                    top_next_arms.insert(n.clone());
+                }
+            }
+        }
+        for def in &module.defs {
+            if inline_subactions.contains(&def.name)
+                || spec.init_op.as_deref() == Some(&def.name)
+                || spec.next_op.as_deref() == Some(&def.name)
+                || top_next_arms.contains(&def.name)
+            {
+                continue;
+            }
+            if env.ops.get(&def.name).is_some_and(|sig| sig.is_action && !sig.is_temporal) {
+                let mut assigned = HashSet::new();
+                collect_direct_assigned_or_unchanged(&def.body, &var_set, &mut assigned);
+                let mut all_primed = HashSet::new();
+                collect_primed_refs_transitive(&def.body, &defs, &mut all_primed);
+                if all_primed.iter().any(|v| var_set.contains(v.as_str()) && !assigned.contains(v))
+                {
+                    inline_subactions.insert(def.name.clone());
+                }
+            }
+        }
+    }
     let split_vars = analyze_tag_set_splitting(module, env, opts.optimize);
 
     let mut op_names = HashMap::new();
@@ -1055,6 +1090,10 @@ impl<'a> Emitter<'a> {
         if let Some(al) = &self.cfg.alias {
             skip.insert(al.clone());
         }
+        let has_cfg_roots = self.cfg.specification.is_some()
+            || self.cfg.init.is_some()
+            || self.cfg.next.is_some()
+            || !self.module.assumes.is_empty();
         for d in &self.module.defs {
             if (d.name == "vars" || d.name == "Spec" || d.name.ends_with("Spec"))
                 && (matches!(d.body.kind, ExprKind::TupleLit(_))
@@ -1066,11 +1105,17 @@ impl<'a> Emitter<'a> {
             if d.name == "Alias" || d.name == "Symmetry" {
                 skip.insert(d.name.clone());
             }
-            if d.name.starts_with("MC")
+            if !has_cfg_roots
+                && d.name.starts_with("MC")
                 && !d.name.contains('_')
                 && !self.cfg.invariants.contains(&d.name)
                 && !self.cfg.properties.contains(&d.name)
                 && !self.cfg.constraints.contains(&d.name)
+                && !self.cfg.action_constraints.contains(&d.name)
+                && self.cfg.view.as_deref() != Some(d.name.as_str())
+                && self.spec.init_op.as_deref() != Some(d.name.as_str())
+                && self.spec.next_op.as_deref() != Some(d.name.as_str())
+                && !self.env.ops.get(&d.name).is_some_and(|s| s.is_action)
                 && !self.env.cfg_overrides.values().any(|v| v == &d.name)
             {
                 skip.insert(d.name.clone());
@@ -1095,10 +1140,6 @@ impl<'a> Emitter<'a> {
 
         // Dead-operator elimination when a `.cfg` root exists: keep only ops reachable from
         // Init, Next, Fairness, ASSUMEs, invariants, constraints, action_constraints, properties, view.
-        let has_cfg_roots = self.cfg.specification.is_some()
-            || self.cfg.init.is_some()
-            || self.cfg.next.is_some()
-            || !self.module.assumes.is_empty();
         if has_cfg_roots {
             let reachable = self.compute_reachable_ops(&skip);
             for d in &self.module.defs {
@@ -6152,7 +6193,7 @@ impl<'a> Emitter<'a> {
         // When deterministic bindings are already in dependency order, place each
         // guard immediately after its preceding bindings. Otherwise retain the
         // choice/dependency schedule below. UNCHANGED fields are already in scope.
-        let ordered = topo_sort_primed_assigns(&primed_assigns);
+        let ordered = topo_sort_primed_assigns(&primed_assigns, &self.defs);
         let interleave = primed_choices.is_empty()
             && self.split_vars.is_empty()
             && ordered.iter().map(|(v, _)| v).eq(primed_assigns.iter().map(|(v, _)| v));
@@ -6169,7 +6210,7 @@ impl<'a> Emitter<'a> {
                 }
             }
             let mut prefs = HashSet::new();
-            primed_refs(g, &mut prefs);
+            collect_primed_refs_transitive(g, &self.defs, &mut prefs);
             let predicate = predicate_from.is_some_and(|start| index >= start);
             if !predicate && post_guards.is_empty() && prefs.is_subset(&ready) {
                 if bound == 0 {
@@ -6216,10 +6257,10 @@ impl<'a> Emitter<'a> {
 
         // Collect primed dependencies across choices & deterministic assigns (including primed 0-arg ops).
         for (_, dom) in kept_choices.iter().chain(&choice_post_guards) {
-            primed_refs(dom, &mut needed_as_let);
+            collect_primed_refs_transitive(dom, &self.defs, &mut needed_as_let);
         }
         for (_, rhs) in &ordered {
-            primed_refs(rhs, &mut needed_as_let);
+            collect_primed_refs_transitive(rhs, &self.defs, &mut needed_as_let);
         }
         // Any state var referenced primed in a post-guard (e.g. `fd'[p] = TRUE` inside a `WF_vars`
         // subaction) that is neither assigned, chosen, nor UNCHANGED is existentially quantified over
@@ -6277,7 +6318,7 @@ impl<'a> Emitter<'a> {
         let mut post_choice_assigns = Vec::new();
         for (v, rhs) in ordered {
             let mut prefs = HashSet::new();
-            primed_refs(&rhs, &mut prefs);
+            collect_primed_refs_transitive(&rhs, &self.defs, &mut prefs);
             if prefs.iter().any(|p| choice_vars.contains(p)) {
                 post_choice_assigns.push((v, rhs));
             } else {
@@ -6988,6 +7029,14 @@ impl<'a> Emitter<'a> {
                         return self.emit_expr(&primed_inner, scope, expected);
                     }
                 }
+                if let Some(ty) =
+                    expected.filter(|t| !matches!(t, Ty::Unknown(_))).cloned().or_else(|| {
+                        self.guess_expr_ty(inner, scope)
+                            .filter(|t| !matches!(t, Ty::Unknown(_)))
+                    })
+                {
+                    return missing_field_value(&ty);
+                }
                 format!("/* TODO: prime {} */ false", self.emit_expr(inner, scope, None))
             }
             ExprKind::Prefix(op, rhs) => match op {
@@ -7617,7 +7666,28 @@ impl<'a> Emitter<'a> {
                     }
                     return format!("{{ let {rec} = {b_raw}; let {key} = {key_expr}; {body} }}");
                 }
-                if matches!(b_ty, Some(Ty::Seq(_))) && args.len() == 1 {
+                if matches!(b_ty, Some(Ty::Atom(_))) {
+                    let res_ty = expected
+                        .filter(|t| !matches!(t, Ty::Unknown(_)))
+                        .cloned()
+                        .unwrap_or(Ty::Int);
+                    let arg_s: Vec<String> =
+                        args.iter().map(|a| self.emit_expr(a, scope, None)).collect();
+                    let tmp = fresh_local_name("_bad_idx", scope);
+                    let args_tuple = if arg_s.len() == 1 {
+                        arg_s[0].clone()
+                    } else {
+                        format!("({})", arg_s.join(", "))
+                    };
+                    return format!(
+                        "{{ let {tmp} = ({b_raw}, {args_tuple}); {} }}",
+                        missing_field_value(&res_ty)
+                    );
+                }
+                if matches!(b_ty, Some(Ty::Seq(_)))
+                    && args.len() == 1
+                    && !matches!(args[0].kind, ExprKind::Str(_))
+                {
                     // TLA+ sequences are 1-indexed; Spock sequences are 0-indexed!
                     let idx = self.emit_seq_index(&args[0], scope);
                     return format!("{b_str}[{idx}]");
@@ -11192,7 +11262,6 @@ impl<'a> Emitter<'a> {
                 | "TLCGet"
                 | "JsonSerialize"
                 | "PrettyPrint"
-                | "IsStrictlyTotallyOrderedUnder"
                     if !self.defs.contains_key(fname.as_str()) =>
                 {
                     return self.unresolved_expr(format!("no exact translation for {fname}"));
@@ -13345,7 +13414,16 @@ impl<'a> Emitter<'a> {
                 first
             }
             ExprKind::Let { body, .. } => self.guess_expr_ty(body, scope),
-            ExprKind::Except { base, .. } => self.guess_expr_ty(base, scope),
+            ExprKind::Except { base, updates } => {
+                let bt = self.guess_expr_ty(base, scope);
+                if let Some(Ty::Option(ref inner)) = bt
+                    && updates.iter().any(|u| matches!(u.path.first(), Some(ExceptStep::Field(_))))
+                {
+                    Some((**inner).clone())
+                } else {
+                    bt
+                }
+            }
             ExprKind::SetMap { expr: e, bounds } => {
                 let mut inner = scope.clone();
                 for b in bounds {
@@ -14375,7 +14453,73 @@ fn bind_pat_typed(pat: &BoundPat, ty: &Ty, scope: &mut Scope) -> String {
     }
 }
 
-fn topo_sort_primed_assigns(assigns: &[(String, Expr)]) -> Vec<(String, Expr)> {
+fn collect_direct_assigned_or_unchanged(
+    expr: &Expr,
+    var_set: &HashSet<&str>,
+    out: &mut HashSet<String>,
+) {
+    match &expr.kind {
+        ExprKind::Prefix(PrefixOp::Unchanged, u) => collect_unchanged_vars(u, var_set, out),
+        ExprKind::Infix(InfixOp::Eq | InfixOp::In, lhs, _) => {
+            if let ExprKind::Postfix(PostfixOp::Prime, inner) = &lhs.kind
+                && let ExprKind::Ident(n) = &inner.kind
+                && var_set.contains(n.as_str())
+            {
+                out.insert(n.clone());
+            }
+        }
+        ExprKind::ConjList(xs) | ExprKind::DisjList(xs) => {
+            for x in xs {
+                collect_direct_assigned_or_unchanged(x, var_set, out);
+            }
+        }
+        ExprKind::Infix(InfixOp::And | InfixOp::Or, a, b) => {
+            collect_direct_assigned_or_unchanged(a, var_set, out);
+            collect_direct_assigned_or_unchanged(b, var_set, out);
+        }
+        ExprKind::If { then_br, else_br, .. } => {
+            collect_direct_assigned_or_unchanged(then_br, var_set, out);
+            collect_direct_assigned_or_unchanged(else_br, var_set, out);
+        }
+        ExprKind::Let { body, .. }
+        | ExprKind::Quant { body, .. }
+        | ExprKind::UnboundedQuant { body, .. } => {
+            collect_direct_assigned_or_unchanged(body, var_set, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_primed_refs_transitive(
+    expr: &Expr,
+    defs: &HashMap<&str, &OpDef>,
+    out: &mut HashSet<String>,
+) {
+    fn visit(
+        expr: &Expr,
+        defs: &HashMap<&str, &OpDef>,
+        out: &mut HashSet<String>,
+        visited: &mut HashSet<String>,
+    ) {
+        primed_refs(expr, out);
+        let mut ids = HashSet::new();
+        free_idents(expr, &mut ids);
+        for id in ids {
+            if let Some(&d) = defs.get(id.as_str())
+                && visited.insert(id)
+            {
+                visit(&d.body, defs, out, visited);
+            }
+        }
+    }
+    let mut visited = HashSet::new();
+    visit(expr, defs, out, &mut visited);
+}
+
+fn topo_sort_primed_assigns(
+    assigns: &[(String, Expr)],
+    defs: &HashMap<&str, &OpDef>,
+) -> Vec<(String, Expr)> {
     let mut result = Vec::with_capacity(assigns.len());
     let mut emitted: HashSet<String> = HashSet::new();
     let mut remaining: Vec<(String, Expr)> = assigns.to_vec();
@@ -14385,7 +14529,7 @@ fn topo_sort_primed_assigns(assigns: &[(String, Expr)]) -> Vec<(String, Expr)> {
         let mut i = 0;
         while i < remaining.len() {
             let mut deps = HashSet::new();
-            primed_refs(&remaining[i].1, &mut deps);
+            collect_primed_refs_transitive(&remaining[i].1, defs, &mut deps);
             deps.remove(&remaining[i].0);
             let pending_dep =
                 deps.iter().any(|d| remaining.iter().any(|(v, _)| v == d) && !emitted.contains(d));
