@@ -16,8 +16,10 @@ lazy set lowerings in `crates/spock_engine/src/compile.rs`:
    `(A - B).is_empty() ↔ A ⊆ B`, short-circuiting single- and multi-binder
    `SetOf.is_empty()` under total dependent domains, filter, & body, plus
    concrete sharpness counterexamples proving short-circuiting is unsound
-   under either a fallible filter or a fallible dependent domain
-   (`eval_inter_isEmpty_eq`, `eval_diff_isEmpty_iff_subset`,
+   under either a fallible filter or a fallible dependent domain,
+   and the early-exit merge behind `Op2::Disjoint` on built sets
+   (`eval_inter_isEmpty_eq`, `disjointMerge_eq_all_not_mem`,
+    `eval_diff_isEmpty_iff_subset`,
     `eval_comp_isEmpty_shortCircuit_eq`,
     `comp_isEmpty_shortCircuit_unsound_counterexample`,
     `eval_comp2_isEmpty_shortCircuit_eq`,
@@ -699,6 +701,62 @@ theorem eval_inter_isEmpty_eq (ρ : ValEnv) (eA eB : Expr) {xs ys : List Val}
           exact False.elim (hnot (of_decide_eq_true hz.2))
       rw [hfnil] at h
       simp [canonSet, sortVals, dedupSorted] at h
+
+/-- `Heap::disjoint`'s merge (`crates/spock_engine/src/rt.rs`, issue #122): walks two
+    canonical lists in order, stopping at the first shared element. -/
+def disjointMerge : List Val → List Val → Bool
+  | [], _ => true
+  | _ :: _, [] => true
+  | x :: xs, y :: ys =>
+      if Val.lt x y then disjointMerge xs (y :: ys)
+      else if Val.lt y x then disjointMerge (x :: xs) ys
+      else false
+termination_by xs ys => xs.length + ys.length
+
+/-- **Soundness of `Op2::Disjoint`'s merge:** on canonical (strictly increasing) lists, the
+    early-exit merge decides exactly the disjointness that `eval_inter_isEmpty_eq` gives for
+    `(A & B).is_empty()`, without building `A & B`. -/
+theorem disjointMerge_eq_all_not_mem {xs ys : List Val}
+    (hx : xs.Pairwise Val.lt) (hy : ys.Pairwise Val.lt) :
+    disjointMerge xs ys = xs.all fun x => decide (x ∉ ys) := by
+  induction xs, ys using disjointMerge.induct with
+  | case1 ys => simp [disjointMerge]
+  | case2 x xs => simp [disjointMerge]
+  | case3 x xs y ys hxy ih =>
+    simp only [disjointMerge, hxy, ↓reduceIte]
+    rw [ih (List.pairwise_cons.1 hx).2 hy]
+    have hnot : x ∉ y :: ys := by
+      intro hm
+      rcases List.mem_cons.1 hm with h | hm
+      · rw [h] at hxy; exact Val.lt_irrefl _ hxy
+      · exact Val.lt_irrefl _ (Val.lt_trans hxy ((List.pairwise_cons.1 hy).1 x hm))
+    rw [List.all_cons]
+    simp only [hnot, not_false_eq_true, decide_true, Bool.true_and]
+  | case4 x xs y ys hxy hyx ih =>
+    simp only [disjointMerge, hxy, hyx, ↓reduceIte]
+    rw [ih hx (List.pairwise_cons.1 hy).2]
+    have hlt : ∀ w ∈ x :: xs, Val.lt y w := by
+      intro w hw
+      rcases List.mem_cons.1 hw with h | hw
+      · rw [h]; exact hyx
+      · exact Val.lt_trans hyx ((List.pairwise_cons.1 hx).1 w hw)
+    rw [Bool.eq_iff_iff, List.all_eq_true, List.all_eq_true]
+    refine forall_congr' fun w => imp_congr_right fun hw => ?_
+    have hne : w ≠ y := by
+      intro h
+      have h' := hlt w hw
+      rw [h] at h'
+      exact Val.lt_irrefl y h'
+    simp [List.mem_cons, hne]
+  | case5 x xs y ys hxy hyx =>
+    simp only [disjointMerge, hxy, hyx, ↓reduceIte]
+    have heq : x = y := by
+      rcases Val.lt_trichotomy x y with h | h | h
+      · exact absurd h hxy
+      · exact h
+      · exact absurd h hyx
+    subst heq
+    simp
 
 /-- **Soundness of `(A - B).is_empty() ↔ A ⊆ B`:** directly over `TypedTLA.eval`. -/
 theorem eval_diff_isEmpty_iff_subset (ρ : ValEnv) (eA eB : Expr) {xs ys : List Val}

@@ -1796,7 +1796,7 @@ impl Gen<'_, '_> {
                 }
             }
             Inst::Op2 {
-                op: op @ (Op2::Union | Op2::Intersect | Op2::Diff | Op2::Subset),
+                op: op @ (Op2::Union | Op2::Intersect | Op2::Diff | Op2::Subset | Op2::Disjoint),
                 dst,
                 a,
                 b,
@@ -1809,6 +1809,7 @@ impl Gen<'_, '_> {
                     Op2::Intersect => H::Op2Intersect,
                     Op2::Diff => H::Op2Diff,
                     Op2::Subset => H::Op2Subset,
+                    Op2::Disjoint => H::Op2Disjoint,
                     _ => unreachable!(),
                 };
                 match self.code.set_dom(pc) {
@@ -1852,6 +1853,12 @@ impl Gen<'_, '_> {
                                 let sub = self.b.ins().icmp(IntCC::Equal, inter, ma);
                                 self.bool_word(sub)
                             }
+                            Op2::Disjoint => {
+                                let raw = self.b.ins().band(va, vb);
+                                let m = self.b.ins().band_imm_u(raw, 0xFFFF_FFFFi64);
+                                let none = self.b.ins().icmp_imm_u(IntCC::Equal, m, 0);
+                                self.bool_word(none)
+                            }
                             _ => unreachable!(),
                         };
                         self.set(dst, w);
@@ -1880,6 +1887,12 @@ impl Gen<'_, '_> {
                                 let inter = self.b.ins().band(va, vb);
                                 let sub = self.b.ins().icmp(IntCC::Equal, inter, va);
                                 self.bool_word(sub)
+                            }
+                            Op2::Disjoint => {
+                                let inter = self.b.ins().band(va, vb);
+                                let p = self.b.ins().band_imm_u(inter, ((1u64 << 56) - 1) as i64);
+                                let none = self.b.ins().icmp_imm_u(IntCC::Equal, p, 0);
+                                self.bool_word(none)
                             }
                             _ => unreachable!(),
                         };
@@ -1939,6 +1952,13 @@ impl Gen<'_, '_> {
                                 let inter = self.b.ins().band(va, vb);
                                 let sub = self.b.ins().icmp(IntCC::Equal, inter, va);
                                 self.bool_word(sub)
+                            }
+                            Op2::Disjoint => {
+                                let inter = self.b.ins().band(va, vb);
+                                let payload_mask = self.b.ins().bnot(hdr_mask);
+                                let payload = self.b.ins().band(inter, payload_mask);
+                                let none = self.b.ins().icmp_imm_u(IntCC::Equal, payload, 0);
+                                self.bool_word(none)
                             }
                             _ => unreachable!(),
                         };
@@ -2685,6 +2705,7 @@ enum H {
     Op2Intersect,
     Op2Diff,
     Op2Subset,
+    Op2Disjoint,
     Op2Push,
     Op2Concat,
     Op2Remove,
@@ -2741,6 +2762,7 @@ const HELPERS: &[Helper] = &[
     ("spock_op2_intersect", h_op2_intersect as *const u8, 2),
     ("spock_op2_diff", h_op2_diff as *const u8, 2),
     ("spock_op2_subset", h_op2_subset as *const u8, 2),
+    ("spock_op2_disjoint", h_op2_disjoint as *const u8, 2),
     ("spock_op2_push", h_op2_push as *const u8, 2),
     ("spock_op2_concat", h_op2_concat as *const u8, 2),
     ("spock_op2_remove", h_op2_remove as *const u8, 2),
@@ -3054,7 +3076,7 @@ extern "C" fn h_op1_union_all(ctx: *mut Ctx, a: i64) -> i64 {
     heap_of(ctx).union_all(Word::from_bits(a as u64)).raw() as i64
 }
 
-const OP2S: [Op2; 36] = [
+const OP2S: [Op2; 37] = [
     Op2::Eq,
     Op2::Ne,
     Op2::Lt,
@@ -3091,6 +3113,7 @@ const OP2S: [Op2; 36] = [
     Op2::Ctor1,
     Op2::AddMag,
     Op2::MulMag,
+    Op2::Disjoint,
 ];
 
 extern "C" fn h_op2(ctx: *mut Ctx, op: i64, dst: i64, a: i64, b: i64, at: i64) -> i64 {
@@ -3132,6 +3155,11 @@ extern "C" fn h_op2_diff(ctx: *mut Ctx, a: i64, b: i64) -> i64 {
 
 extern "C" fn h_op2_subset(ctx: *mut Ctx, a: i64, b: i64) -> i64 {
     Word::bool(heap_of(ctx).subset(Word::from_bits(a as u64), Word::from_bits(b as u64))).raw()
+        as i64
+}
+
+extern "C" fn h_op2_disjoint(ctx: *mut Ctx, a: i64, b: i64) -> i64 {
+    Word::bool(heap_of(ctx).disjoint(Word::from_bits(a as u64), Word::from_bits(b as u64))).raw()
         as i64
 }
 
@@ -3280,6 +3308,10 @@ mod tests {
         assert_eq!(HELPERS[H::Text as usize], ("spock_text", h_text as *const u8, 1));
         assert_eq!(HELPERS[H::Float as usize], ("spock_float", h_float as *const u8, 1));
         assert_eq!(HELPERS[H::Rational as usize], ("spock_rational", h_rational as *const u8, 1));
+        assert_eq!(
+            HELPERS[H::Op2Disjoint as usize],
+            ("spock_op2_disjoint", h_op2_disjoint as *const u8, 2)
+        );
         assert_eq!(
             HELPERS[H::Op3InMaps as usize],
             ("spock_op3_in_maps", h_op3_in_maps as *const u8, 3)

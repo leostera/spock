@@ -154,6 +154,9 @@ pub(crate) enum Op2 {
     AddMag,
     /// Saturating magnitude product `a * max(|b|, 1)` in `1..=i64::MAX`, or `-1` on overflow. Never errors.
     MulMag,
+    /// Whether sets `a` and `b` share no element, `(a & b) == {}`, without building `a & b`.
+    /// Never errors.
+    Disjoint,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

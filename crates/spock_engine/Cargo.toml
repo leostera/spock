@@ -39,6 +39,11 @@ path = "bench/ceilings.rs"
 name = "lamport_native"
 path = "bench/lamport_native.rs"
 
+# How fast `(A & B).is_empty()` is checked on built sets (issue #122). The data is next to it.
+[[example]]
+name = "disjoint"
+path = "bench/disjoint.rs"
+
 # How fast a trace is checked (RFD0008).
 [[example]]
 name = "trace_speed"

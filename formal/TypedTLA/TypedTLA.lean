@@ -494,6 +494,7 @@ the dependencies of selected results. `Audit.lean` checks every declaration.
 #print axioms TypedTLA.lazyMax_range_eq
 #print axioms TypedTLA.subset_range_iff_min_max
 #print axioms TypedTLA.eval_inter_isEmpty_eq
+#print axioms TypedTLA.disjointMerge_eq_all_not_mem
 #print axioms TypedTLA.eval_diff_isEmpty_iff_subset
 #print axioms TypedTLA.eval_comp_isEmpty_shortCircuit_eq
 #print axioms TypedTLA.comp_isEmpty_shortCircuit_unsound_counterexample

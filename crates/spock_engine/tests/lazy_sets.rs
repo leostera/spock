@@ -203,6 +203,98 @@ fn unified_emptiness_and_disjointness_parity_and_errors() {
     expect_inv_error("({1} | { 10 / self.z }).is_empty()", "division by zero");
 }
 
+/// #122: `(A & B).is_empty()` on two built sets (one `Op2::Disjoint`) reaches the same states,
+/// verdicts and traces as asking whether each element of `A` is `in` `B`, on both backends.
+/// The universes cover heap sets of compound values, unboxed small int sets next to heap int
+/// sets, mixed variants (`NoneV` packs into a small set, `SomeV(_)` does not), a bitset type,
+/// and sizes that both probe and merge.
+#[test]
+fn built_set_disjointness_matches_a_membership_oracle() {
+    let universes = [
+        (
+            "Row",
+            "{ Row { k: 0, v: 0 }, Row { k: 1, v: 0 }, Row { k: 2, v: 1 }, Row { k: 9, v: 9 } }",
+        ),
+        ("Int", "{ 0, 3, 55, 56, 1000 }"),
+        ("Opt", "{ NoneV, SomeV(0), SomeV(1), SomeV(1099511627776) }"),
+        ("Color", "{ Red, Green, Blue }"),
+    ];
+    let model = |elem: &str, universe: &str, apart: &str, meet: &str, holds: &str| {
+        format!(
+            "type Color = | Red | Green | Blue
+            struct Row {{ k: Int, v: Int }}
+            type Opt = | NoneV | SomeV(Int)
+            struct State {{ a: Set<{elem}>, b: Set<{elem}>, n: Int }}
+            impl State {{
+                action init() -> State {{ State {{ a: {{}}, b: {{}}, n: 0 }} }}
+                fn apart(self) -> Bool {{ {apart} }}
+                fn meet(self) -> Bool {{ {meet} }}
+                action next(self) -> State {{
+                    any x in {universe} {{
+                        any {{
+                            {{ require self.apart(); Self {{ ..self, a: self.a | {{x}} }} }},
+                            Self {{ ..self, b: self.b | {{x}} }},
+                            {{
+                                require self.meet() && self.n < 2;
+                                Self {{ ..self, a: self.a - {{x}}, n: self.n + 1 }}
+                            }},
+                            Self {{ ..self, b: self.b - {{x}} }},
+                        }}
+                    }}
+                }}
+                fn holds(self) -> Bool {{ {holds} }}
+            }}
+            model m {{
+                init = State::init;
+                next = State::next;
+                invariants = [State::holds];
+                deadlock = false;
+            }}"
+        )
+    };
+    let lowered = ("(self.a & self.b).is_empty()", "!(self.a & self.b).is_empty()");
+    let oracle = ("all x in self.a { !(x in self.b) }", "exists x in self.a { x in self.b }");
+    for (elem, universe) in universes {
+        // Complementary everywhere, so this holds; the second fails once `n` reaches 2.
+        for holds in ["self.apart() != self.meet()", "self.apart() || self.n < 2"] {
+            let mut reports = Vec::new();
+            for (apart, meet) in [lowered, oracle] {
+                let source = model(elem, universe, apart, meet, holds);
+                for backend in BOTH {
+                    let report = run(&source, backend);
+                    reports.push((apart, backend, report.outcome, report.distinct));
+                }
+            }
+            let (_, _, outcome, distinct) = &reports[0];
+            match holds {
+                "self.apart() != self.meet()" => assert_eq!(*outcome, Outcome::Ok, "{elem}"),
+                _ => assert!(
+                    matches!(outcome, Outcome::InvariantViolated { .. }),
+                    "{elem}: {outcome:?}"
+                ),
+            }
+            assert!(*distinct > 50, "{elem} `{holds}`: {distinct}");
+            for (apart, backend, o, d) in &reports[1..] {
+                assert_eq!(o, outcome, "{elem} `{holds}` `{apart}` on {backend:?}");
+                assert_eq!(d, distinct, "{elem} `{holds}` `{apart}` on {backend:?}");
+            }
+        }
+    }
+    // Operands are still evaluated left to right, so the left one's error comes first.
+    expect_inv_error(
+        "({ x for x in self.s if 10 / self.z > 0 } & self.t).is_empty()",
+        "division by zero",
+    );
+    expect_inv_error(
+        "({ x for x in self.s if 10 / self.z > 0 } & { x for x in self.t if self.m[x] > 0 }).is_empty()",
+        "division by zero",
+    );
+    expect_inv_error(
+        "!(self.t & { x for x in self.s if 10 / self.z > 0 }).is_empty()",
+        "division by zero",
+    );
+}
+
 #[test]
 fn identity_filtered_setof_len_and_count_parity() {
     check_inv("{ x for x in self.s if x > 2 }.len() == 3");

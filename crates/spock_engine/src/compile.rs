@@ -4754,40 +4754,15 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         }
     }
 
-    /// Jumps to `hit` if sets `a_reg` and `b_reg` (of type `s_ty`) share any element.
+    /// Jumps to `hit` if built sets `a_reg` and `b_reg` (of type `s_ty`) share any element.
+    ///
+    /// One `Op2::Disjoint` (never errors, builds nothing, stops at the first shared element):
+    /// a bytecode loop probing the larger set with `Op2::In` per element of the smaller was
+    /// 0.57-0.80x of building `a & b` on two 40-element `Set<Row>`s (issue #122).
     fn emit_reg_overlap_jump(&mut self, a_reg: Reg, b_reg: Reg, s_ty: Ty, hit: Label) {
         let dom = self.set_dom_of(s_ty);
-        if self.is_always_bitset(s_ty) {
-            let inter = self.op2_hint(Op2::Intersect, a_reg, b_reg, dom);
-            let empty = self.konst(Word::EMPTY_SET);
-            let non_empty = self.op2(Op2::Ne, inter, empty);
-            self.emit(Inst::Test { cond: non_empty, when: true, to: hit });
-            return;
-        }
-        let len_a = self.op1_hint(Op1::Len, a_reg, dom);
-        let len_b = self.op1_hint(Op1::Len, b_reg, dom);
-        let swap = self.op2(Op2::Gt, len_a, len_b);
-        let iter_src = self.reg();
-        let probe_src = self.reg();
-        self.emit(Inst::Move { dst: iter_src, src: a_reg });
-        self.emit(Inst::Move { dst: probe_src, src: b_reg });
-        let no_swap = self.label();
-        self.emit(Inst::Test { cond: swap, when: false, to: no_swap });
-        self.emit(Inst::Move { dst: iter_src, src: b_reg });
-        self.emit(Inst::Move { dst: probe_src, src: a_reg });
-        self.place(no_swap);
-        let it = self.code.iters;
-        self.code.iters += 1;
-        self.emit(Inst::IterStart { it, src: iter_src });
-        self.hint_last(dom);
-        let (top, done) = (self.label(), self.label());
-        let elem = self.reg();
-        self.place(top);
-        self.emit(Inst::IterNext { it, dst: elem, done });
-        let mem = self.op2_hint(Op2::In, elem, probe_src, dom);
-        self.emit(Inst::Test { cond: mem, when: true, to: hit });
-        self.emit(Inst::Jump { to: top });
-        self.place(done);
+        let disjoint = self.op2_hint(Op2::Disjoint, a_reg, b_reg, dom);
+        self.emit(Inst::Test { cond: disjoint, when: false, to: hit });
     }
 
     /// Evaluates range bounds and checks `RangeLen`/`RangeLenExcl` at `range_span` (enforcing
@@ -11056,6 +11031,33 @@ mod tests {
         let diff_iter = invariant_insts("(choose c in self.cs - self.ct { true }) == Red");
         assert!(diff_iter.iter().any(|i| matches!(i, Inst::Op2 { op: Op2::Diff, .. })));
         assert!(!diff_iter.iter().any(|i| matches!(i, Inst::Op2 { op: Op2::In, .. })));
+    }
+
+    #[test]
+    fn disjointness_of_built_sets_is_one_op_without_a_probe_loop() {
+        // #122: `(A & B).is_empty()` on two built sets is one `Op2::Disjoint`: not a bytecode
+        // loop calling `Op2::In` for each element of the smaller set (0.57-0.80x of building
+        // `A & B` on two 40-element `Set<Row>`s), nor `Op2::Intersect` building `A & B`.
+        let ops = |insts: &[Inst], op: Op2| {
+            insts.iter().filter(|i| matches!(i, Inst::Op2 { op: o, .. } if *o == op)).count()
+        };
+        for expr in [
+            "(self.ps & self.pt).is_empty()",
+            "!(self.ps & self.pt).is_empty()",
+            "(self.ps & self.pt) == {}",
+            "(self.s & self.t).is_empty()",
+            "(self.ts & self.ts).is_empty()",
+            "(self.ps & { Pair { a: 1, b: 2 } }).is_empty()",
+        ] {
+            let insts = invariant_insts(expr);
+            assert_eq!(ops(&insts, Op2::Disjoint), 1, "`{expr}`: {insts:?}");
+            assert_eq!(ops(&insts, Op2::In) + ops(&insts, Op2::Intersect), 0, "`{expr}`");
+            assert!(!insts.iter().any(|i| matches!(i, Inst::IterStart { .. })), "`{expr}`");
+        }
+        // Each inner set of `union_all()` is tested against the other set by one op as well.
+        let flat = invariant_insts("(self.ss.flatten() & self.s).is_empty()");
+        assert_eq!(ops(&flat, Op2::Disjoint), 1, "{flat:?}");
+        assert_eq!(ops(&flat, Op2::In) + ops(&flat, Op2::Intersect), 0, "{flat:?}");
     }
 
     #[test]

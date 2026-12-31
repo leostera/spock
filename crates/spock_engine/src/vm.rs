@@ -1147,5 +1147,6 @@ fn op2(heap: &mut Heap, op: Op2, a: Word, b: Word) -> Result<Word> {
         Op2::Ctor1 => heap.data(a, &[b]),
         Op2::AddMag => heap.add_mag(a, b),
         Op2::MulMag => heap.mul_mag(a, b),
+        Op2::Disjoint => Word::bool(heap.disjoint(a, b)),
     })
 }

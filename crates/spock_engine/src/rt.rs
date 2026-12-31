@@ -465,6 +465,57 @@ impl<'s> Heap<'s> {
         true
     }
 
+    /// Whether sets `a` and `b` share no element, `(a & b) == {}`, without building `a & b`.
+    ///
+    /// Stops at the first shared element. It looks each element of the smaller set up in the
+    /// larger, as `contains` does, when that compares less than merging both in canonical
+    /// order: when the smaller set is much smaller, or when it holds compound values and the
+    /// larger is short enough to scan by word (equal values have equal words, while ordering
+    /// compound values reads them from the store).
+    pub fn disjoint(&self, a: Word, b: Word) -> bool {
+        if a == Word::EMPTY_SET || b == Word::EMPTY_SET {
+            return true;
+        }
+        if let (Some((ma, ba, _)), Some((mb, bb, _))) = (a.small_set_parts(), b.small_set_parts())
+            && ba == bb
+        {
+            return ma & mb == 0;
+        }
+        let store = self.store;
+        let (mut buf_a, mut buf_b) = ([Word::FALSE; 56], [Word::FALSE; 56]);
+        let x = set_words(store, a, &mut buf_a);
+        let y = set_words(store, b, &mut buf_b);
+        let (small, large) = if x.len() <= y.len() { (x, y) } else { (y, x) };
+        let (Some(&small_first), Some(&large_first)) = (small.first(), large.first()) else {
+            return true;
+        };
+        // `|small| * log2(|large|) < |large|`: binary searches compare less than a merge.
+        let log_large = (usize::BITS - large.len().leading_zeros()) as usize;
+        let few = small.len().saturating_mul(log_large) < large.len();
+        let scannable = large.len() <= SCAN_MAX && small.iter().any(|e| e.is_compound());
+        if few || scannable {
+            return small
+                .iter()
+                .all(|&e| self.search_set_slice(large, e, Position::Found).is_err());
+        }
+        let (small_last, large_last) = (small[small.len() - 1], large[large.len() - 1]);
+        // Canonical order: sets whose ranges don't meet share nothing.
+        if cmp(store, small_last, large_first).is_lt()
+            || cmp(store, large_last, small_first).is_lt()
+        {
+            return true;
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < x.len() && j < y.len() {
+            match cmp(store, x[i], y[j]) {
+                Ordering::Less => i += 1,
+                Ordering::Greater => j += 1,
+                Ordering::Equal => return false,
+            }
+        }
+        true
+    }
+
     /// Where `x` is among the heap set `s`'s elements, or (with `Position::Insert`) where it
     /// would go.
     #[inline]
@@ -1616,6 +1667,79 @@ mod tests {
 
     fn int(n: i32) -> Word {
         Word::int(n)
+    }
+
+    #[test]
+    fn disjoint_agrees_with_an_empty_intersection() {
+        // Every pair of subsets of each universe, covering unboxed small sets (same and
+        // different domains), heap sets of immediates and of compound values, the empty set,
+        // the probing path (one set much smaller) and the merging path.
+        let store = Store::new(12, 1);
+        let mut heap = Heap::new(store.writer(0));
+        let row = |heap: &mut Heap, k: i32, v: i32| heap.tuple(&[int(k), int(v)]);
+        let wrap =
+            |heap: &mut Heap, n: i64| heap.data(Word::ctor(1, 1), &[Word::small(n).unwrap()]);
+        let mut universes: Vec<Vec<Word>> = vec![
+            vec![int(0), int(3), int(55), int(56), int(-1), int(1000)],
+            vec![Word::atom(0, 0), Word::atom(0, 5), Word::atom(0, 31), int(4), int(9)],
+            vec![Word::ctor(1, 0), Word::ctor(1, 2), int(7), Word::ctor(2, 0)],
+        ];
+        let rows = (0..6).map(|i| row(&mut heap, i % 3, i / 3)).collect();
+        universes.push(rows);
+        let wraps = [-1i64, 0, 1, 1 << 40]
+            .into_iter()
+            .map(|n| wrap(&mut heap, n))
+            .chain([Word::ctor(1, 0), int(2)])
+            .collect();
+        universes.push(wraps);
+        let mut pairs = 0;
+        for universe in universes {
+            let n = universe.len();
+            let sets: Vec<Word> = (0u32..1 << n)
+                .map(|bits| {
+                    let mut elements =
+                        (0..n).filter(|i| bits >> i & 1 == 1).map(|i| universe[i]).collect();
+                    heap.set(&mut elements)
+                })
+                .collect();
+            for &a in &sets {
+                for &b in &sets {
+                    let expected = heap.set_op(SetOp::Intersect, a, b) == Word::EMPTY_SET;
+                    assert_eq!(heap.disjoint(a, b), expected, "{a:?} {b:?}");
+                    pairs += 1;
+                }
+            }
+        }
+        // A large heap set against a small one, both ways: probes, and merges.
+        let mut evens: Vec<Word> = (0..400).map(|i| row(&mut heap, 2 * i, 0)).collect();
+        let evens = heap.set(&mut evens);
+        for (k, shared) in [(1, false), (399, false), (0, true), (798, true), (400, true)] {
+            let mut few = vec![row(&mut heap, k, 0), row(&mut heap, 1001, 0)];
+            let few = heap.set(&mut few);
+            assert_eq!(heap.disjoint(evens, few), !shared, "{k}");
+            assert_eq!(heap.disjoint(few, evens), !shared, "{k}");
+            assert_eq!(heap.set_op(SetOp::Intersect, few, evens) == Word::EMPTY_SET, !shared);
+        }
+        // Two long sets of compound values of about the same size: merges.
+        let long = |heap: &mut Heap, ks: &mut dyn Iterator<Item = i32>| {
+            let mut rows: Vec<Word> = ks.map(|k| row(heap, k, 0)).collect();
+            heap.set(&mut rows)
+        };
+        let evens = long(&mut heap, &mut (0..150).map(|i| 2 * i));
+        for (ks, shared) in [
+            ((0..150).map(|i| 2 * i + 1).collect::<Vec<_>>(), false),
+            ((0..149).map(|i| 2 * i + 1).chain([298]).collect(), true),
+            ((0..149).map(|i| 2 * i + 1).chain([0]).collect(), true),
+            ((1000..1150).collect(), false),
+            ((-150..0).collect(), false),
+            ((-149..1).collect(), true),
+        ] {
+            let other = long(&mut heap, &mut ks.into_iter());
+            assert_eq!(heap.disjoint(evens, other), !shared);
+            assert_eq!(heap.disjoint(other, evens), !shared);
+            assert_eq!(heap.set_op(SetOp::Intersect, evens, other) == Word::EMPTY_SET, !shared);
+        }
+        assert!(pairs > 4000, "{pairs}");
     }
 
     #[test]

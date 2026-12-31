@@ -1,0 +1,226 @@
+{
+ "what": "(A & B).is_empty() on built sets (issue #122 T3): 12 scenarios, each state checks self.a against 50 sets in self.bs, 5000 transitions, best of 3 runs on each backend. Every run found the expected 5001 distinct states and outcome Ok.",
+ "command": "cargo gc run --release -p spock_engine --example disjoint -- 5000 3",
+ "code": "The commit that adds this file on main; measured on an otherwise idle machine.",
+ "machine": "Apple M1 Ultra, 128 GB, macOS 26.5",
+ "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+ "date": "2026-12-31",
+ "runs": [
+  {
+   "scenario": "rows_40x40_disjoint",
+   "backend": "MachineCode",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.104809,
+   "best_cpu_seconds": 0.097856,
+   "cpu_ns_per_check": 391.3
+  },
+  {
+   "scenario": "rows_40x40_disjoint",
+   "backend": "Vm",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.113298,
+   "best_cpu_seconds": 0.108558,
+   "cpu_ns_per_check": 434.1
+  },
+  {
+   "scenario": "rows_40x40_overlap_first",
+   "backend": "MachineCode",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.009816,
+   "best_cpu_seconds": 0.009635,
+   "cpu_ns_per_check": 38.5
+  },
+  {
+   "scenario": "rows_40x40_overlap_first",
+   "backend": "Vm",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.023815,
+   "best_cpu_seconds": 0.020483,
+   "cpu_ns_per_check": 81.9
+  },
+  {
+   "scenario": "rows_40x40_overlap_last",
+   "backend": "MachineCode",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.106106,
+   "best_cpu_seconds": 0.097852,
+   "cpu_ns_per_check": 391.3
+  },
+  {
+   "scenario": "rows_40x40_overlap_last",
+   "backend": "Vm",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.118158,
+   "best_cpu_seconds": 0.106041,
+   "cpu_ns_per_check": 424.1
+  },
+  {
+   "scenario": "rows_10x40_disjoint",
+   "backend": "MachineCode",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.043018,
+   "best_cpu_seconds": 0.035142,
+   "cpu_ns_per_check": 140.5
+  },
+  {
+   "scenario": "rows_10x40_disjoint",
+   "backend": "Vm",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.042859,
+   "best_cpu_seconds": 0.04101,
+   "cpu_ns_per_check": 164.0
+  },
+  {
+   "scenario": "rows_10x80_disjoint",
+   "backend": "MachineCode",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.05103,
+   "best_cpu_seconds": 0.043099,
+   "cpu_ns_per_check": 172.4
+  },
+  {
+   "scenario": "rows_10x80_disjoint",
+   "backend": "Vm",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.053783,
+   "best_cpu_seconds": 0.050802,
+   "cpu_ns_per_check": 203.2
+  },
+  {
+   "scenario": "rows_10x160_disjoint",
+   "backend": "MachineCode",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.441803,
+   "best_cpu_seconds": 0.312945,
+   "cpu_ns_per_check": 1251.5
+  },
+  {
+   "scenario": "rows_10x160_disjoint",
+   "backend": "Vm",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.295752,
+   "best_cpu_seconds": 0.284207,
+   "cpu_ns_per_check": 1136.6
+  },
+  {
+   "scenario": "rows_2x400_disjoint",
+   "backend": "MachineCode",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.084971,
+   "best_cpu_seconds": 0.076384,
+   "cpu_ns_per_check": 305.5
+  },
+  {
+   "scenario": "rows_2x400_disjoint",
+   "backend": "Vm",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.110825,
+   "best_cpu_seconds": 0.095795,
+   "cpu_ns_per_check": 383.1
+  },
+  {
+   "scenario": "rows_400x2_disjoint",
+   "backend": "MachineCode",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.065032,
+   "best_cpu_seconds": 0.061669,
+   "cpu_ns_per_check": 246.6
+  },
+  {
+   "scenario": "rows_400x2_disjoint",
+   "backend": "Vm",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.078875,
+   "best_cpu_seconds": 0.072056,
+   "cpu_ns_per_check": 288.2
+  },
+  {
+   "scenario": "rows_1const_x40_disjoint",
+   "backend": "MachineCode",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.013706,
+   "best_cpu_seconds": 0.011458,
+   "cpu_ns_per_check": 45.8
+  },
+  {
+   "scenario": "rows_1const_x40_disjoint",
+   "backend": "Vm",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.019702,
+   "best_cpu_seconds": 0.018975,
+   "cpu_ns_per_check": 75.9
+  },
+  {
+   "scenario": "ints_40x40_disjoint",
+   "backend": "MachineCode",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.048907,
+   "best_cpu_seconds": 0.043411,
+   "cpu_ns_per_check": 173.6
+  },
+  {
+   "scenario": "ints_40x40_disjoint",
+   "backend": "Vm",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.066654,
+   "best_cpu_seconds": 0.054953,
+   "cpu_ns_per_check": 219.8
+  },
+  {
+   "scenario": "ints_8x8_small_disjoint",
+   "backend": "MachineCode",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.009391,
+   "best_cpu_seconds": 0.008261,
+   "cpu_ns_per_check": 33.0
+  },
+  {
+   "scenario": "ints_8x8_small_disjoint",
+   "backend": "Vm",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.021173,
+   "best_cpu_seconds": 0.018127,
+   "cpu_ns_per_check": 72.5
+  },
+  {
+   "scenario": "rows_lazy_filter_x40_disjoint",
+   "backend": "MachineCode",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.24513,
+   "best_cpu_seconds": 0.178754,
+   "cpu_ns_per_check": 714.9
+  },
+  {
+   "scenario": "rows_lazy_filter_x40_disjoint",
+   "backend": "Vm",
+   "states": 5001,
+   "checks": 250050,
+   "best_seconds": 0.521014,
+   "best_cpu_seconds": 0.483971,
+   "cpu_ns_per_check": 1935.5
+  }
+ ]
+}
