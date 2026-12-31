@@ -114,7 +114,7 @@ pub fn validate_tags(
         for (ctor, record) in ctors {
             match record {
                 Some((key, RecordTag::ModelValue { atom }, _)) => {
-                    if key != "type"
+                    if !matches!(key.as_str(), "type" | "mtype")
                         || *ctor != spock_migrate::infer::to_variant_name(atom)
                         || !atoms.insert(atom)
                     {
