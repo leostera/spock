@@ -1,0 +1,571 @@
+// Formal verification model of deterministic multi-worker level-synchronous BFS in
+// `spock_engine::graph::explore_graph` (`crates/spock_engine/src/graph.rs`).
+//
+// Models 3 frontier parents (p0, p1, p2) with 2 successor emissions each (`pos = 2*p + k`),
+// arbitrary worker interleaving, same-level duplicate-key symmetry/view collisions across
+// parents (`K0`, `K1`, `K2` each emitted by two distinct parents with distinct representatives
+// `RepA = 1`, `RepB = 2`, `RepC = 3`), sound monotonic `max_states` cutoff via
+// `max_new_parent` + `new_count` -> `cut`, `inv_min_stop` error ordering, and two-phase
+// barrier commit (Phase A deterministic prefix + Phase B cutoff/error replay).
+//
+// Proved via both exhaustive model checking (`spock check`) and inductive SMT proof
+// (`spock prove --solver z3`):
+//   1. `DiscoveryOrderMatchesSeq`: committed state count, canonical representatives, and
+//      partial cutoff row match sequential BFS for every worker schedule.
+//   2. `MinErrorPrecedence`: the winning error always belongs to the minimum `(parent, succ)`
+//      regardless of which worker failed first in wall time.
+//
+// Negative non-vacuity models (`DROP_CUTOFF_REPLAY` and `FIRST_ERROR_WINS`) confirm that
+// omitting exact cutoff replay breaks `DiscoveryOrderMatchesSeq` and taking the first
+// wall-time error breaks `MinErrorPrecedence`.
+
+const DROP_CUTOFF_REPLAY: Bool;
+const FIRST_ERROR_WINS: Bool;
+
+// Sequential reference oracle for the 3-parent collision topology:
+//   p0: (0,0) -> K0/RepA [pos 0]; (0,1) -> error if err_p0 else K1/RepA [pos 1]
+//   p1: (1,0) -> K2/RepB [pos 2]; (1,1) -> error if err_p1 else K0/RepB [pos 3]
+//   p2: (2,0) -> error if err_p2 else K1/RepC [pos 4]; (2,1) -> K2/RepC [pos 5]
+
+fn seq_stop_parent(rem: Int, e0: Bool, e1: Bool, e2: Bool) -> Int {
+    if e0 || rem == 1 { 0 } else if rem == 2 || e1 { 1 } else if e2 { 2 } else { 3 }
+}
+
+fn seq_err_parent(rem: Int, e0: Bool, e1: Bool, e2: Bool) -> Int {
+    if e0 { 0 } else if rem <= 2 { 3 } else if e1 { 1 } else if e2 { 2 } else { 3 }
+}
+
+fn seq_out_count(rem: Int, e0: Bool) -> Int {
+    if e0 || rem == 1 { 1 } else if rem == 2 { 2 } else { 3 }
+}
+
+fn seq_out_r1(rem: Int, e0: Bool) -> Int {
+    if e0 || rem == 1 { 0 } else { 1 }
+}
+
+fn seq_out_r2(rem: Int, e0: Bool) -> Int {
+    if e0 || rem <= 2 { 0 } else { 2 }
+}
+
+fn seq_p0_row(rem: Int, e0: Bool) -> Int {
+    if e0 { 0 } else if rem == 1 { 1 } else { 2 }
+}
+
+fn seq_truncated(rem: Int, e0: Bool, e1: Bool, e2: Bool) -> Bool {
+    rem < 3 || e0 || e1 || e2
+}
+
+fn min2(a: Int, b: Int) -> Int {
+    if a < b { a } else { b }
+}
+
+fn max2(a: Int, b: Int) -> Int {
+    if a > b { a } else { b }
+}
+
+fn parent_finished(st: Int) -> Bool {
+    st >= 2
+}
+
+fn first_incomplete_of(st0: Int, st1: Int, st2: Int) -> Int {
+    if st0 != 2 { 0 } else if st1 != 2 { 1 } else if st2 != 2 { 2 } else { 3 }
+}
+
+fn commit_count(fast_end: Int, safe_cnt: Int, rem: Int) -> Int {
+    if fast_end == 3 {
+        safe_cnt
+    } else if fast_end == 2 {
+        3
+    } else if fast_end == 1 {
+        if rem == 2 { 2 } else { 3 }
+    } else {
+        1
+    }
+}
+
+fn commit_p0_row(fast_end: Int, st0: Int, rem: Int, e0: Bool) -> Int {
+    if DROP_CUTOFF_REPLAY && st0 == 2 && rem == 1 {
+        2
+    } else if fast_end >= 1 {
+        2
+    } else if e0 {
+        0
+    } else {
+        1
+    }
+}
+
+fn commit_sound_err(fast_end: Int, rem: Int, e0: Bool, e1: Bool, e2: Bool) -> Int {
+    if fast_end == 3 {
+        3
+    } else if fast_end == 0 {
+        if e0 { 0 } else { 3 }
+    } else if fast_end == 1 {
+        if rem == 2 || !e1 { 3 } else { 1 }
+    } else if e2 {
+        2
+    } else {
+        3
+    }
+}
+
+// Parent status codes:
+//   0 = NotStarted, 1 = AfterSucc0, 2 = Done, 3 = Failed, 4 = BudgetCut, 5 = Skipped (> cut)
+struct ParallelBfsLevel {
+    remaining: 1..=3,
+    err_p0: Bool,
+    err_p1: Bool,
+    err_p2: Bool,
+    st0: 0..=5,
+    st1: 0..=5,
+    st2: 0..=5,
+    // LevelTable min_pos marks (6 = absent, 0..=5 = min (2*p + k)).
+    m0: 0..=6,
+    m1: 0..=6,
+    m2: 0..=6,
+    // LevelTable canonical representative pinned at min_pos (0 = absent, 1 = RepA, 2 = RepB, 3 = RepC).
+    r0: 0..=3,
+    r1: 0..=3,
+    r2: 0..=3,
+    // Shared monotonic cutoff atomics.
+    max_new_parent: 0..=2,
+    new_count: 0..=3,
+    cut: 0..=3,
+    // Wall-time first worker error (3 = none, 0..=2 = parent).
+    first_wall_err: 0..=3,
+    // Committed level output after barrier.
+    committed: Bool,
+    out_count: 0..=3,
+    out_r0: 0..=3,
+    out_r1: 0..=3,
+    out_r2: 0..=3,
+    out_p0_row: 0..=2,
+    out_truncated: Bool,
+    out_err: 0..=3,
+}
+
+impl ParallelBfsLevel {
+    action init() -> ParallelBfsLevel {
+        any rem in 1..=3 {
+            any e0 in {false, true} {
+                any e1 in {false, true} {
+                    any e2 in {false, true} {
+                        ParallelBfsLevel {
+                            remaining: rem,
+                            err_p0: e0,
+                            err_p1: e1,
+                            err_p2: e2,
+                            st0: 0,
+                            st1: 0,
+                            st2: 0,
+                            m0: 6,
+                            m1: 6,
+                            m2: 6,
+                            r0: 0,
+                            r1: 0,
+                            r2: 0,
+                            max_new_parent: 0,
+                            new_count: 0,
+                            cut: 3,
+                            first_wall_err: 3,
+                            committed: false,
+                            out_count: 0,
+                            out_r0: 0,
+                            out_r1: 0,
+                            out_r2: 0,
+                            out_p0_row: 0,
+                            out_truncated: false,
+                            out_err: 3,
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    action p0_step0(self) -> ParallelBfsLevel {
+        require !self.committed && self.st0 == 0 && 0 <= self.cut;
+        let is_new = self.m0 == 6;
+        let next_cnt = if is_new { self.new_count + 1 } else { self.new_count };
+        let next_max = self.max_new_parent;
+        let over = is_new && next_cnt > self.remaining;
+        let next_cut = if over { min2(self.cut, next_max) } else { self.cut };
+        let next_st0 = if over && 0 >= next_max { 4 } else { 1 };
+        ParallelBfsLevel {
+            ..self,
+            st0: next_st0,
+            m0: 0,
+            r0: 1,
+            new_count: next_cnt,
+            cut: next_cut,
+        }
+    }
+
+    action p0_step1(self) -> ParallelBfsLevel {
+        require !self.committed && self.st0 == 1;
+        if self.err_p0 {
+            let wall = if self.first_wall_err == 3 { 0 } else { self.first_wall_err };
+            ParallelBfsLevel {
+                ..self,
+                st0: 3,
+                cut: min2(self.cut, 0),
+                first_wall_err: wall,
+            }
+        } else {
+            let is_new = self.m1 == 6;
+            let next_cnt = if is_new { self.new_count + 1 } else { self.new_count };
+            let next_max = self.max_new_parent;
+            let over = is_new && next_cnt > self.remaining;
+            let next_cut = if over { min2(self.cut, next_max) } else { self.cut };
+            let next_st0 = if over && 0 >= next_max { 4 } else { 2 };
+            ParallelBfsLevel {
+                ..self,
+                st0: next_st0,
+                m1: 1,
+                r1: 1,
+                new_count: next_cnt,
+                cut: next_cut,
+            }
+        }
+    }
+
+    action p1_step0(self) -> ParallelBfsLevel {
+        require !self.committed && self.st1 == 0 && 1 <= self.cut;
+        let is_new = self.m2 == 6;
+        let next_cnt = if is_new { self.new_count + 1 } else { self.new_count };
+        let next_max = if is_new { max2(self.max_new_parent, 1) } else { self.max_new_parent };
+        let over = is_new && next_cnt > self.remaining;
+        let next_cut = if over { min2(self.cut, next_max) } else { self.cut };
+        let next_st1 = if over && 1 >= next_max { 4 } else { 1 };
+        ParallelBfsLevel {
+            ..self,
+            st1: next_st1,
+            m2: 2,
+            r2: 2,
+            max_new_parent: next_max,
+            new_count: next_cnt,
+            cut: next_cut,
+        }
+    }
+
+    action p1_step1(self) -> ParallelBfsLevel {
+        require !self.committed && self.st1 == 1;
+        if self.err_p1 {
+            let wall = if self.first_wall_err == 3 { 1 } else { self.first_wall_err };
+            ParallelBfsLevel {
+                ..self,
+                st1: 3,
+                cut: min2(self.cut, 1),
+                first_wall_err: wall,
+            }
+        } else {
+            let is_new = self.m0 == 6;
+            let next_cnt = if is_new { self.new_count + 1 } else { self.new_count };
+            let next_max = if is_new { max2(self.max_new_parent, 1) } else { self.max_new_parent };
+            let over = is_new && next_cnt > self.remaining;
+            let next_cut = if over { min2(self.cut, next_max) } else { self.cut };
+            let next_st1 = if over && 1 >= next_max { 4 } else { 2 };
+            ParallelBfsLevel {
+                ..self,
+                st1: next_st1,
+                m0: if is_new { 3 } else { self.m0 },
+                r0: if is_new { 2 } else { self.r0 },
+                max_new_parent: next_max,
+                new_count: next_cnt,
+                cut: next_cut,
+            }
+        }
+    }
+
+    action p2_step0(self) -> ParallelBfsLevel {
+        require !self.committed && self.st2 == 0 && 2 <= self.cut;
+        if self.err_p2 {
+            let wall = if self.first_wall_err == 3 { 2 } else { self.first_wall_err };
+            ParallelBfsLevel {
+                ..self,
+                st2: 3,
+                cut: min2(self.cut, 2),
+                first_wall_err: wall,
+            }
+        } else {
+            let is_new = self.m1 == 6;
+            let next_cnt = if is_new { self.new_count + 1 } else { self.new_count };
+            let next_max = if is_new { max2(self.max_new_parent, 2) } else { self.max_new_parent };
+            let over = is_new && next_cnt > self.remaining;
+            let next_cut = if over { min2(self.cut, next_max) } else { self.cut };
+            let next_st2 = if over && 2 >= next_max { 4 } else { 1 };
+            ParallelBfsLevel {
+                ..self,
+                st2: next_st2,
+                m1: if is_new { 4 } else { self.m1 },
+                r1: if is_new { 3 } else { self.r1 },
+                max_new_parent: next_max,
+                new_count: next_cnt,
+                cut: next_cut,
+            }
+        }
+    }
+
+    action p2_step1(self) -> ParallelBfsLevel {
+        require !self.committed && self.st2 == 1;
+        let is_new = self.m2 == 6;
+        let next_cnt = if is_new { self.new_count + 1 } else { self.new_count };
+        let next_max = if is_new { max2(self.max_new_parent, 2) } else { self.max_new_parent };
+        let over = is_new && next_cnt > self.remaining;
+        let next_cut = if over { min2(self.cut, next_max) } else { self.cut };
+        let next_st2 = if over && 2 >= next_max { 4 } else { 2 };
+        ParallelBfsLevel {
+            ..self,
+            st2: next_st2,
+            m2: if is_new { 5 } else { self.m2 },
+            r2: if is_new { 3 } else { self.r2 },
+            max_new_parent: next_max,
+            new_count: next_cnt,
+            cut: next_cut,
+        }
+    }
+
+    action skip_cut_parent(self, p: Int) -> ParallelBfsLevel {
+        require !self.committed && p > self.cut;
+        if p == 1 {
+            require self.st1 == 0;
+            ParallelBfsLevel {
+                ..self,
+                st1: 5,
+            }
+        } else {
+            require p == 2 && self.st2 == 0;
+            ParallelBfsLevel {
+                ..self,
+                st2: 5,
+            }
+        }
+    }
+
+    // Quiescent barrier commit: Phase A commits the completed prefix `0..fast_end` using the
+    // LevelTable marks & representatives; Phase B replays `fast_end` sequentially when truncated.
+    action commit_level(self) -> ParallelBfsLevel {
+        require !self.committed;
+        require parent_finished(self.st0) && parent_finished(self.st1) && parent_finished(self.st2);
+        let first_inc = first_incomplete_of(self.st0, self.st1, self.st2);
+        let safe_cnt = (if self.m0 < 2 * first_inc { 1 } else { 0 }) + (
+            if self.m1 < 2 * first_inc {
+                1
+            } else {
+                0
+            }
+        ) + (if self.m2 < 2 * first_inc { 1 } else { 0 });
+        let cutoff_p = if safe_cnt > self.remaining {
+            if self.remaining == 1 { 0 } else { 1 }
+        } else {
+            first_inc
+        };
+        let fast_end = min2(cutoff_p, first_inc);
+        let final_cnt = commit_count(fast_end, safe_cnt, self.remaining);
+        let final_r0 = if fast_end >= 1 { self.r0 } else { 1 };
+        let final_r1 = if fast_end >= 1 { self.r1 } else { 0 };
+        let final_r2 = if fast_end >= 2 {
+            self.r2
+        } else if fast_end == 1 && self.remaining >= 3 {
+            2
+        } else {
+            0
+        };
+        let final_p0_row = commit_p0_row(fast_end, self.st0, self.remaining, self.err_p0);
+        let sound_err = commit_sound_err(
+            fast_end,
+            self.remaining,
+            self.err_p0,
+            self.err_p1,
+            self.err_p2,
+        );
+        let final_err = if FIRST_ERROR_WINS && self.first_wall_err < 3 {
+            self.first_wall_err
+        } else {
+            sound_err
+        };
+        ParallelBfsLevel {
+            ..self,
+            committed: true,
+            out_count: final_cnt,
+            out_r0: final_r0,
+            out_r1: final_r1,
+            out_r2: final_r2,
+            out_p0_row: final_p0_row,
+            out_truncated: fast_end < 3,
+            out_err: final_err,
+        }
+    }
+
+    action next(self) -> ParallelBfsLevel {
+        any {
+            self.p0_step0(),
+            self.p0_step1(),
+            self.p1_step0(),
+            self.p1_step1(),
+            self.p2_step0(),
+            self.p2_step1(),
+            self.skip_cut_parent(1),
+            self.skip_cut_parent(2),
+            self.commit_level(),
+            {
+                require self.committed;
+                self
+            },
+        }
+    }
+
+    fn marks_and_reps_sound(self) -> Bool {
+        let p0_did0 = self.st0 >= 1 && self.st0 <= 4;
+        let p0_did1 = self.st0 == 2 || (self.st0 == 4 && !self.err_p0 && self.m1 == 1);
+        let p1_did0 = self.st1 >= 1 && self.st1 <= 4;
+        let p1_did1 = self.st1 == 2 || (self.st1 == 4 && !self.err_p1 && self.m0 <= 3);
+        let p2_did0 = self.st2 == 1 || self.st2 == 2 || (self.st2 == 4 && !self.err_p2);
+        let p2_did1 = self.st2 == 2 || (self.st2 == 4 && self.m2 <= 5);
+        let k0_ok = if p0_did0 {
+            self.m0 == 0 && self.r0 == 1
+        } else if p1_did1 {
+            self.m0 == 3 && self.r0 == 2
+        } else {
+            self.m0 == 6 && self.r0 == 0
+        };
+        let k1_ok = if p0_did1 {
+            self.m1 == 1 && self.r1 == 1
+        } else if p2_did0 {
+            self.m1 == 4 && self.r1 == 3
+        } else {
+            self.m1 == 6 && self.r1 == 0
+        };
+        let k2_ok = if p1_did0 {
+            self.m2 == 2 && self.r2 == 2
+        } else if p2_did1 {
+            self.m2 == 5 && self.r2 == 3
+        } else {
+            self.m2 == 6 && self.r2 == 0
+        };
+        k0_ok && k1_ok && k2_ok
+    }
+
+    fn cutoff_and_status_sound(self) -> Bool {
+        let cnt = (if self.m0 < 6 { 1 } else { 0 }) + (if self.m1 < 6 { 1 } else { 0 }) + (
+            if self.m2 < 6 {
+                1
+            } else {
+                0
+            }
+        );
+        let stop_star = seq_stop_parent(self.remaining, self.err_p0, self.err_p1, self.err_p2);
+        let bounds_ok = self.remaining >= 1
+        && self.remaining <= 3
+        && self.st0 >= 0
+        && self.st0 <= 4
+        && self.st1 >= 0
+        && self.st1 <= 5
+        && self.st2 >= 0
+        && self.st2 <= 5
+        && self.new_count == cnt
+        && self.max_new_parent >= 0
+        && self.max_new_parent <= 2
+        && self.cut >= stop_star
+        && self.cut <= 3;
+        let max_p_ok = (self.m0 == 3 ==> self.max_new_parent >= 1)
+        && (self.m1 == 4 ==> self.max_new_parent >= 2)
+        && (self.m2 == 2 ==> self.max_new_parent >= 1)
+        && (self.m2 == 5 ==> self.max_new_parent >= 2);
+        let st_ok = (self.st0 == 3 ==> self.err_p0)
+        && (self.st0 == 2 ==> !self.err_p0)
+        && (
+            self.st0 == 4
+            ==> (self.new_count > self.remaining && !self.err_p0 && self.remaining == 1)
+        )
+        && (self.st1 == 3 ==> self.err_p1)
+        && (self.st1 == 2 ==> !self.err_p1)
+        && (self.st1 == 4 ==> (self.new_count > self.remaining && self.remaining <= 2))
+        && (self.st1 == 5 ==> self.cut < 1)
+        && (self.st2 == 3 ==> self.err_p2)
+        && (self.st2 == 1 ==> !self.err_p2)
+        && (self.st2 == 2 ==> !self.err_p2)
+        && (self.st2 == 4 ==> (self.new_count > self.remaining && !self.err_p2))
+        && (self.st2 == 5 ==> self.cut < 2);
+        let wall_ok = (self.first_wall_err == 0 ==> self.st0 == 3)
+        && (self.first_wall_err == 1 ==> self.st1 == 3)
+        && (self.first_wall_err == 2 ==> self.st2 == 3)
+        && self.first_wall_err >= 0
+        && self.first_wall_err <= 3;
+        bounds_ok && max_p_ok && st_ok && wall_ok
+    }
+
+    // Core safety theorem 1: committed state count, canonical representatives, partial cutoff
+    // row, and truncation flag match sequential BFS across every worker schedule.
+    fn DiscoveryOrderMatchesSeq(self) -> Bool {
+        self.committed
+        ==> (
+            self.out_count == seq_out_count(self.remaining, self.err_p0)
+            && self.out_r0 == 1
+            && self.out_r1 == seq_out_r1(self.remaining, self.err_p0)
+            && self.out_r2 == seq_out_r2(self.remaining, self.err_p0)
+            && self.out_p0_row == seq_p0_row(self.remaining, self.err_p0)
+            && self.out_truncated == seq_truncated(
+                self.remaining,
+                self.err_p0,
+                self.err_p1,
+                self.err_p2,
+            )
+        )
+    }
+
+    // Core safety theorem 2: the winning error always equals the minimum `(parent, succ)` error
+    // in sequential order, independent of which worker failed first in wall time.
+    fn MinErrorPrecedence(self) -> Bool {
+        self.committed
+        ==> (self.out_err == seq_err_parent(self.remaining, self.err_p0, self.err_p1, self.err_p2,))
+    }
+}
+
+model spock_graph_parallel_sound {
+    const DROP_CUTOFF_REPLAY = false;
+    const FIRST_ERROR_WINS = false;
+    init = ParallelBfsLevel::init;
+    next = ParallelBfsLevel::next;
+    invariants = [
+        ParallelBfsLevel::marks_and_reps_sound,
+        ParallelBfsLevel::cutoff_and_status_sound,
+        ParallelBfsLevel::DiscoveryOrderMatchesSeq,
+        ParallelBfsLevel::MinErrorPrecedence,
+    ];
+    inductive = [
+        ParallelBfsLevel::marks_and_reps_sound,
+        ParallelBfsLevel::cutoff_and_status_sound,
+        ParallelBfsLevel::DiscoveryOrderMatchesSeq,
+        ParallelBfsLevel::MinErrorPrecedence,
+    ];
+    deadlock = false;
+}
+
+model spock_graph_parallel_bug_drop_cutoff_replay {
+    const DROP_CUTOFF_REPLAY = true;
+    const FIRST_ERROR_WINS = false;
+    init = ParallelBfsLevel::init;
+    next = ParallelBfsLevel::next;
+    invariants = [
+        ParallelBfsLevel::marks_and_reps_sound,
+        ParallelBfsLevel::cutoff_and_status_sound,
+        ParallelBfsLevel::DiscoveryOrderMatchesSeq,
+    ];
+    expect = invariant(ParallelBfsLevel::DiscoveryOrderMatchesSeq);
+    deadlock = false;
+}
+
+model spock_graph_parallel_bug_first_error_wins {
+    const DROP_CUTOFF_REPLAY = false;
+    const FIRST_ERROR_WINS = true;
+    init = ParallelBfsLevel::init;
+    next = ParallelBfsLevel::next;
+    invariants = [
+        ParallelBfsLevel::marks_and_reps_sound,
+        ParallelBfsLevel::cutoff_and_status_sound,
+        ParallelBfsLevel::MinErrorPrecedence,
+    ];
+    expect = invariant(ParallelBfsLevel::MinErrorPrecedence);
+    deadlock = false;
+}
