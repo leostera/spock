@@ -50,7 +50,8 @@ Inv == Print(ToString(x), TRUE) /\ Cardinality(RandomSubset(K, N)) = K
         "CONSTANTS N = {a, b, c}\nK = 2\nINIT Init\nNEXT Next\nINVARIANT Inv\n",
     );
     assert!(code.contains("_shown"), "{code}");
-    assert!(code.contains(".subsets()"), "{code}");
+    assert!(!code.contains(".subsets()"), "{code}");
+    assert!(code.contains("_sample_size"), "{code}");
     assert!(!code.contains("to_string("), "{code}");
     assert!(!code.contains("random_subset("), "{code}");
 }

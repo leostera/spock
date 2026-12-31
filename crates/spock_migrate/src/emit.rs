@@ -13540,16 +13540,10 @@ impl<'a> Emitter<'a> {
                     // silently acquire the same text as every other value.
                     return format!("{}({value})", self.decimal_helper());
                 }
-                // Randomization's pure definition is one subset of that size.
-                // A later RandomElement draw stays unresolved: one CHOOSE would
-                // make independent draws equal.
-                "RandomSubset" if args.len() == 2 && !self.defs.contains_key("RandomSubset") => {
-                    let k = self.emit_expr(&args[0], scope, Some(&Ty::Int));
-                    let set = self.emit_set_value(&args[1], scope);
-                    let subset = fresh_local_name("_subset", scope);
-                    return format!(
-                        "(choose {subset} in ({set}).subsets() {{ {subset}.len() == ({k}) }})"
-                    );
+                // The TLC override samples on each evaluation. Even one call
+                // site inside a function can produce several independent draws.
+                "RandomSubset" if builtin => {
+                    return self.unresolved_expr("no exact translation for RandomSubset".into());
                 }
                 "PrintT" | "Print"
                     if !self.defs.contains_key(fname.as_str())
@@ -13744,6 +13738,30 @@ impl<'a> Emitter<'a> {
                     return format!("{helper}({r}.node, {r}.edge)");
                 }
                 "Cardinality" if builtin && args.len() == 1 => {
+                    // Only the size is observable here. TLC rejects negative
+                    // sizes and returns the full set for an oversized sample.
+                    // Demand both operands once without building a powerset.
+                    if let ExprKind::Apply { callee: draw, args } = &args[0].kind
+                        && let ExprKind::Ident(name) = &draw.kind
+                        && name == "RandomSubset"
+                        && self.is_builtin_call(name)
+                        && !scope.locals.contains_key(name)
+                        && let [count, domain] = args.as_slice()
+                    {
+                        let k = self.emit_expr(count, scope, Some(&Ty::Int));
+                        let size = self.emit_apply(
+                            callee,
+                            std::slice::from_ref(domain),
+                            scope,
+                            Some(&Ty::Int),
+                        );
+                        let pair = fresh_local_name("_sample_size", scope);
+                        return format!(
+                            "{{ let {pair} = ({k}, {size}); \
+                               if {pair}.0 < 0 {{ choose _invalid in {{0}} {{ false }} }} \
+                               else {{ if {pair}.0 < {pair}.1 {{ {pair}.0 }} else {{ {pair}.1 }} }} }}"
+                        );
+                    }
                     if self.known_empty_set(&args[0]) == Some(true) {
                         return "0".into();
                     }
