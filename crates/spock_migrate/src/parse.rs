@@ -1,7 +1,7 @@
 //! Lowering `tree-sitter-tlaplus` CST into our clean TLA+ AST, plus local module resolution.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tree_sitter::{Node, Parser};
 
@@ -239,13 +239,20 @@ pub fn load_module_graph(entry_path: &Path) -> Result<Vec<TlaModule>, String> {
 }
 
 /// Load and validate the *declared* dependencies before expanding aliases. A
-/// module is visible from its own file or by its exact filename in the entry
-/// directory. Reading a different file to find an embedded module is unsound:
-/// it can silently import an unrelated definition of Init, Next or a property.
+/// module is visible from its own file or by its exact filename beside the
+/// importing module. Reading a different file to find an embedded module is
+/// unsound: it can silently import an unrelated definition of Init, Next or a
+/// property. When no file sits beside the importing module, a module of that
+/// exact name may be resolved from the surrounding repository checkout, but
+/// only if the name is unique there; ambiguity is an error, never a guess.
 #[derive(Default)]
 struct ModuleLoader {
     modules: HashMap<String, TlaModule>,
     let_imports: HashMap<String, Vec<String>>,
+    /// Directory each loaded module was read from, for relative imports.
+    module_dirs: HashMap<String, PathBuf>,
+    /// Nearest `.git` ancestor of the entry, if any, for repository lookup.
+    repository_root: Option<PathBuf>,
 }
 
 pub(crate) fn load_resolved_module_with_observer(
@@ -289,10 +296,14 @@ impl ModuleLoader {
         entry: &Path,
         observer: &mut Option<&mut dyn MigrateObserver>,
     ) -> Result<(Self, String), String> {
-        let mut loader = Self::default();
+        let mut loader =
+            Self { repository_root: entry.parent().and_then(repository_root), ..Self::default() };
         // The entry file, like a dependency, must declare its own module.
         let expected = entry.file_stem().and_then(|name| name.to_str());
         let root = loader.read(entry, expected, observer)?;
+        if let Some(dir) = entry.parent() {
+            loader.module_dirs.insert(root.clone(), dir.to_path_buf());
+        }
         loader.discover_with_observer(&root, entry.parent(), observer)?;
         Ok((loader, root))
     }
@@ -439,10 +450,25 @@ impl ModuleLoader {
                     continue;
                 }
                 if !self.modules.contains_key(&dep) {
-                    let dir = dir.ok_or_else(|| format!("{name} imports missing module {dep}"))?;
+                    let importer_dir = self.module_dirs.get(&name).map(PathBuf::as_path).or(dir);
+                    let dir = importer_dir
+                        .ok_or_else(|| format!("{name} imports missing module {dep}"))?;
                     let external = dep.split_once('!').map_or(dep.as_str(), |(root, _)| root);
-                    self.read(&dir.join(format!("{external}.tla")), Some(external), observer)
+                    let local = dir.join(format!("{external}.tla"));
+                    let path = if local.is_file() {
+                        local
+                    } else {
+                        let root = self.repository_root.as_deref();
+                        match resolve_in_repository(root, external, &local, observer)? {
+                            Some(path) => path,
+                            None => local,
+                        }
+                    };
+                    self.read(&path, Some(external), observer)
                         .map_err(|e| format!("{name} imports {dep}: {e}"))?;
+                    if let Some(parent) = path.parent() {
+                        self.module_dirs.insert(dep.clone(), parent.to_path_buf());
+                    }
                 }
                 todo.push(dep);
             }
@@ -1018,10 +1044,90 @@ fn expand_let_instances_in_expr(
 /// from `dir`, substituting `WITH` bindings,
 /// prefixing its definitions as `{Alias}_{Op}`, and rewriting `Alias!Op` references.
 pub fn expand_aliased_instances(merged: &mut TlaModule, dir: &Path) -> Result<(), String> {
-    let mut loader = ModuleLoader::default();
+    let mut loader = ModuleLoader { repository_root: repository_root(dir), ..Default::default() };
     loader.modules.insert(merged.name.clone(), merged.clone());
+    loader.module_dirs.insert(merged.name.clone(), dir.to_path_buf());
     loader.discover(&merged.name, Some(dir))?;
     expand_aliased_instances_rec(merged, &loader, &mut HashSet::new())
+}
+
+/// Nearest ancestor of `start` that contains a `.git` entry, the pinned
+/// repository checkout an import may be resolved from.
+fn repository_root(start: &Path) -> Option<PathBuf> {
+    let mut dir = std::path::absolute(start).ok()?;
+    loop {
+        if dir.join(".git").exists() {
+            return Some(dir);
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
+}
+
+/// Resolve `name` from the repository when it is not beside its importer.
+/// Returns `None` when the repository holds no file with that exact name; a
+/// name found in more than one place is an error rather than a choice.
+fn resolve_in_repository(
+    repository: Option<&Path>,
+    name: &str,
+    local: &Path,
+    observer: &mut Option<&mut dyn MigrateObserver>,
+) -> Result<Option<PathBuf>, String> {
+    let Some(repository) = repository else {
+        return Ok(None);
+    };
+    let Some(parent) = local.parent() else {
+        return Ok(None);
+    };
+    if !parent.starts_with(repository) {
+        return Ok(None);
+    }
+    let mut matches = Vec::new();
+    let mut visited = HashSet::new();
+    let mut stack = vec![repository.to_path_buf()];
+    let target = format!("{name}.tla");
+    while let Some(dir) = stack.pop() {
+        // Follow directory symlinks but visit each physical directory once.
+        let Ok(canonical) = std::fs::canonicalize(&dir) else { continue };
+        if !visited.insert(canonical) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::metadata(&path) else { continue };
+            if meta.is_dir() {
+                if entry.file_name() != ".git" {
+                    stack.push(path);
+                }
+            } else if entry.file_name() == target.as_str() {
+                matches.push(path);
+            }
+        }
+    }
+    matches.sort();
+    match matches.len() {
+        0 => Ok(None),
+        1 => {
+            if let Some(obs) = observer.as_deref_mut() {
+                // The importer directory was searched and lacked the module.
+                obs.on_missing_probe(local);
+                // A later copy elsewhere in the repository would make this
+                // resolution ambiguous, a change the manifest cannot see.
+                obs.on_incomplete_observation();
+            }
+            Ok(matches.pop())
+        }
+        _ => {
+            let found: Vec<_> = matches.iter().map(|p| p.display().to_string()).collect();
+            Err(format!(
+                "ambiguous module {name} in {}: {}",
+                repository.display(),
+                found.join(", ")
+            ))
+        }
+    }
 }
 
 fn expand_aliased_instances_rec(
