@@ -1894,3 +1894,48 @@ Next == x' = 1 /\ UNCHANGED {view}
         assert_ends_as_tlc(view, &tla.replace("x' = 1", "x' = 0"), cfg, Tlc::Ok(1));
     }
 }
+
+#[test]
+fn quantified_fairness_uses_the_same_index_for_enabled_and_taken_steps() {
+    let model = r"---- MODULE Marked ----
+EXTENDS Integers
+CONSTANT Ids
+VARIABLES x, done
+vars == <<x, done>>
+Init == x = 0 /\ done = [i \in Ids |-> FALSE]
+Mark(i) == done' = [done EXCEPT ![i] = TRUE] /\ UNCHANGED x
+Next == (\E i \in Ids : Mark(i)) \/ UNCHANGED vars
+Spec == Init /\ [][Next]_vars /\ FAIR
+Live == \A i \in Ids : <>done[i]
+====";
+    let cfg = "CONSTANT Ids = {1, 2}\nSPECIFICATION Spec\nPROPERTY Live\n";
+    for kw in ["WF", "SF"] {
+        for (view, expected) in [
+            ("<<done[i]>>", Tlc::Ok(4)),
+            ("<<done[i], x>>", Tlc::Ok(4)),
+            ("<<done[3-i]>>", Tlc::Liveness),
+        ] {
+            let fair = format!(r"\A i \in Ids : {kw}_{view}(Mark(i))");
+            assert_ends_as_tlc(&fair, &model.replace("FAIR", &fair), cfg, expected);
+        }
+    }
+}
+
+#[test]
+fn fairness_subscripts_in_properties_can_capture_outer_quantifiers() {
+    let tla = r"---- MODULE Indexed ----
+EXTENDS Integers
+VARIABLES x, y
+vars == <<x, y>>
+Init == x = 0 /\ y = 0
+A == y' = (y + 1) % 3 /\ UNCHANGED x
+Next == A \/ (x' = 1 - x /\ UNCHANGED y)
+Spec == Init /\ [][Next]_vars
+Live == \A i \in {1, 2} : (WF_(<<x, i>>)(A) => <>(y = i))
+====";
+    let cfg = "SPECIFICATION Spec\nPROPERTY Live\n";
+    // A keeps x and i. It cannot force a change to either.
+    assert_ends_as_tlc("WF_x", tla, cfg, Tlc::Liveness);
+    let progress = tla.replace("<<x, i>>", "<<y, i>>");
+    assert_ends_as_tlc("WF_y", &progress, cfg, Tlc::Ok(6));
+}

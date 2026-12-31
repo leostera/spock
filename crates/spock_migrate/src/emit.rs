@@ -3574,8 +3574,10 @@ impl<'a> Emitter<'a> {
             }
             ExprKind::Fairness { strong, vars, action, shadowed, instance_guard } => {
                 let direct = shadowed.is_empty() && instance_guard.is_none();
+                let captured = Self::view_captures_binder(vars, tscope);
                 let kw = if *strong { "strongly_fair" } else { "weakly_fair" };
                 if direct
+                    && !captured
                     && let ExprKind::Ident(n) = &action.kind
                     && let Some(sp) = self.op_names.get(n)
                     && self.env.ops.get(n).is_some_and(|s| s.is_action)
@@ -3593,6 +3595,7 @@ impl<'a> Emitter<'a> {
                     // Use the same action and projection for both enabledness
                     // and taken edges, including for actions other than Next.
                     if direct
+                        && !captured
                         && tscope.temporal_vars.is_empty()
                         && self.complete_fair_action(&expanded)
                     {
@@ -3603,7 +3606,9 @@ impl<'a> Emitter<'a> {
                     let view = self.view_expr(vars, tscope);
                     let mut guard_body = if let Some(guard) = instance_guard {
                         replace_standalone_self(&self.explicit_enabled(guard, &scope))
-                    } else if !shadowed.is_empty() || self.projected_action(&expanded, view, tscope)
+                    } else if !shadowed.is_empty()
+                        || (captured && self.complete_fair_action(&expanded))
+                        || self.projected_action(&expanded, view, tscope)
                     {
                         let changing = Expr::new(
                             ExprKind::Stutter {
@@ -16639,6 +16644,18 @@ impl<'a> Emitter<'a> {
         value
     }
 
+    // The model's changes function takes only State. If the projection
+    // uses a quantifier variable, write the fairness formula inside the
+    // quantifier so the witness and the taken step see the same binding.
+    fn view_captures_binder(view: &Expr, scope: &Scope) -> bool {
+        if scope.locals.is_empty() || matches!(view.kind, ExprKind::Ident(_)) {
+            return false;
+        }
+        let mut ids = HashSet::new();
+        free_idents(view, &mut ids);
+        ids.iter().any(|n| scope.locals.contains_key(n))
+    }
+
     fn fairness_changes(&mut self, vars: &Expr, scope: &Scope) -> String {
         let view = self.view_expr(vars, scope);
         if self.full_state_view(view, scope) {
@@ -16754,7 +16771,9 @@ impl<'a> Emitter<'a> {
                 scope.locals.insert(name.to_owned(), to_snake(name));
             }
         }
-        if self.projected_action(&expanded, self.view_expr(&f.vars, &scope), &scope) {
+        if Self::view_captures_binder(&f.vars, &scope)
+            || self.projected_action(&expanded, self.view_expr(&f.vars, &scope), &scope)
+        {
             return true;
         }
         let arms = split_disjuncts(&expanded);
@@ -16808,8 +16827,11 @@ impl<'a> Emitter<'a> {
             matches!(&v.kind, ExprKind::Ident(n) if self.var_set.contains(n.as_str())
                 && !scope.locals.contains_key(n))
         };
+        let bound_view = Self::view_captures_binder(&f.vars, &scope)
+            && self.complete_fair_action(&self.inline_step_action(&f.action, 8));
         if f.instance_guard.is_none()
             && f.shadowed.is_empty()
+            && !bound_view
             && !selector(view)
             && !matches!(&view.kind, ExprKind::TupleLit(xs) if xs.iter().any(selector))
             && !self.constant_fair_view(view, &scope)
@@ -16818,7 +16840,10 @@ impl<'a> Emitter<'a> {
                 "fairness assumption with an unprimed action and a computed view needs explicit successor bindings".into(),
             );
         }
-        if f.instance_guard.is_none() && f.shadowed.is_empty() && self.is_step_pred_expr(&f.action)
+        if f.instance_guard.is_none()
+            && f.shadowed.is_empty()
+            && !bound_view
+            && self.is_step_pred_expr(&f.action)
         {
             // Mixed disjunctions share a single enabledness test. For one
             // projected field each equality or choice determines that test.
