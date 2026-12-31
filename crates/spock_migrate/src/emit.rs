@@ -6688,6 +6688,22 @@ impl<'a> Emitter<'a> {
                 primed_refs(&ld.body, &mut let_primed_refs);
             }
             if !let_primed_refs.is_empty() {
+                // Each arm of an action IF supplies its own bindings. A
+                // sibling UNCHANGED supplies the old value in this arm.
+                let mut unchanged = HashSet::new();
+                for rc in &rest {
+                    if let ExprKind::Prefix(PrefixOp::Unchanged, fields) = &rc.kind {
+                        collect_unchanged_vars(fields, &self.var_set, &mut unchanged);
+                    }
+                }
+                for name in unchanged.intersection(&let_primed_refs) {
+                    if let Some(field) = self.var_names.get(name) {
+                        inner
+                            .primed_locals
+                            .entry(name.clone())
+                            .or_insert_with(|| format!("self.{field}"));
+                    }
+                }
                 for rc in &rest {
                     if let ExprKind::Infix(InfixOp::Eq, lhs, rhs) = &rc.kind
                         && let ExprKind::Postfix(PostfixOp::Prime, inner_v) = &lhs.kind
@@ -16607,6 +16623,19 @@ impl<'a> Emitter<'a> {
                 free_idents(&def.body, &mut live);
             }
         }
+        // An alias of a state variable denotes an expression, not a snapshot.
+        // Resolve primed aliases before scheduling dependent assignments so
+        // that alias' reads the same successor field as the variable itself.
+        let mut primed = HashSet::new();
+        primed_refs(body, &mut primed);
+        for def in defs.iter().rev().filter(|d| d.params.is_empty()) {
+            primed_refs(&def.body, &mut primed);
+            if primed.contains(&def.name)
+                && let ExprKind::Ident(name) = &def.body.kind
+            {
+                primed.insert(name.clone());
+            }
+        }
         let mut eager = Vec::new();
         let mut lazy = HashMap::new();
         for def in defs.iter().filter(|d| d.params.is_empty() && live.contains(&d.name)) {
@@ -16647,7 +16676,10 @@ impl<'a> Emitter<'a> {
                             && !defs.iter().any(|d| d.name == key || d.name == map)
                     })
                 });
-            if (partial_read && !already_read)
+            let primed_alias = primed.contains(&def.name)
+                && matches!(&def.body.kind, ExprKind::Ident(n) if self.var_set.contains(n.as_str()));
+            if primed_alias
+                || (partial_read && !already_read)
                 || refs.iter().any(|name| lazy.contains_key(name))
                 || self.expr_may_choose(&def.body, 0)
             {
