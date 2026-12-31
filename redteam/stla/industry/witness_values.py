@@ -523,7 +523,13 @@ class Schema:
         # No decoding of arbitrary None values: demand a single named
         # sentinel and a bare self-binding. Records and quoted enum
         # labels are disjoint from bare atoms by construction.
-        if inner[0] not in ("atom", "record", "enum", "Int", "String") or self.migration.count("sentinel name:") != 1:
+        atom_type = inner
+        if inner[0] == "mixed":
+            alternatives = list(inner[1].values())
+            if sorted(t[0] for t in alternatives) != ["atom", "record"]:
+                raise Unsupported
+            atom_type = next(t for t in alternatives if t[0] == "atom")
+        if atom_type[0] not in ("atom", "record", "enum", "Int", "String") or self.migration.count("sentinel name:") != 1:
             raise Unsupported
         label = re.search(
             rf"^  - sentinel collapse: lowered None sentinel to Option<T>\n"
@@ -531,7 +537,7 @@ class Schema:
         )
         if not label or self.migration.count("sentinel collapse:") != 1:
             raise Unsupported
-        if inner[0] == "atom" and label[1] in inner[1]:
+        if atom_type[0] == "atom" and label[1] in atom_type[1]:
             raise Unsupported
         self.require_identity(label[1])
         return ("optional", inner, label[1])
@@ -925,6 +931,91 @@ class Schema:
         labels = {key: "type" if key == "kind" else key for key in fields}
         return ("shapes", records, ("record", name, fields), allowed, labels)
 
+    def _labels_for(self, name):
+        lines = re.findall(r"^  - variant labels: (.+)$", self.migration, re.M)
+        if len(lines) != 1:
+            raise Unsupported
+        records = json.loads(lines[0])
+        if not isinstance(records, list) or any(
+            not isinstance(row, list) or len(row) != 3 for row in records
+        ):
+            raise Unsupported
+        return [(ctor, descriptor) for ty, ctor, descriptor in records if ty == name]
+
+    def record_and_atom(self, name, record, domain):
+        """Require disjoint record and bare-atom alternatives and both original shapes."""
+        if self._labels_for(name) != [("V" + record, None), ("V" + domain, None)]:
+            raise Unsupported
+        atoms = self.atoms(domain)
+        fields = self.fields(record)
+        if not isinstance(atoms, frozenset) or not fields or not self.snake:
+            raise Unsupported
+        member = rf"({IDENT})\s*\|->\s*{IDENT}"
+        shape = rf"\[\s*{member}(?:\s*,\s*{member})*\s*\]"
+        records = re.finditer(shape, _module_body(self.source) or "")
+        if not any(re.findall(member, rec[0]) == list(fields) for rec in records):
+            raise Unsupported
+        return ("mixed", {"V" + record: ("record", record, fields),
+                          "V" + domain: ("atom", atoms)})
+
+    def literal_messages(self, name):
+        """Authenticate every constructor against literal type tags in a pinned dependency."""
+        body = _module_body(self.extension) or ""
+        tagged = r'\[\s*type\s*\|->\s*"([a-z][a-z0-9_]*)"'
+        # Small grammar for field selections, indexing and simple calls,
+        # so a comma inside a function call cannot create a record field.
+        value = rf"{IDENT}(?:\.{IDENT}|\[{IDENT}\])*(?:\s*\+\s*(?:{IDENT}|\d+))?"
+        call = rf"{IDENT}\({value}(?:,\s*{value})*\)"
+        member = rf",\s*({IDENT})\s*\|->\s*(?:{call}|{value})"
+        shapes = {}
+        records = list(re.finditer(rf"{tagged}(?:{member})+\s*\]", body))
+        if not records or len(records) != len(re.findall(r"\[\s*type\s*\|->", body)):
+            raise Unsupported
+        for rec in records:
+            keys = re.findall(member, rec[0])
+            if shapes.setdefault(rec[1], keys) != keys:
+                raise Unsupported
+        declaration = re.search(rf"^type {name} =\n(.*?)\n\n", self.code, re.M | re.S)
+        if not declaration or not self.snake:
+            raise Unsupported
+        src = Reader(declaration[1])
+        variants, fields, labels = {}, {"kind": ("String",)}, {"kind": "type"}
+        metadata = []
+        while src.take("|"):
+            ctor = src.read(IDENT)
+            tags = [tag for tag in shapes if _constructor(tag) == ctor]
+            if len(tags) != 1 or ctor in variants:
+                raise Unsupported
+            tag = tags[0]
+            src.require("{")
+            payload = {}
+            for raw in shapes[tag]:
+                if payload:
+                    src.require(",")
+                key = src.read(IDENT)
+                if (key != self.snake(raw) or key in payload or key == "kind"
+                        or labels.setdefault(key, raw) != raw):
+                    raise Unsupported
+                src.require(":")
+                ty = self.type(src)
+                prior = fields.setdefault(key, ty)
+                # A destination may be optional only on one constructor.
+                # JSON is still validated against that constructor's own
+                # type. Both print the same bare atoms on present values.
+                if prior != ty:
+                    if ty[0] == "optional" and ty[1] == prior and prior[0] == "atom":
+                        fields[key] = ty
+                    elif prior[0] != "optional" or prior[1] != ty or ty[0] != "atom":
+                        raise Unsupported
+                payload[key] = ty
+            src.require("}")
+            variants[ctor] = (tag, ("record", ctor, payload))
+            metadata.append((ctor, ["type", tag, shapes[tag]]))
+        src.done()
+        if len(variants) != len(shapes) or metadata != self._labels_for(name):
+            raise Unsupported
+        return ("tagged", variants, ("record", name, fields), labels)
+
     def record_sum(self, name, field):
         # Erase only the importer's VRecord { val: Record } wrapper, with
         # the same source record keys and generated field types on every arm.
@@ -933,6 +1024,10 @@ class Schema:
         )) != 1:
             raise Unsupported
         self.active.add(name)
+        if self.extension and not self.finite and name == "Msg":
+            result = self.literal_messages(name)
+            self.active.remove(name)
+            return result
         definitions = re.findall(
             rf"^type {name} =\n((?:[ \t]+\|[^\n]+\n)+)\n", self.code, re.MULTILINE
         )
@@ -958,7 +1053,13 @@ class Schema:
                 r"    \| VStr \{ val: String \}\n"
                 rf"    \| V({IDENT}) \{{ val: \1 \}}\n", definitions[0],
             )
-            if definitions[0] == "    | VInt { val: Int }\n    | VStr { val: String }\n":
+            record_atom = re.fullmatch(
+                r"    \| V(Rec[0-9]+) \{ val: \1 \}\n"
+                rf"    \| V({IDENT}) \{{ val: \2 \}}\n", definitions[0],
+            )
+            if self.extension and not self.finite and record_atom:
+                result = self.record_and_atom(name, *record_atom.groups())
+            elif definitions[0] == "    | VInt { val: Int }\n    | VStr { val: String }\n":
                 result = self.mixed_value(name, definitions[0])
             elif scalar:
                 domain = scalar[1]
@@ -1229,7 +1330,8 @@ class PrintedValue(Reader):
                     return self.parse(variant)
             raise Unsupported
         if kind == "tagged":
-            self.names.setdefault(ty[2][1], {k: ty[3] if k == "kind" else k for k in ty[2][2]})
+            labels = ty[3] if isinstance(ty[3], dict) else {k: ty[3] if k == "kind" else k for k in ty[2][2]}
+            self.names.setdefault(ty[2][1], labels)
             return self.parse(ty[2])
         if kind == "shapes":
             self.names.setdefault(ty[2][1], ty[4])
