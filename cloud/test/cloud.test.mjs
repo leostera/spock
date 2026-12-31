@@ -8333,5 +8333,122 @@ test t {
     });
   });
   });
+
+  describe("GitHub OAuth per-host redirect_uri", () => {
+    for (const host of ["cloud.spocklang.dev", "spock-cloud.leostera.dev"]) {
+      it(`sets and exchanges matching redirect_uri for https://${host}`, async () => {
+        await withWorkerModule(async (mod) => {
+          const expectedRedirectUri = `https://${host}/auth/github/callback`;
+          const { tables } = makeStorageTables();
+          const portalEnv = {
+            SPOCK_PUBLIC_PORTAL: "1",
+            GITHUB_APP_CLIENT_ID: "Iv23testclientid",
+            GITHUB_APP_CLIENT_SECRET: "gh-secret-test",
+            __tables: tables,
+          };
+
+          // 1. Login redirect includes matching redirect_uri and sets state cookie
+          const loginRes = await mod.publicApp.fetch(
+            new Request(`https://${host}/auth/github?next=%2Frepos`),
+            portalEnv,
+            { waitUntil() {} },
+          );
+          assert.equal(loginRes.status, 302);
+          const loc = new URL(loginRes.headers.get("location"));
+          assert.equal(loc.origin + loc.pathname, "https://github.com/login/oauth/authorize");
+          assert.equal(loc.searchParams.get("client_id"), "Iv23testclientid");
+          assert.equal(loc.searchParams.get("redirect_uri"), expectedRedirectUri);
+          const state = loc.searchParams.get("state");
+          assert.ok(state && state.length >= 16);
+
+          // 2. Callback passes the exact same redirect_uri to GitHub token exchange
+          const origFetch = globalThis.fetch;
+          let capturedTokenBody = null;
+          globalThis.fetch = async (url, init) => {
+            const u = String(url);
+            if (u === "https://github.com/login/oauth/access_token") {
+              capturedTokenBody = JSON.parse(String(init?.body ?? "{}"));
+              return new Response(JSON.stringify({ access_token: "ghu_test_tok" }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              });
+            }
+            if (u === "https://api.github.com/user") {
+              return new Response(JSON.stringify({ id: 42, login: "octocat" }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              });
+            }
+            if (u.startsWith("https://api.github.com/user/repos")) {
+              return new Response(JSON.stringify([]), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              });
+            }
+            throw new Error(`unexpected fetch: ${u}`);
+          };
+          try {
+            const cbRes = await mod.publicApp.fetch(
+              new Request(`https://${host}/auth/github/callback?code=gh-code-123&state=${state}`, {
+                headers: {
+                  cookie: `spock_gh_oauth_state=${state}; spock_gh_next=%2Frepos`,
+                },
+              }),
+              portalEnv,
+              { waitUntil() {} },
+            );
+            assert.equal(cbRes.status, 302);
+            assert.equal(cbRes.headers.get("location"), "/repos");
+            assert.deepEqual(capturedTokenBody, {
+              client_id: "Iv23testclientid",
+              client_secret: "gh-secret-test",
+              code: "gh-code-123",
+              redirect_uri: expectedRedirectUri,
+            });
+          } finally {
+            globalThis.fetch = origFetch;
+          }
+        });
+      });
+    }
+
+    it("omits redirect_uri for untrusted hosts (host-header injection defense) and preserves localhost dev", async () => {
+      await withWorkerModule(async (mod) => {
+        const portalEnv = {
+          SPOCK_PUBLIC_PORTAL: "1",
+          GITHUB_APP_CLIENT_ID: "Iv23testclientid",
+          GITHUB_APP_CLIENT_SECRET: "gh-secret-test",
+        };
+
+        const evilRes = await mod.publicApp.fetch(
+          new Request("https://evil.example/auth/github?next=%2F"),
+          portalEnv,
+          { waitUntil() {} },
+        );
+        assert.equal(evilRes.status, 302);
+        const evilLoc = new URL(evilRes.headers.get("location"));
+        assert.equal(evilLoc.searchParams.get("redirect_uri"), null);
+
+        const httpSpoofRes = await mod.publicApp.fetch(
+          new Request("http://cloud.spocklang.dev/auth/github?next=%2F"),
+          portalEnv,
+          { waitUntil() {} },
+        );
+        assert.equal(httpSpoofRes.status, 302);
+        assert.equal(new URL(httpSpoofRes.headers.get("location")).searchParams.get("redirect_uri"), null);
+
+        const localRes = await mod.publicApp.fetch(
+          new Request("http://localhost:5173/auth/github?next=%2F"),
+          portalEnv,
+          { waitUntil() {} },
+        );
+        assert.equal(localRes.status, 302);
+        assert.equal(
+          new URL(localRes.headers.get("location")).searchParams.get("redirect_uri"),
+          "http://localhost:5173/auth/github/callback",
+        );
+      });
+    });
+  });
 });
 

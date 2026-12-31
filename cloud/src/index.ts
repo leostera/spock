@@ -2218,6 +2218,25 @@ portalApi.get("/config", async (c) => {
   });
 });
 
+const GITHUB_OAUTH_ALLOWED_HOSTS = new Set([
+  "cloud.spocklang.dev",
+  "spock-cloud.leostera.dev",
+]);
+
+function resolveGithubOAuthRedirectUri(url: URL): string | undefined {
+  const host = url.hostname.toLowerCase();
+  if (url.protocol === "https:" && GITHUB_OAUTH_ALLOWED_HOSTS.has(host)) {
+    return `https://${host}/auth/github/callback`;
+  }
+  if (
+    (url.protocol === "http:" || url.protocol === "https:") &&
+    (host === "localhost" || host === "127.0.0.1" || host === "[::1]")
+  ) {
+    return `${url.origin}/auth/github/callback`;
+  }
+  return undefined;
+}
+
 function handleGithubLogin(c: AppContext) {
   const clientId = c.env.GITHUB_APP_CLIENT_ID?.trim();
   const url = new URL(c.req.url);
@@ -2229,6 +2248,10 @@ function handleGithubLogin(c: AppContext) {
   const state = crypto.randomUUID().replace(/-/g, "");
   const authUrl = new URL("https://github.com/login/oauth/authorize");
   authUrl.searchParams.set("client_id", clientId);
+  const redirectUri = resolveGithubOAuthRedirectUri(url);
+  if (redirectUri) {
+    authUrl.searchParams.set("redirect_uri", redirectUri);
+  }
   authUrl.searchParams.set("state", state);
 
   const res = c.redirect(authUrl.toString(), 302);
@@ -2253,8 +2276,10 @@ async function handleGithubCallback(c: AppContext) {
   if (!clientId || !clientSecret) {
     return c.redirect(`${home}?auth_error=github_oauth_not_configured`, 302);
   }
+  const redirectUri =
+    url.pathname === "/auth/github/callback" ? resolveGithubOAuthRedirectUri(url) : undefined;
   try {
-    const { accessToken } = await exchangeGithubOAuthCode(clientId, clientSecret, code);
+    const { accessToken } = await exchangeGithubOAuthCode(clientId, clientSecret, code, redirectUri);
     const [ghUser, maintainedRepos] = await Promise.all([
       fetchGithubOAuthUser(accessToken),
       fetchGithubUserMaintainedRepos(accessToken),
