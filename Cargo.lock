@@ -3143,6 +3143,7 @@ dependencies = [
  "spock_cache",
  "spock_check",
  "spock_diff",
+ "spock_dst_wasm",
  "spock_engine",
  "spock_gpu",
  "spock_ir",
@@ -3210,6 +3211,27 @@ dependencies = [
  "spock_syntax",
  "spock_types",
  "tempfile",
+]
+
+[[package]]
+name = "spock_dst_wasm"
+version = "0.21.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "flate2",
+ "http-body-util",
+ "hyper",
+ "rand_core 0.6.4",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "wasmtime",
+ "wasmtime-wasi",
+ "wasmtime-wasi-http",
 ]
 
 [[package]]

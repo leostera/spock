@@ -91,7 +91,7 @@ pub fn run(args: XArgs) -> ExitCode {
             }
         }
         XCmd::Memory { json } => run_memory(json),
-        XCmd::DstWasm { args } => match crate::dst_wasm::run(args) {
+        XCmd::DstWasm { args } => match spock_dst_wasm::run(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("spock dst-wasm: {err:#}");

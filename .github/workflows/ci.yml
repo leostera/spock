@@ -276,13 +276,10 @@ jobs:
           name: spock-linux-x64
           path: ${{ runner.temp }}/spock-bin
       - run: bun .github/scripts/release-ci.ts bootstrap-gc
-      - name: Check and build spock-dst-wasm host
-        working-directory: dst/spock-dst-wasm
+      - name: Build spock-dst-wasm host
         run: |
           set -euo pipefail
-          cargo fmt --check
-          cargo clippy --all-targets --locked -- -D warnings
-          cargo gc build --release --locked
+          cargo gc build --release --locked -p spock_dst_wasm --bin spock-dst-wasm
           mkdir -p "$RUNNER_TEMP/dst-bin"
           cp target/release/spock-dst-wasm "$RUNNER_TEMP/dst-bin/spock-dst-wasm"
           chmod +x "$RUNNER_TEMP/dst-bin/spock-dst-wasm"

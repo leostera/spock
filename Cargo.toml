@@ -13,6 +13,7 @@ repository = "https://github.com/leostera/spock"
 spock_cache = { path = "crates/spock_cache", version = "0.21" }
 spock_check = { path = "crates/spock_check", version = "0.21" }
 spock_diff = { path = "crates/spock_diff", version = "0.21" }
+spock_dst_wasm = { path = "crates/spock_dst_wasm", version = "0.21" }
 spock_engine = { path = "crates/spock_engine", version = "0.21" }
 spock_gpu = { path = "crates/spock_gpu", version = "0.21" }
 spock_ir = { path = "crates/spock_ir", version = "0.21" }

@@ -222,7 +222,7 @@ jobs:
           done
           node npm/e2e/run.mjs --pin-actions --cli target/release-ci/npm-tarballs/spock-cli.tgz --matcher target/release-ci/npm-tarballs/vitest-spock.tgz
       - name: Prepare and verify every Cargo package before OIDC credentials
-        run: cargo gc package --workspace --exclude spock_oracle --exclude spock_wasm --locked
+        run: cargo gc package --workspace --exclude spock_oracle --exclude spock_wasm --exclude spock_dst_wasm --locked
       - name: Freeze complete tested file inventory
         shell: bash
         env:
@@ -281,7 +281,7 @@ jobs:
         run: bun .github/scripts/release-ci.ts reconcile --manifest target/release-ci/manifest.json
       - name: Warm and verify clean Cargo packages before short-lived credentials
         run: |
-          cargo gc package --workspace --exclude spock_oracle --exclude spock_wasm --locked
+          cargo gc package --workspace --exclude spock_oracle --exclude spock_wasm --exclude spock_dst_wasm --locked
           bun .github/scripts/release-ci.ts cargo-packages --manifest target/release-ci/manifest.json
       # Token minted only after all build/stage/test checks. Action revokes on job exit.
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1

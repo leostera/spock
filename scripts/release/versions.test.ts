@@ -13,7 +13,7 @@ const paths = [
   "docs/install.md", "docs/bug_hunting.md", "docs/migration.md", "formal/TypedTLA/README.md", "paper/README.md",
   "crates/spock_trace/README.md", "crates/tear_spock/README.md", "examples/README.md", "specs/README.md", "plugins/README.md",
   "npm/spock-cli/package.json", "plugins/npm/vitest-spock/package.json", "plugins/npm/tear-spock/package.json",
-  "cloud/package.json", "cloud/package-lock.json", "dst/spock-dst-wasm/Cargo.toml", "dst/spock-dst-wasm/Cargo.lock",
+  "cloud/package.json", "cloud/package-lock.json",
   "npm/spock-cli/README.md", "plugins/npm/vitest-spock/README.md", "plugins/npm/tear-spock/README.md",
   "sites/spock.leostera.dev/src/landing.ts", "sites/spock.leostera.dev/src/book/chapters/ch8.ts", ...SITE_PROMOTION_PATHS,
   ...["npm/e2e/consumer", "examples/reset-cause", "examples/write-options"].flatMap(dir => [`${dir}/package.json`, `${dir}/package-lock.json`]),
@@ -64,16 +64,6 @@ function normalizeCoreFixture(root: string): void {
       .replace(/(^  "name": "spock-cloud",\r?\n  "version": ")[^"]+(")/m, "$10.13.0$2")
       .replace(/(^      "name": "spock-cloud",\r?\n      "version": ")[^"]+(")/m, "$10.13.0$2"),
   );
-  write(
-    root,
-    "dst/spock-dst-wasm/Cargo.toml",
-    read(root, "dst/spock-dst-wasm/Cargo.toml").replace(/(^name = "spock-dst-wasm"\r?\nversion = ")[^"]+(")/m, "$10.13.0$2"),
-  );
-  write(
-    root,
-    "dst/spock-dst-wasm/Cargo.lock",
-    read(root, "dst/spock-dst-wasm/Cargo.lock").replace(/(^name = "spock-dst-wasm"\r?\nversion = ")[^"]+(")/m, "$10.13.0$2"),
-  );
   // Live docs and site carry whatever release is current; the fixture's are pinned to 0.14.0.
   for (const field of DOC_FIELDS) {
     write(root, field.path, read(root, field.path).replace(field.pattern,
@@ -120,23 +110,23 @@ describe("coordinated release version plans", () => {
     expect(edits.map(edit => edit.path).sort()).toEqual([
       "Cargo.toml", "Cargo.lock", "CITATION.cff",
       "cloud/package.json", "cloud/package-lock.json",
-      "dst/spock-dst-wasm/Cargo.toml", "dst/spock-dst-wasm/Cargo.lock",
       "npm/spock-cli/package.json", "plugins/npm/vitest-spock/package.json", "plugins/npm/tear-spock/package.json",
     ].sort());
     expect(edits.every(edit => !edit.path.startsWith("/") && edit.before !== edit.after)).toBe(true);
     expect(new Set(edits.map(edit => edit.path)).size).toBe(edits.length);
   });
 
-  test("updates all 18 source-less lock packages, including unpublished oracle and wasm", () => {
+  test("updates all 19 source-less lock packages, including unpublished oracle, wasm, and dst-wasm", () => {
     const root = fixture();
     const original = Bun.TOML.parse(read(root, "Cargo.lock")) as { package: Record<string, unknown>[] };
     apply(root, planVersionEdits(root, "0.14.0", "2026-12-08"));
     const lock = Bun.TOML.parse(read(root, "Cargo.lock")) as { package: Record<string, unknown>[] };
     const workspace = lock.package.filter(pkg => pkg.source === undefined);
-    expect(workspace).toHaveLength(18);
+    expect(workspace).toHaveLength(19);
     expect(workspace.map(pkg => pkg.name)).toContain("spock_diff");
     expect(workspace.map(pkg => pkg.name)).toContain("spock_oracle");
     expect(workspace.map(pkg => pkg.name)).toContain("spock_wasm");
+    expect(workspace.map(pkg => pkg.name)).toContain("spock_dst_wasm");
     expect(workspace.every(pkg => pkg.version === "0.14.0")).toBe(true);
     expect(lock.package.filter(pkg => pkg.source !== undefined)).toEqual(original.package.filter(pkg => pkg.source !== undefined));
     expect(read(root, "CITATION.cff")).toContain('version: "0.14.0"');
@@ -145,8 +135,8 @@ describe("coordinated release version plans", () => {
     const cloudLock = JSON.parse(read(root, "cloud/package-lock.json"));
     expect(cloudLock.version).toBe("0.14.0");
     expect(cloudLock.packages[""].version).toBe("0.14.0");
-    expect(read(root, "dst/spock-dst-wasm/Cargo.toml")).toContain("name = \"spock-dst-wasm\"\nversion = \"0.14.0\"");
-    expect(read(root, "dst/spock-dst-wasm/Cargo.lock")).toContain("name = \"spock-dst-wasm\"\nversion = \"0.14.0\"");
+    expect(read(root, "crates/spock_dst_wasm/Cargo.toml")).toContain("name = \"spock_dst_wasm\"");
+    expect(read(root, "crates/spock_dst_wasm/Cargo.toml")).toContain("version.workspace = true");
     checkVersions(root, "0.14.0");
     expect(planVersionEdits(root, "0.14.0", "2026-12-08")).toEqual([]);
   });

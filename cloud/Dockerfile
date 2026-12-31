@@ -28,18 +28,9 @@ RUN --mount=type=cache,id=spock-cargo-registry,sharing=shared,target=/usr/local/
     --mount=type=cache,id=spock-cli-target,target=/src/target \
     cargo build --release --locked -p spock-cli --bin spock \
  && cp target/release/spock /usr/local/bin/spock \
- && strip /usr/local/bin/spock
-
-FROM builder-base AS builder-dst
-
-COPY dst/spock-dst-wasm ./dst/spock-dst-wasm
-
-RUN --mount=type=cache,id=spock-cargo-registry,sharing=shared,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=spock-cargo-git,sharing=shared,target=/usr/local/cargo/git \
-    --mount=type=cache,id=spock-dst-target,target=/src/dst/spock-dst-wasm/target \
-    cargo build --release --locked --manifest-path dst/spock-dst-wasm/Cargo.toml \
- && cp dst/spock-dst-wasm/target/release/spock-dst-wasm /usr/local/bin/spock-dst-wasm \
- && strip /usr/local/bin/spock-dst-wasm
+ && cargo build --release --locked -p spock_dst_wasm --bin spock-dst-wasm \
+ && cp target/release/spock-dst-wasm /usr/local/bin/spock-dst-wasm \
+ && strip /usr/local/bin/spock /usr/local/bin/spock-dst-wasm
 
 FROM node:22-bookworm-slim AS runtime
 
@@ -61,7 +52,7 @@ RUN useradd --system --uid 10001 --create-home spock \
  && chmod 0755 /run/lock
 
 COPY --from=builder-cli /usr/local/bin/spock /usr/local/bin/spock
-COPY --from=builder-dst /usr/local/bin/spock-dst-wasm /usr/local/bin/spock-dst-wasm
+COPY --from=builder-cli /usr/local/bin/spock-dst-wasm /usr/local/bin/spock-dst-wasm
 COPY --chmod=0644 cloud/runner/server.mjs /opt/spock-runner/server.mjs
 
 # Controller runs as root solely to drop privileges to unprivileged `sandbox` (10003:10003)

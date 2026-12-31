@@ -5919,7 +5919,7 @@ describe("Round-2 Control Plane & Storage regressions (R2-BE-* & R2-CLI-*)", () 
     assert.match(exportsSection, /CampaignAgent:\s*exports\.durableObject\(\{\s*storage:\s*"sqlite"\s*\}\)/);
     assert.match(exportsSection, /EventHub:\s*exports\.durableObject\(\{\s*storage:\s*"sqlite"\s*\}\)/);
 
-    // R3-BRG-13: cloud/package.json, package-lock.json, and dst/spock-dst-wasm stay in lockstep with workspace Cargo.toml
+    // R3-BRG-13: cloud/package.json, package-lock.json, and the workspace crates stay in lockstep with workspace Cargo.toml
     const repoRoot = resolve(cloudRoot, "..");
     const rootCargo = readFileSync(join(repoRoot, "Cargo.toml"), "utf8");
     const wsVersionMatch = /\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"/m.exec(rootCargo);
@@ -5930,8 +5930,11 @@ describe("Round-2 Control Plane & Storage regressions (R2-BE-* & R2-CLI-*)", () 
     const pkgLock = JSON.parse(readFileSync(join(cloudRoot, "package-lock.json"), "utf8"));
     assert.equal(pkgLock.version, workspaceVersion);
     assert.equal(pkgLock.packages[""].version, workspaceVersion);
-    const dstCargo = readFileSync(join(repoRoot, "dst", "spock-dst-wasm", "Cargo.toml"), "utf8");
-    assert.match(dstCargo, new RegExp(`^name = "spock-dst-wasm"\r?\nversion = "${workspaceVersion.replace(/\./g, "\\.")}"$`, "m"));
+    const dstCargo = readFileSync(join(repoRoot, "crates", "spock_dst_wasm", "Cargo.toml"), "utf8");
+    assert.match(dstCargo, /^name = "spock_dst_wasm"$/m);
+    assert.match(dstCargo, /^version\.workspace = true$/m);
+    const dstLock = readFileSync(join(repoRoot, "Cargo.lock"), "utf8");
+    assert.match(dstLock, new RegExp(`^name = "spock_dst_wasm"\nversion = "${workspaceVersion.replace(/\./g, "\\.")}"$`, "m"));
   });
 
   it("R3-BRG-08, R3-BRG-09, R3-BRG-14: worker entry_bins Tier-1 bypass guard, auto_symmetry/max_memory validation & forwarding, unsafe seed integer rejection", async () => {

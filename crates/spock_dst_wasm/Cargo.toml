@@ -1,10 +1,20 @@
-[workspace]
-
 [package]
-name = "spock-dst-wasm"
-version = "0.21.0"
-edition = "2024"
+name = "spock_dst_wasm"
 description = "Universal deterministic WASI sandbox host with VFS, virtual net, snapshots, and host crypto for spock test (mode = dst)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "spock_dst_wasm"
+path = "src/lib.rs"
+
+[[bin]]
+name = "spock-dst-wasm"
+path = "src/bin/spock-dst-wasm.rs"
 
 [dependencies]
 anyhow = "1"
@@ -14,13 +24,13 @@ http-body-util = "0.1"
 hyper = "1"
 rand_core = "0.6"
 rusqlite = { version = "0.43", features = ["bundled", "functions", "backup"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.10"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 wasmtime = { version = "29", default-features = false, features = ["cranelift", "runtime", "component-model", "async"] }
 wasmtime-wasi = "29"
 wasmtime-wasi-http = "29"
 
-[profile.release]
-opt-level = 3
+[dev-dependencies]
+tempfile = { workspace = true }

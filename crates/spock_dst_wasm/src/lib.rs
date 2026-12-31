@@ -37,7 +37,7 @@ use wasmtime::{
     Caller, Config, Engine, InstancePre, Linker, Module, Store, StoreLimits, StoreLimitsBuilder,
 };
 
-use self::{
+use crate::{
     ctl::{CTL_DEV_FD, CTL_DEV_PATH, CtlState, ctl_read, ctl_write},
     net::VirtualNet,
     snapshot::SnapshotRunner,
@@ -2435,10 +2435,19 @@ fn default_steps() -> u64 {
 }
 
 pub fn run(argv: Vec<String>) -> Result<()> {
+    run_with_program("spock x dst-wasm", argv)
+}
+
+/// Entry point for the standalone `spock-dst-wasm` binary.
+pub fn run_standalone(argv: Vec<String>) -> Result<()> {
+    run_with_program("spock-dst-wasm", argv)
+}
+
+fn run_with_program(program: &str, argv: Vec<String>) -> Result<()> {
     let disable_host_flags = host_flags_disabled();
     if argv.is_empty() || (!disable_host_flags && (argv[0] == "--help" || argv[0] == "-h")) {
         eprintln!(
-            "Usage:\n  spock x dst-wasm <MODULE.wasm> [GUEST_ARGS...]          (spock test worker mode)\n  spock x dst-wasm --bench <MODULE.wasm> <SEEDS> [STEPS]  (standalone benchmark)"
+            "Usage:\n  {program} <MODULE.wasm> [GUEST_ARGS...]          (spock test worker mode)\n  {program} --bench <MODULE.wasm> <SEEDS> [STEPS]  (standalone benchmark)"
         );
         return Ok(());
     }

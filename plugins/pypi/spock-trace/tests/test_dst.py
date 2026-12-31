@@ -31,7 +31,7 @@ from spock_trace.dst import (
 
 
 class _FakeCtlServer:
-    """In-memory mock of `/dev/spock_ctl` mirroring `dst/spock-dst-wasm/src/ctl.rs`."""
+    """In-memory mock of `/dev/spock_ctl` mirroring `crates/spock_dst_wasm/src/ctl.rs`."""
 
     def __init__(self) -> None:
         self.requests: list[dict[str, Any]] = []

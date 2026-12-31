@@ -9,7 +9,7 @@ export interface VersionEdit {
   after: string;
 }
 
-const UNPUBLISHED: readonly string[] = ["spock_oracle", "spock_wasm"];
+const UNPUBLISHED: readonly string[] = ["spock_oracle", "spock_wasm", "spock_dst_wasm"];
 const MEMBERS: readonly string[] = [...CRATES, ...UNPUBLISHED];
 const DEPENDENCY_KINDS = ["dependencies", "dev-dependencies", "build-dependencies"];
 function read(root: string, path: string): string {
@@ -202,23 +202,7 @@ function planCloud(root: string, current: string, next: string): FilePlan[] {
   changeField(lockFile, /(^  "name": "spock-cloud",\r?\n  "version": ")([^"]+)(")/gm, current, next);
   changeField(lockFile, /(^      "name": "spock-cloud",\r?\n      "version": ")([^"]+)(")/gm, current, next);
 
-  const dstCargo = new FilePlan(root, "dst/spock-dst-wasm/Cargo.toml");
-  const dstDoc = toml(dstCargo.before, dstCargo.path);
-  const dstPkg = object(dstDoc.package, dstCargo.path);
-  requireThat(dstPkg.name === "spock-dst-wasm" && dstPkg.version === current, `${dstCargo.path}: dst package identity/version differs`);
-  changeField(dstCargo, /(^name = "spock-dst-wasm"\r?\nversion = ")([^"]+)(")/gm, current, next);
-
-  const dstLock = new FilePlan(root, "dst/spock-dst-wasm/Cargo.lock");
-  const dstLockPackages = toml(dstLock.before, dstLock.path).package;
-  requireThat(Array.isArray(dstLockPackages), `${dstLock.path}: missing packages`);
-  const dstLocal = dstLockPackages.map(raw => object(raw, "dst lock package")).filter(entry => entry.source === undefined);
-  requireThat(
-    dstLocal.length === 1 && dstLocal[0]!.name === "spock-dst-wasm" && dstLocal[0]!.version === current,
-    `${dstLock.path}: wrong source-less spock-dst-wasm version`,
-  );
-  changeField(dstLock, /(^name = "spock-dst-wasm"\r?\nversion = ")([^"]+)(")/gm, current, next);
-
-  return [pkgFile, lockFile, dstCargo, dstLock];
+  return [pkgFile, lockFile];
 }
 
 function planCitation(root: string, current: string, next: string, date: string): FilePlan {
