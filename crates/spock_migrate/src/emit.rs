@@ -8,6 +8,7 @@ mod guard_order;
 mod init_fields;
 mod model_types;
 mod record_scopes;
+mod record_variants;
 mod recursive_maps;
 mod singleton_maps;
 
@@ -271,6 +272,11 @@ pub(super) fn emit_configured(
         if let Some(retry) = record_scopes::retry(&selected, cfg, opts) {
             return retry;
         }
+    }
+    if !output.typecheck_errors.is_empty()
+        && let Some(retry) = record_variants::retry(&selected, cfg, opts)
+    {
+        return retry;
     }
     output
 }
