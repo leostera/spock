@@ -3,7 +3,7 @@
 // - KeystoneDB (self-splitting SQLite Durable Object storage + live runner config)
 // - EventHub (Hibernatable WebSocket Durable Object for real-time UI updates)
 // - Static Assets (React + @cloudflare/kumo SPA)
-// - Custom domain via `SPOCK_DOMAIN` env var (workersDev: false, previewUrls: false)
+// - Custom domains via comma-separated `SPOCK_DOMAIN` env var (workersDev: false, previewUrls: false)
 import { bindings, defineConfig, defineContainer, exports, triggers } from "cf/config";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 import pkg from "./package.json" with { type: "json" };
@@ -55,7 +55,10 @@ const spockVerifierContainer = NO_CONTAINERS
 
 export default defineConfig(({ mode }) => {
   const local = mode === "development";
-  const domain = process.env.SPOCK_DOMAIN?.trim();
+  const domains = (process.env.SPOCK_DOMAIN ?? "")
+    .split(",")
+    .map((d) => d.trim())
+    .filter(Boolean);
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
   return {
     ...(accountId ? { accountId } : {}),
@@ -66,7 +69,7 @@ export default defineConfig(({ mode }) => {
       compatibilityFlags: ["nodejs_compat"],
       workersDev: false,
       previewUrls: false,
-      domains: !local && domain ? [domain] : [],
+      domains: local ? [] : domains,
       triggers: [triggers.scheduled({ schedule: "0 */6 * * *" })],
       assets: {
         notFoundHandling: "single-page-application",
