@@ -6038,8 +6038,27 @@ fn infer_expr(
             }
             solver.fresh()
         }
-        ExprKind::RecordSet(_) => {
-            Ty::Set(Box::new(type_from_set_expr(expr, "rec", defs, env, solver)))
+        ExprKind::RecordSet(fields) => {
+            let ty = type_from_set_expr(expr, "rec", defs, env, solver);
+            // In UNION {[proc : {p}, ...] : p \in Proc}, a static domain
+            // lookup cannot see p. Propagate the surrounding binder type
+            // without replacing the singleton domain by all of Proc.
+            if let Ty::Struct(name) = &ty
+                && let Some(record) = env.structs.get(name)
+            {
+                for (field, domain) in fields {
+                    if let ExprKind::SetLit(items) = &domain.kind
+                        && let [item] = items.as_slice()
+                        && let ExprKind::Ident(local) = &item.kind
+                        && let Some(binding) = locals.get(local)
+                        && let Some((_, target)) = record.fields.iter().find(|(k, _)| k == field)
+                        && matches!(solver.resolve(target), Ty::Var(_))
+                    {
+                        solver.unify(target, binding);
+                    }
+                }
+            }
+            Ty::Set(Box::new(ty))
         }
         ExprKind::FieldAccess(base, field) => {
             let bt = infer_expr(base, locals, defs, op_sigs, var_set, env, solver);
