@@ -119,25 +119,7 @@ fn dot(
     }
     let depth = *state_depth.iter().max().ok_or("no reference nodes")?;
     // Only the rooted topology is consumed by the isomorphism verifier.
-    let g = ExploredGraph {
-        states: vec![vec![]; expected],
-        initial_count: initial,
-        state_depth,
-        depth,
-        complete_depth: depth,
-        parent: vec![None; expected],
-        generated: 0,
-        deadlocks: deadlock_states.len() as u64,
-        deadlock_states,
-        succs,
-        truncated: false,
-        truncation_reason: None,
-        stopped_reason: None,
-        assumptions_failed: vec![],
-        invariant_violations: Default::default(),
-        type_violations: Default::default(),
-        step_property_violations: Default::default(),
-    };
+    let g = ExploredGraph::from_topology(initial, state_depth, depth, deadlock_states, &succs);
     Ok((g, labels))
 }
 
@@ -145,13 +127,8 @@ fn dot(
 // successor was discarded by a constraint when deciding a deadlock. Compare
 // sinks on the two retained graphs, leaving actual checker verdicts separate.
 fn retained_topology(g: &mut ExploredGraph, reference: &ExploredGraph) -> IsoResult {
-    g.deadlock_states = g
-        .succs
-        .iter()
-        .enumerate()
-        .filter(|(_, edges)| edges.is_empty())
-        .map(|(i, _)| i as u32)
-        .collect();
+    g.deadlock_states =
+        (0..g.state_count()).filter(|&i| g.successors(i).is_empty()).map(|i| i as u32).collect();
     g.deadlocks = g.deadlock_states.len() as u64;
     check_isomorphism(g, reference, None)
 }
@@ -187,10 +164,10 @@ fn compare() -> Result<Json, String> {
     let labels = table.and_then(|table| {
         const ABSENT: &str = "state absent from reference labels";
         let decode = |names: &mut values::SourceNames| {
-            g.states
-                .iter()
-                .map(|state| {
-                    let vals = layout.decode(state, |v| {
+            (0..g.state_count())
+                .map(|i| {
+                    let state = g.decode_state(i);
+                    let vals = layout.decode(&state, |v| {
                         values::translated(&p, v, &strings, sentinel, &variants, names)
                     })?;
                     table.get(&vals).copied().ok_or_else(|| ABSENT.to_string())
@@ -228,7 +205,7 @@ fn compare() -> Result<Json, String> {
             IsoResult::Unknown(_) => "undecided",
         }
     };
-    let stats = |a: &ExploredGraph| json!({"states":a.states.len(),"initial":a.initial_count,"depth":a.depth,"edges":a.succs.iter().map(Vec::len).sum::<usize>()});
+    let stats = |a: &ExploredGraph| json!({"states":a.state_count(),"initial":a.initial_count,"depth":a.depth,"edges":a.edge_count()});
     let mut report = json!({"status":status,"spock":stats(&g),"tlc":stats(&reference),"label_issue":labels.err()});
     if verified && !names.atoms.is_empty() {
         report["model_value_renamings"] = json!(names.atoms);
@@ -319,7 +296,8 @@ Next == x' = DONE
             let mut names = values::SourceNames::default();
             names.bind_atoms(&p, cfg, &empty)?;
             let g = explore_graph(&p, &GraphOptions::default()).unwrap();
-            values::translated(&p, &g.states[0][0], &empty, None, &Default::default(), &mut names)
+            let first = g.decode_state(0);
+            values::translated(&p, &first[0], &empty, None, &Default::default(), &mut names)
         };
         assert_eq!(decode(cfg).unwrap(), V::Atom("READY".into()));
         assert_eq!(decode("INIT Init\nNEXT Next").unwrap(), V::Atom("ready_atom".into()));
@@ -350,7 +328,7 @@ TypeOK == /\ inbox \subseteq Messages /\ ready \in [All -> BOOLEAN]
         assert!(m.typecheck_errors.is_empty(), "{:?}\n{}", m.typecheck_errors, m.code);
         let p = spock_types::load("channel.spock", &m.code, None).unwrap();
         let g = explore_graph(&p, &GraphOptions::default()).unwrap();
-        assert_eq!(g.states.len(), 1);
+        assert_eq!(g.state_count(), 1);
         let log =
             m.optimizations_applied.iter().map(|line| format!("  - {line}\n")).collect::<String>();
         let (strings, sentinel, variants) = values::metadata(&log).unwrap();
@@ -358,7 +336,7 @@ TypeOK == /\ inbox \subseteq Messages /\ ready \in [All -> BOOLEAN]
         assert!(variants.values().any(|v| v.values().any(Option::is_some)), "{log}\n{}", m.code);
         let decode = |labels: &values::Variants| {
             let mut names = values::SourceNames::default();
-            g.states[0]
+            g.decode_state(0)
                 .iter()
                 .map(|v| values::translated(&p, v, &strings, sentinel, labels, &mut names))
                 .collect::<Result<Vec<_>, _>>()
@@ -402,12 +380,11 @@ TypeOK == msgs \subseteq Message
         let layout = split::Layout::new(&p, &log, &variants).unwrap();
         assert_eq!(layout.names, ["msgs"]);
         let mut names = values::SourceNames::default();
-        let states = g
-            .states
-            .iter()
-            .map(|state| {
+        let states = (0..g.state_count())
+            .map(|i| {
+                let state = g.decode_state(i);
                 layout
-                    .decode(state, |v| {
+                    .decode(&state, |v| {
                         values::translated(&p, v, &strings, sentinel, &variants, &mut names)
                     })
                     .unwrap()
@@ -490,8 +467,8 @@ TypeOK == msgs \subseteq Message
         spock.deadlocks = 0;
         spock.deadlock_states.clear();
         assert!(matches!(retained_topology(&mut spock, &reference), IsoResult::Isomorphic { .. }));
-        spock.succs[1].push(1);
-        assert!(matches!(retained_topology(&mut spock, &reference), IsoResult::NotIsomorphic));
+        let (mut with_loop, _) = dot(graph(&[(1, 2), (2, 2)]).as_bytes(), &["x"], 2).unwrap();
+        assert!(matches!(retained_topology(&mut with_loop, &reference), IsoResult::NotIsomorphic));
     }
 
     #[test]

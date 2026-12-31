@@ -151,6 +151,56 @@ impl fmt::Debug for ExploredGraph {
 }
 
 impl ExploredGraph {
+    /// Builds a topology-only [`ExploredGraph`] (no encoded state payloads) from pre-sorted,
+    /// deduplicated adjacency lists, for external reference graphs (e.g. TLC DOT exports).
+    pub fn from_topology(
+        initial_count: usize,
+        state_depth: Vec<u32>,
+        depth: u32,
+        deadlock_states: Vec<u32>,
+        succs: &[Vec<u32>],
+    ) -> Self {
+        let state_count = state_depth.len();
+        assert_eq!(succs.len(), state_count, "succs length must match state_depth length");
+        let total_edges: usize = succs.iter().map(Vec::len).sum();
+        let mut succ_offsets = Vec::with_capacity(state_count + 1);
+        let mut succ_targets = Vec::with_capacity(total_edges);
+        succ_offsets.push(0);
+        for row in succs {
+            succ_targets.extend_from_slice(row);
+            succ_offsets.push(succ_targets.len());
+        }
+        Self {
+            state_words: Vec::new(),
+            word_width: 0,
+            succ_offsets,
+            succ_targets,
+            store: Arc::new(Store::new(4, 1)),
+            decode: Arc::new(DecodeSchema {
+                tys: Vec::new(),
+                types: Vec::new(),
+                state: TypeId(0),
+                layout: Layout::default(),
+                field_names: Vec::new(),
+            }),
+            initial_count,
+            state_depth,
+            parent: vec![None; state_count],
+            depth,
+            complete_depth: depth,
+            generated: 0,
+            deadlocks: deadlock_states.len() as u64,
+            deadlock_states,
+            truncated: false,
+            truncation_reason: None,
+            stopped_reason: None,
+            assumptions_failed: Vec::new(),
+            invariant_violations: BTreeMap::new(),
+            type_violations: BTreeMap::new(),
+            step_property_violations: BTreeMap::new(),
+        }
+    }
+
     /// Number of distinct reachable states in the explored graph.
     pub fn state_count(&self) -> usize {
         self.state_depth.len()
