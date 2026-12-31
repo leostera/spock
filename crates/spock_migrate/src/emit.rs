@@ -16189,15 +16189,9 @@ impl<'a> Emitter<'a> {
             ExprKind::SetMap { expr: e, bounds } => {
                 let mut inner = scope.clone();
                 for b in bounds {
-                    let et = match self.guess_expr_ty(&b.domain, &inner) {
-                        Some(Ty::Set(t)) => Some(*t),
-                        _ => None,
-                    };
-                    for p in &b.pats {
-                        for n in p.names() {
-                            if let Some(t) = &et {
-                                inner.local_tys.insert(n.to_string(), t.clone());
-                            }
+                    if let Some(Ty::Set(element)) = self.guess_expr_ty(&b.domain, scope) {
+                        for p in &b.pats {
+                            bind_pat_typed(p, &element, &mut inner);
                         }
                     }
                 }

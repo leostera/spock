@@ -30,3 +30,58 @@ Good == (cur = Absent) \/ (\E link \in Links : cur = link)
         assert_eq!(r.distinct, 5);
     }
 }
+
+#[test]
+fn fixed_image_components_and_destructured_keys_keep_the_same_sum_type() {
+    let source = r#"---- MODULE Mixed ----
+EXTENDS Naturals, Sequences
+CONSTANT Data, Addr
+VARIABLE q
+Events == Data \X Addr \union {<<d, a, PAYLOAD>> : BINDERS}
+Init == q = <<>>
+Next == \/ UNCHANGED q
+        \/ /\ Len(q) < 1
+           /\ \E event \in Events: q' = q \o <<event>>
+Exact == q \in Seq(Events)
+Bad == Len(q) = 0
+===="#;
+    for (pat, payload) in [
+        (r"d \in Data, a \in Addr", r#""*""#),
+        (r"<<d, a>> \in Data \X Addr", r#""*""#),
+        (r"d \in Data, a \in Addr", "TRUE"),
+        (r"d \in Data, a \in Addr", "7"),
+    ] {
+        let src = source.replace("BINDERS", pat).replace("PAYLOAD", payload);
+        for optimize in [true, false] {
+            for name in ["Exact", "Bad"] {
+                let cfg = format!(
+                    "INIT Init NEXT Next INVARIANT {name} CONSTANT Data = {{d1}} Addr = {{a1,a2}}"
+                );
+                let out = migrate_str(
+                    &src,
+                    Some(&cfg),
+                    &MigrateOptions { optimize, ..Default::default() },
+                )
+                .unwrap();
+                assert!(
+                    out.typecheck_errors.is_empty() && out.diagnostics.is_empty(),
+                    "{src}\n{:?}\n{:?}\n{}",
+                    out.typecheck_errors,
+                    out.diagnostics,
+                    out.code
+                );
+                let program = spock_types::load("events.spock", &out.code, None).unwrap();
+                let report = check(&program, &Options { workers: 1, ..Options::exact() });
+                assert!(report.unchecked.is_empty());
+                if name == "Exact" {
+                    assert_eq!(report.outcome, Outcome::Ok);
+                    assert_eq!((report.distinct, report.generated), (5, 10));
+                } else {
+                    assert!(
+                        matches!(report.outcome, Outcome::InvariantViolated {trace,..} if trace.len()==2)
+                    );
+                }
+            }
+        }
+    }
+}

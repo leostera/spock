@@ -416,6 +416,16 @@ impl TypeEnv {
         found
     }
 
+    fn quoted_type(&self, s: &str) -> Ty {
+        if let Some((name, _)) = self.str_atom_members.get(s) {
+            Ty::Atom(name.clone())
+        } else if let Some((name, _)) = self.resolve_enum_lit(s, None) {
+            Ty::Enum(name)
+        } else {
+            Ty::Str
+        }
+    }
+
     pub fn format_ctor(&self, enum_name: &str, ctor: &str) -> String {
         if self.duplicate_ctors.contains(ctor) {
             format!("{enum_name}::{ctor}")
@@ -4143,32 +4153,25 @@ fn type_from_hint(
             for b in bounds {
                 let bt = type_from_set_expr(&b.domain, hint_name, defs, env, solver);
                 for p in &b.pats {
-                    for n in p.names() {
-                        bmap.insert(n.to_string(), bt.clone());
-                    }
+                    bind_pat(p, &bt, &mut bmap, solver);
                 }
             }
+            // Tuple literals in an image can be payloads of a named sum.
+            // Fresh variables for fixed components would create a different
+            // payload on each inference pass, before the sum is interned.
+            let mut component = |e: &Expr| match &e.kind {
+                ExprKind::Ident(n) => bmap.get(n).cloned().unwrap_or_else(|| solver.fresh()),
+                ExprKind::Str(s) => env.quoted_type(s),
+                ExprKind::Int(_) => Ty::Int,
+                ExprKind::Bool(_) => Ty::Bool,
+                _ => solver.fresh(),
+            };
             match &body.kind {
                 ExprKind::TupleLit(items) if items.len() == 1 => {
-                    let et = match &items[0].kind {
-                        ExprKind::Ident(n) => {
-                            bmap.get(n).cloned().unwrap_or_else(|| solver.fresh())
-                        }
-                        _ => solver.fresh(),
-                    };
-                    Ty::Seq(Box::new(et))
+                    Ty::Seq(Box::new(component(&items[0])))
                 }
                 ExprKind::TupleLit(items) if items.len() >= 2 => {
-                    let ts: Vec<Ty> = items
-                        .iter()
-                        .map(|it| match &it.kind {
-                            ExprKind::Ident(n) => {
-                                bmap.get(n).cloned().unwrap_or_else(|| solver.fresh())
-                            }
-                            _ => solver.fresh(),
-                        })
-                        .collect();
-                    Ty::Tuple(ts)
+                    Ty::Tuple(items.iter().map(component).collect())
                 }
                 ExprKind::Ident(n) => bmap.get(n).cloned().unwrap_or_else(|| solver.fresh()),
                 _ => solver.fresh(),
@@ -4590,16 +4593,7 @@ fn infer_expr(
     match &expr.kind {
         ExprKind::Bool(_) => Ty::Bool,
         ExprKind::Int(_) => Ty::Int,
-        ExprKind::Str(s) => {
-            if let Some((at_name, _)) = env.str_atom_members.get(s) {
-                return Ty::Atom(at_name.clone());
-            }
-            if let Some((ename, _)) = env.resolve_enum_lit(s, None) {
-                Ty::Enum(ename)
-            } else {
-                Ty::Str
-            }
-        }
+        ExprKind::Str(s) => env.quoted_type(s),
         ExprKind::NatSet => Ty::Set(Box::new(Ty::Nat)),
         ExprKind::IntSet => Ty::Set(Box::new(Ty::Int)),
         ExprKind::BoolSet => Ty::Set(Box::new(Ty::Bool)),
