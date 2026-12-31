@@ -1854,6 +1854,143 @@ fn recorded_rows_keep_bfs_order_across_workers_and_levels() {
     assert_eq!(graph.successors(3), &[0, 1]);
 }
 
+#[test]
+fn search_reclaims_retired_store_tables_automatically_at_barriers() {
+    // Seed Store at capacity 32 (log2 = 5) so concurrent `grow_live` triggers during both
+    // `Search::initial` (80 distinct pairs -> cap >= 256, load <= 0.5) and `Search::levels`
+    // (400 total distinct pairs -> cap >= 1024, load <= 0.5), proving automatic quiescent-barrier
+    // reclamation even when `needs_growth()` is false at the barrier.
+    let src = r#"
+struct State {
+    pair: Seq<Int>,
+    step: 0..=2,
+}
+impl State {
+    action init() -> State {
+        any x in 0..=79 {
+            State { pair: [x, -x], step: 0 }
+        }
+    }
+    action next(self) -> State {
+        if self.step == 0 {
+            any d in 1..=2 {
+                State { pair: [self.pair[0] + d * 1000, self.pair[1] - d * 1000], step: 1 }
+            }
+        } else if self.step == 1 {
+            State { pair: [self.pair[0] + 5000, self.pair[1] - 5000], step: 2 }
+        } else {
+            State { pair: self.pair, step: 2 }
+        }
+    }
+}
+model m {
+    init = State::init;
+    next = State::next;
+}
+"#;
+    let program = spock_types::load("<test>", src, Some("m")).expect("valid test spec");
+    let workers = 4usize;
+    let store = Arc::new(Store::new(5, workers + 1));
+    store.set_single_threaded(false);
+    let mut heap = Heap::new(store.writer(0));
+    let compiled =
+        compile_with_options(&program, &[], &[], &mut heap, Backend::Vm, false, false, false)
+            .expect("compile test spec");
+    let vars = compiled.vars;
+    let seen = SeenSet::new(2 * vars.max(1), FIRST_LOG2, workers + 1);
+    seen.set_single_threaded(false);
+    let options = Options { workers, ..Options::default() };
+    let started = Instant::now();
+    let shared = Shared {
+        workers,
+        program: &program,
+        compiled: &compiled,
+        seen: &seen,
+        store: &store,
+        start: Barrier::new(threads::parties(workers)),
+        end: Barrier::new(threads::parties(workers)),
+        task: Mutex::new(Task::Init),
+        init: InitUnits { next: AtomicU64::new(0), cut: AtomicU64::new(u64::MAX) },
+        found: Mutex::new(Vec::new()),
+        grow: Grow {
+            requested: AtomicBool::new(false),
+            state: Mutex::new((0, 0, 0)),
+            cv: Condvar::new(),
+        },
+        done: AtomicBool::new(false),
+        budget: crate::memory::Budget::from_max(None),
+        oom: AtomicBool::new(false),
+        record: false,
+        key_at: 0,
+        packer: None,
+        max_distinct: None,
+        distinct_count: AtomicU64::new(0),
+        max_generated: None,
+        generated_count: AtomicU64::new(0),
+        clock: None,
+    };
+
+    let (
+        init_stopped,
+        cap_after_init,
+        retired_after_init,
+        outcome,
+        distinct,
+        cap_after_levels,
+        retired_after_levels,
+    ) = std::thread::scope(|s| {
+        let mut search = Search {
+            shared: &shared,
+            heap,
+            walk: Vm::new(&compiled.code, vars),
+            crew: crew(s, &shared),
+            frontiers: Vec::new(),
+            steps: Recorded::default(),
+            distinct: 0,
+            generated: 0,
+            distinct_by_depth: Vec::new(),
+            started,
+            last_progress: started,
+            options: &options,
+            budget_spent: false,
+        };
+        let run_res = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let init_stopped = search.initial();
+            let cap_after_init = store.capacity();
+            let retired_after_init = store.retired_table_count();
+            let (outcome, _depth) = search.levels();
+            let cap_after_levels = store.capacity();
+            let retired_after_levels = store.retired_table_count();
+            (
+                init_stopped,
+                cap_after_init,
+                retired_after_init,
+                outcome,
+                search.distinct,
+                cap_after_levels,
+                retired_after_levels,
+            )
+        }));
+        shared.done.store(true, Ordering::Release);
+        shared.start.wait();
+        match run_res {
+            Ok(v) => v,
+            Err(p) => std::panic::resume_unwind(p),
+        }
+    });
+
+    assert!(init_stopped.is_none(), "init should succeed: {init_stopped:?}");
+    assert!(cap_after_init >= 256, "expected init grow_live from 32, cap={cap_after_init}");
+    assert_eq!(retired_after_init, 0, "Search::initial must reclaim retired tables at barrier");
+    assert_eq!(outcome, Outcome::Ok);
+    assert_eq!(distinct, 400);
+    assert!(
+        cap_after_levels >= 1024,
+        "expected levels grow_live to >= 1024, cap={cap_after_levels}"
+    );
+    assert_eq!(retired_after_levels, 0, "Search::levels must reclaim retired tables at barrier");
+}
+
 struct Search<'a, 'm> {
     shared: &'a Shared<'m>,
     /// For finding the action that took each step of a trace, by running `next` again.
