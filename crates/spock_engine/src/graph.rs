@@ -3077,4 +3077,38 @@ model m {
         assert!(grid1.contains("-> 42"), "{grid1}");
         assert_eq!(g.decode_field(1, 2).expect("nums").show(&prog), "[10, 20, 30]");
     }
+
+    #[test]
+    fn parallel_level_table_forced_zero_hash_collision_matches_sequential() {
+        // 160 initial states (> INLINE_FRONTIER_MAX=128) producing >600 distinct next-level
+        // states under constant hash 0, forcing LevelTable probe-length growth across 4 workers.
+        let source = r#"
+struct State { x: Int, phase: Int }
+impl State {
+    action init() -> State {
+        any x in 0..=159 {
+            State { x: x, phase: 0 }
+        }
+    }
+    action next(self) -> State {
+        require self.phase == 0;
+        any k in 0..=3 {
+            State { x: self.x * 4 + k, phase: 1 }
+        }
+    }
+}
+model m { init = State::init; next = State::next; }
+"#;
+        let prog = load_spec(source, "m");
+        let seq = explore_graph(&prog, &GraphOptions { workers: 1, ..Default::default() })
+            .expect("sequential explore");
+        let par_zero = explore_here_with_hash(
+            &prog,
+            &GraphOptions { workers: 4, ..Default::default() },
+            |_| 0,
+        )
+        .expect("parallel zero-hash explore");
+        assert_eq!(seq.state_count(), 160 + 640);
+        assert_same_graph(&seq, &par_zero);
+    }
 }

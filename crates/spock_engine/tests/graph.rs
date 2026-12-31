@@ -55,10 +55,15 @@ fn assert_graph_invariants(program: &Program, g: &ExploredGraph) {
             let p = g.parent_state(u).expect("non-initial state must have a parent");
             assert!((p as usize) < u, "BFS parent {p} must precede child {u}");
             assert_eq!(g.depth_of(p as usize) + 1, d);
-            assert!(
-                g.successors(p as usize).contains(&(u as u32)),
-                "parent {p} must list child {u} as a successor"
-            );
+            // When `stopped_reason` stops a parent mid-expansion on a runtime error, earlier
+            // branches of that parent may have inserted states before the parent's successor row
+            // was dropped (`successors(p)` stays empty).
+            if g.stopped_reason.is_none() || !g.successors(p as usize).is_empty() {
+                assert!(
+                    g.successors(p as usize).contains(&(u as u32)),
+                    "parent {p} must list child {u} as a successor"
+                );
+            }
         }
         if u > 0 {
             assert!(g.depth_of(u - 1) <= d, "BFS depths must be non-decreasing at state {u}");
@@ -100,6 +105,8 @@ fn assert_graph_invariants(program: &Program, g: &ExploredGraph) {
 fn assert_graphs_equal(a: &ExploredGraph, b: &ExploredGraph) {
     assert_eq!(a.state_count(), b.state_count());
     assert_eq!(a.is_empty(), b.is_empty());
+    assert_eq!(a.word_width(), b.word_width());
+    assert_eq!(a.field_names(), b.field_names());
     assert_eq!(a.initial_count, b.initial_count);
     assert_eq!(a.depth, b.depth);
     assert_eq!(a.complete_depth, b.complete_depth);
@@ -114,12 +121,48 @@ fn assert_graphs_equal(a: &ExploredGraph, b: &ExploredGraph) {
     assert_eq!(a.invariant_violations, b.invariant_violations);
     assert_eq!(a.type_violations, b.type_violations);
     assert_eq!(a.step_property_violations, b.step_property_violations);
+    assert_eq!(a.state_depth, b.state_depth);
+    assert_eq!(a.parent, b.parent);
     for u in 0..a.state_count() {
         assert_eq!(a.decode_state(u), b.decode_state(u), "state {u} values differ");
         assert_eq!(a.depth_of(u), b.depth_of(u), "state {u} depth differs");
         assert_eq!(a.parent_state(u), b.parent_state(u), "state {u} parent differs");
         assert_eq!(a.successors(u), b.successors(u), "state {u} successors differ");
     }
+}
+
+fn assert_workers_parity(
+    prog: &Program,
+    base_opts: &GraphOptions,
+) -> Result<ExploredGraph, String> {
+    let seq_opts = GraphOptions { workers: 1, ..base_opts.clone() };
+    let seq = explore_graph(prog, &seq_opts);
+    if let Ok(g) = &seq {
+        assert_graph_invariants(prog, g);
+    }
+    for workers in [2usize, 4, 8] {
+        let par_opts = GraphOptions { workers, ..base_opts.clone() };
+        let par = explore_graph(prog, &par_opts);
+        match (&seq, &par) {
+            (Ok(sg), Ok(pg)) => {
+                assert_graph_invariants(prog, pg);
+                assert_graphs_equal(sg, pg);
+            }
+            (Err(se), Err(pe)) => {
+                assert_eq!(
+                    se, pe,
+                    "error message mismatch for workers={workers}: seq={se:?} vs par={pe:?}"
+                );
+            }
+            (Ok(_), Err(pe)) => {
+                panic!("workers=1 succeeded, but workers={workers} errored: {pe}");
+            }
+            (Err(se), Ok(_)) => {
+                panic!("workers=1 errored ({se}), but workers={workers} succeeded");
+            }
+        }
+    }
+    seq
 }
 
 #[test]
@@ -999,5 +1042,680 @@ fn randomized_small_specs_satisfy_invariants_determinism_and_backend_parity() {
         assert_graph_invariants(&prog, &jit);
         assert_graphs_equal(&jit, &vm);
         assert_graphs_equal(&jit, &replay);
+    }
+}
+
+#[test]
+fn parallel_max_states_mid_level_partial_row_boundary_sweep() {
+    // 180 initial states (> INLINE_FRONTIER_MAX=128) so depth 1 expands across parallel workers.
+    // Each initial state branches into 3 successors (2 distinct new states + 1 cross-parent
+    // duplicate + 1 self-loop), exercising partial-row cutoff replay at every boundary.
+    let source = r#"
+struct State { x: Int, phase: Int }
+impl State {
+    action init() -> State {
+        any x in 0..=179 {
+            State { x: x, phase: 0 }
+        }
+    }
+    action next(self) -> State {
+        if self.phase == 0 {
+            any {
+                State { x: self.x, phase: 0 },
+                State { x: self.x * 2, phase: 1 },
+                State { x: (self.x + 1) % 180, phase: 1 },
+                State { x: self.x * 2 + 1, phase: 1 },
+            }
+        } else {
+            require self.x < 100;
+            State { x: self.x, phase: 2 }
+        }
+    }
+    fn inv_even_cap(self) -> Bool { self.phase < 2 || self.x < 40 }
+}
+model m {
+    init = State::init;
+    next = State::next;
+    invariants = [State::inv_even_cap];
+}
+"#;
+    let prog = load(source, "m");
+    for max_states in [180u64, 181, 182, 183, 184, 185, 220, 310, 450, 539, 540, 541, 600, 1_000] {
+        let g = assert_workers_parity(&prog, &GraphOptions { max_states, ..Default::default() })
+            .expect("boundary sweep should succeed");
+        assert!(g.state_count() as u64 <= max_states);
+    }
+}
+
+#[test]
+fn parallel_max_depth_cutoff_preserves_existing_edges_and_deadlocks() {
+    // 160 initial states with cross-edges, self-loops, and selective deadlocks across depths 1..4.
+    let source = r#"
+struct State { x: Int, d: Int }
+impl State {
+    action init() -> State {
+        any x in 0..=159 {
+            State { x: x, d: 0 }
+        }
+    }
+    action next(self) -> State {
+        require self.x % 17 != 0;
+        any {
+            {
+                require self.x % 5 == 0;
+                State { x: self.x, d: self.d }
+            },
+            {
+                require self.d < 3;
+                State { x: (self.x + 7) % 160, d: self.d + 1 }
+            },
+            {
+                require self.d > 0 && self.x % 3 == 0;
+                State { x: self.x, d: self.d - 1 }
+            },
+        }
+    }
+}
+model m {
+    init = State::init;
+    next = State::next;
+}
+"#;
+    let prog = load(source, "m");
+    for max_depth in [Some(1), Some(2), Some(3), Some(4), None] {
+        let g = assert_workers_parity(&prog, &GraphOptions { max_depth, ..Default::default() })
+            .expect("max_depth parity should succeed");
+        assert!(g.state_count() >= 160);
+    }
+}
+
+#[test]
+fn parallel_same_level_view_and_symmetry_collisions_pin_min_representative() {
+    // 200 initial states all emit colliding view keys `bucket = (self.p + k) % 24` carrying
+    // distinct non-view `tag = self.p`. Higher parents race with lower parents to insert each
+    // bucket key; workers=2/4/8 MUST pin the exact minimum `(parent_idx, succ_idx)` tag.
+    let view_src = r#"
+struct State { bucket: Int, tag: Int, stage: Int }
+impl State {
+    action init() -> State {
+        any p in 0..=199 {
+            State { bucket: p, tag: p, stage: 0 }
+        }
+    }
+    action next(self) -> State {
+        if self.stage == 0 {
+            any k in 0..=3 {
+                State {
+                    bucket: (self.bucket + k * 7) % 24,
+                    tag: self.tag,
+                    stage: 1,
+                }
+            }
+        } else {
+            require self.bucket < 20;
+            State { bucket: self.bucket + 1, tag: self.tag + 1000, stage: 2 }
+        }
+    }
+    fn proj(self) -> (Int, Int) { (self.stage, self.bucket) }
+    fn tag_check(self) -> Bool { self.stage == 0 || self.tag < 50 }
+}
+model m {
+    init = State::init;
+    next = State::next;
+    view = State::proj;
+    invariants = [State::tag_check];
+}
+"#;
+    let view_prog = load(view_src, "m");
+    for max_states in [205u64, 212, 224, 500] {
+        let g =
+            assert_workers_parity(&view_prog, &GraphOptions { max_states, ..Default::default() })
+                .expect("view collision parity should succeed");
+        assert!(g.state_count() >= 200);
+    }
+
+    // Explicit `symmetry = [Proc]` + `symmetry + view` on >160 frontier states so workers race
+    // on canonical renamings across multiple levels.
+    let sym_src = r#"
+type Proc;
+type Pc = | Idle | Wait | Crit
+struct State { pc: Map<Proc, Pc>, round: Int }
+impl State {
+    action init() -> State {
+        any r in 0..=39 {
+            any p: Proc {
+                State { pc: { q -> if q == p { Wait } else { Idle } for q: Proc }, round: r }
+            }
+        }
+    }
+    action step(self, p: Proc) -> State {
+        any {
+            {
+                require self.pc[p] == Idle;
+                State { pc: self.pc.update(p, Wait), round: (self.round + 1) % 40 }
+            },
+            {
+                require self.pc[p] == Wait && all q: Proc { self.pc[q] != Crit };
+                State { pc: self.pc.update(p, Crit), round: (self.round + 1) % 40 }
+            },
+            {
+                require self.pc[p] == Crit;
+                State { pc: self.pc.update(p, Idle), round: (self.round + 1) % 40 }
+            },
+        }
+    }
+    action next(self) -> State {
+        any p: Proc { self.step(p) }
+    }
+    fn v(self) -> (Map<Proc, Pc>, Int) { (self.pc, self.round % 5) }
+}
+model sym {
+    type Proc = {a, b, c, d};
+    init = State::init;
+    next = State::next;
+    symmetry = [Proc];
+}
+model sym_view {
+    ..sym;
+    view = State::v;
+}
+"#;
+    for model in ["sym", "sym_view"] {
+        let prog = load(sym_src, model);
+        for max_states in [180u64, 250, 2_000] {
+            let _ =
+                assert_workers_parity(&prog, &GraphOptions { max_states, ..Default::default() })
+                    .expect("symmetry parity should succeed");
+        }
+    }
+}
+
+#[test]
+fn parallel_inv_min_stop_runtime_errors_and_violation_precedence() {
+    // Subcase A: Hard errors (no prior violation) on parents 80 (div-by-zero) and 150 (choose).
+    // Even if parent 150 executes first on another worker, parent 80's error MUST win.
+    let hard_err_src = r#"
+struct State { x: Int, step: Int }
+impl State {
+    action init() -> State {
+        any x in 0..=199 {
+            State { x: x, step: 0 }
+        }
+    }
+    action next(self) -> State {
+        require self.step == 0;
+        if self.x == 80 {
+            State { x: 1 / (self.x - 80), step: 1 }
+        } else if self.x == 150 {
+            let bad = choose v in {0} { v > 10 };
+            State { x: bad, step: 1 }
+        } else {
+            State { x: self.x, step: 1 }
+        }
+    }
+}
+model m { init = State::init; next = State::next; }
+"#;
+    let hard_prog = load(hard_err_src, "m");
+    for _ in 0..4 {
+        let err = assert_workers_parity(&hard_prog, &default_opts())
+            .expect_err("unpreceded hard error must return Err");
+        assert!(
+            err.contains("division") || err.contains("zero"),
+            "expected parent 80 division-by-zero error to beat parent 150 choose error, got: {err}"
+        );
+    }
+
+    // Subcase B: Post-violation errors on parents 80 and 150 after parent 40 violates invariant.
+    // Must degrade cleanly to `stopped_reason` at parent 80 with exact partial state count.
+    let post_viol_err_src = r#"
+struct State { x: Int, step: Int }
+impl State {
+    action init() -> State {
+        any x in 0..=199 {
+            State { x: x, step: 0 }
+        }
+    }
+    action next(self) -> State {
+        require self.step == 0;
+        if self.x == 80 {
+            any {
+                State { x: 500, step: 1 },
+                State { x: 1 / (self.x - 80), step: 1 },
+            }
+        } else if self.x == 150 {
+            let bad = choose v in {0} { v > 10 };
+            State { x: bad, step: 1 }
+        } else {
+            State { x: self.x, step: 1 }
+        }
+    }
+    fn small_x(self) -> Bool { self.step == 0 || self.x < 40 }
+}
+model m {
+    init = State::init;
+    next = State::next;
+    invariants = [State::small_x];
+}
+"#;
+    let post_prog = load(post_viol_err_src, "m");
+    for _ in 0..4 {
+        let g = assert_workers_parity(&post_prog, &default_opts())
+            .expect("post-violation error should stop cleanly");
+        assert!(g.truncated);
+        let reason = g.stopped_reason.as_deref().expect("stopped_reason must be set");
+        assert!(reason.contains("State::small_x"), "unexpected reason: {reason}");
+        assert!(
+            reason.contains("division") || reason.contains("zero"),
+            "parent 80 error must win over parent 150 choose error: {reason}"
+        );
+    }
+
+    // Subcase C: Phantom invariant error skipped when an earlier parent in the SAME level
+    // falsifies that invariant! Parent 10 falsifies `inv_crash`, while parent 180 would crash
+    // `inv_crash` with division by zero if evaluated. Workers=1 skips `inv_crash` after parent 10,
+    // so exploration MUST complete with zero errors under workers=2/4/8 too.
+    let phantom_inv_err_src = r#"
+struct State { x: Int, step: Int }
+impl State {
+    action init() -> State {
+        any x in 0..=199 {
+            State { x: x, step: 0 }
+        }
+    }
+    action next(self) -> State {
+        require self.step == 0;
+        State { x: self.x, step: 1 }
+    }
+    fn inv_crash(self) -> Bool {
+        if self.step == 0 {
+            true
+        } else if self.x == 10 {
+            false
+        } else if self.x == 180 {
+            1 / (self.x - 180) == 0
+        } else {
+            true
+        }
+    }
+    fn inv_second(self) -> Bool {
+        self.step == 0 || self.x != 180
+    }
+}
+model m {
+    init = State::init;
+    next = State::next;
+    invariants = [State::inv_crash, State::inv_second];
+}
+"#;
+    let phantom_prog = load(phantom_inv_err_src, "m");
+    let phantom_g = assert_workers_parity(&phantom_prog, &default_opts())
+        .expect("phantom same-level invariant error must be skipped just like workers=1");
+    assert!(!phantom_g.truncated);
+    assert_eq!(phantom_g.state_count(), 400);
+    assert_eq!(phantom_g.invariant_violations.get("State::inv_crash"), Some(&210));
+    assert_eq!(phantom_g.invariant_violations.get("State::inv_second"), Some(&380));
+
+    // Subcase D: Real invariant error on parent 60 vs hard `next` error on parent 180 ->
+    // parent 60's invariant error MUST win even when parent 180 fails earlier in wall time.
+    let real_inv_err_src = r#"
+struct State { x: Int, step: Int }
+impl State {
+    action init() -> State {
+        any x in 0..=199 {
+            State { x: x, step: 0 }
+        }
+    }
+    action next(self) -> State {
+        require self.step == 0;
+        if self.x == 180 {
+            let bad = choose v in {0} { v > 10 };
+            State { x: bad, step: 1 }
+        } else {
+            State { x: self.x, step: 1 }
+        }
+    }
+    fn inv_boom(self) -> Bool {
+        if self.step == 1 && self.x == 60 {
+            1 / (self.x - 60) == 0
+        } else {
+            true
+        }
+    }
+}
+model m {
+    init = State::init;
+    next = State::next;
+    invariants = [State::inv_boom];
+}
+"#;
+    let real_inv_prog = load(real_inv_err_src, "m");
+    for _ in 0..4 {
+        let err = assert_workers_parity(&real_inv_prog, &default_opts())
+            .expect_err("real invariant error on parent 60 must fail");
+        assert!(
+            err.contains("inv_boom"),
+            "expected parent 60 inv_boom error to beat parent 180 choose error, got: {err}"
+        );
+    }
+
+    // Subcase E: Same-level deadlock on parent 20 precedes `terminal` runtime error on parent 140
+    // -> degrades to `stopped_reason` when parent 20 is a deadlock (`dl_on`), stays `Err` when
+    // parent 20 satisfies `terminal` so no prior violation exists (`no_prior_dl`).
+    let term_err_src = r#"
+struct State { x: Int }
+impl State {
+    action init() -> State {
+        any x in 0..=179 {
+            State { x: x }
+        }
+    }
+    action next(self) -> State {
+        require self.x != 20 && self.x != 140;
+        State { x: self.x }
+    }
+    fn term_false(self) -> Bool {
+        if self.x == 140 {
+            1 / (self.x - 140) == 0
+        } else {
+            false
+        }
+    }
+    fn term_twenty(self) -> Bool {
+        if self.x == 140 {
+            1 / (self.x - 140) == 0
+        } else {
+            self.x == 20
+        }
+    }
+}
+model dl_on { init = State::init; next = State::next; terminal = State::term_false; }
+model no_prior_dl { init = State::init; next = State::next; terminal = State::term_twenty; }
+"#;
+    let dl_on_g = assert_workers_parity(&load(term_err_src, "dl_on"), &default_opts())
+        .expect("dl_on should degrade cleanly after parent 20 deadlock");
+    assert!(dl_on_g.truncated);
+    assert_eq!(dl_on_g.deadlocks, 1);
+    assert_eq!(dl_on_g.deadlock_states, vec![20]);
+    assert!(
+        dl_on_g.stopped_reason.as_deref().is_some_and(|r| r.contains("deadlock")),
+        "unexpected stopped_reason: {:?}",
+        dl_on_g.stopped_reason
+    );
+    let no_prior_err = assert_workers_parity(&load(term_err_src, "no_prior_dl"), &default_opts())
+        .expect_err("no_prior_dl must keep terminal error as Err");
+    assert!(no_prior_err.contains("term_twenty"), "unexpected err: {no_prior_err}");
+}
+
+#[test]
+fn parallel_post_violation_continuation_never_skips_unchanged_field_invariants() {
+    // Regression guard against porting `search.rs`'s `changed`-field invariant skip into
+    // `explore_graph`. Here `a` starts bad (violating `inv_a`) or transitions to bad on a
+    // violating parent, and later transitions leave `a` UNCHANGED while mutating `b` and
+    // triggering `inv_b`, `type_violations`, and `step_property_violations` across >160 states.
+    let source = r#"
+struct State { a: 0..=2, b: Int }
+impl State {
+    action init() -> State {
+        any b in 0..=159 {
+            State { a: if b == 50 { 3 } else { 0 }, b: b }
+        }
+    }
+    action next(self) -> State {
+        any {
+            {
+                require self.b < 160;
+                State { a: self.a, b: self.b + 160 }
+            },
+            {
+                require self.a == 0 && self.b == 100;
+                State { a: 2, b: 100 }
+            },
+        }
+    }
+    fn inv_a(self) -> Bool { self.a < 2 }
+    fn inv_b(self) -> Bool { self.b < 250 }
+    fn step_small(self, next: State) -> Bool { next.b - self.b <= 100 }
+}
+model m {
+    init = State::init;
+    next = State::next;
+    invariants = [State::inv_a, State::inv_b];
+    step_properties = [State::step_small];
+}
+"#;
+    let prog = load(source, "m");
+    let g = assert_workers_parity(&prog, &default_opts())
+        .expect("post-violation continuation should succeed");
+    assert!(!g.truncated);
+    assert_eq!(g.state_count(), 322);
+    assert!(g.type_violations.contains_key("State.a: 0..=2"));
+    assert!(g.invariant_violations.contains_key("State::inv_a"));
+    assert!(g.invariant_violations.contains_key("State::inv_b"));
+    assert!(g.step_property_violations.contains_key("State::step_small"));
+}
+
+#[test]
+fn parallel_compound_values_store_growth_and_reclamation_parity() {
+    // Wide frontier (>160 states) interning nested maps, sets, sequences, and strings across
+    // parallel workers so `Store` multi-writer interning and quiescent reclamation are exercised.
+    let source = r#"
+type Node;
+const FIRST: Node;
+struct Entry { tag: String, n: Int }
+struct State {
+    owner: Node,
+    id: Int,
+    scores: Map<Node, Int>,
+    bag: Set<Entry>,
+    hist: Seq<Int>,
+}
+impl State {
+    action init() -> State {
+        any id in 0..=159 {
+            State {
+                owner: FIRST,
+                id: id,
+                scores: { n -> id % 5 for n: Node },
+                bag: { Entry { tag: "init", n: id % 7 } },
+                hist: [id % 11],
+            }
+        }
+    }
+    action next(self) -> State {
+        require self.hist.len() < 3;
+        any n: Node {
+            State {
+                owner: n,
+                id: (self.id + 13) % 160,
+                scores: self.scores.update(n, self.id + 1),
+                bag: self.bag | { Entry { tag: "step", n: (self.id + 3) % 19 } },
+                hist: self.hist.push(self.id % 17),
+            }
+        }
+    }
+    fn inv_hist(self) -> Bool { self.hist.len() <= 2 }
+}
+model m {
+    type Node = {n1, n2};
+    const FIRST = n1;
+    init = State::init;
+    next = State::next;
+    invariants = [State::inv_hist];
+}
+"#;
+    let prog = load(source, "m");
+    let g = assert_workers_parity(&prog, &GraphOptions { max_states: 800, ..Default::default() })
+        .expect("compound parallel exploration should succeed");
+    assert_eq!(g.state_count(), 800);
+    assert!(g.truncated);
+}
+
+fn generate_wide_parallel_spec(rng: &mut Rng, case: usize) -> String {
+    // Every generated spec has 140..=179 initial states (> INLINE_FRONTIER_MAX=128) so parallel
+    // worker execution is genuinely triggered on every single PBT case.
+    let init_n = 140 + rng.range(40);
+    let modulus = 120 + rng.range(80);
+    let s1 = 1 + rng.range(19);
+    let s2 = 1 + rng.range(23);
+    let dead_mod = 13 + rng.range(17);
+    let use_view = case % 6 == 1;
+    let use_constraint = case % 5 == 2;
+    let use_step_constraint = case % 7 == 3;
+    let use_post_err = case % 9 == 4;
+    let use_hard_err = case % 12 == 5;
+    let use_sym = case % 8 == 6;
+
+    if use_sym {
+        let r_cap = 36 + rng.range(12); // 4 procs * r_cap >= 144 > 128 frontier states
+        let view_clause = if case % 16 == 6 { "view = State::v;" } else { "" };
+        return format!(
+            "type Proc;\n\
+             struct State {{ who: Proc, r: Int, depth: Int }}\n\
+             impl State {{\n\
+                 action init() -> State {{\n\
+                     any r in 0..={r_max} {{\n\
+                         any p: Proc {{ State {{ who: p, r: r, depth: 0 }} }}\n\
+                     }}\n\
+                 }}\n\
+                 action next(self) -> State {{\n\
+                     require self.depth < 2 && self.r % {dead_mod} != 0;\n\
+                     any p: Proc {{\n\
+                         any {{\n\
+                             State {{ who: p, r: (self.r + {s1}) % {r_cap}, depth: self.depth + 1 }},\n\
+                             State {{ who: self.who, r: (self.r + {s2}) % {r_cap}, depth: self.depth }},\n\
+                         }}\n\
+                     }}\n\
+                 }}\n\
+                 fn v(self) -> (Proc, Int) {{ (self.who, self.r % 17) }}\n\
+                 fn inv(self) -> Bool {{ self.r < {inv_b} }}\n\
+             }}\n\
+             model m {{\n\
+                 type Proc = {{a, b, c, d}};\n\
+                 init = State::init;\n\
+                 next = State::next;\n\
+                 symmetry = [Proc];\n\
+                 {view_clause}\n\
+                 invariants = [State::inv];\n\
+             }}\n",
+            r_max = r_cap - 1,
+            inv_b = r_cap / 2,
+        );
+    }
+
+    let err_branch = if use_hard_err {
+        let err_a = 40 + rng.range(40);
+        let err_b = 100 + rng.range(35);
+        format!(
+            "if self.d == 0 && self.x == {err_a} {{\n\
+                 State {{ x: 1 / (self.x - {err_a}), d: 1, tag: self.tag }}\n\
+             }} else if self.d == 0 && self.x == {err_b} {{\n\
+                 let bad = choose v in {{0}} {{ v > 10 }};\n\
+                 State {{ x: bad, d: 1, tag: self.tag }}\n\
+             }} else "
+        )
+    } else if use_post_err {
+        let err_a = 60 + rng.range(30);
+        let err_b = 110 + rng.range(25);
+        format!(
+            "if self.d == 0 && self.x == {err_a} {{\n\
+                 State {{ x: 1 / (self.x - {err_a}), d: 1, tag: self.tag }}\n\
+             }} else if self.d == 0 && self.x == {err_b} {{\n\
+                 let bad = choose v in {{0}} {{ v > 10 }};\n\
+                 State {{ x: bad, d: 1, tag: self.tag }}\n\
+             }} else "
+        )
+    } else {
+        String::new()
+    };
+
+    let view_clause = if use_view { "view = State::proj;" } else { "" };
+    let constraint_clause = if use_constraint { "constraints = [State::c_ok];" } else { "" };
+    let step_constraint_clause =
+        if use_step_constraint { "step_constraints = [State::sc_ok];" } else { "" };
+    let inv_clause = if use_hard_err { "" } else { "invariants = [State::inv];" };
+    let inv_bound = if use_post_err { 25 } else { 40 + rng.range(80) };
+    let c_bound = init_n + 40;
+
+    let body = if err_branch.is_empty() {
+        format!(
+            "any {{\n\
+                 State {{ x: self.x, d: self.d, tag: self.tag }},\n\
+                 State {{ x: (self.x + {s1}) % {modulus}, d: self.d + 1, tag: self.tag }},\n\
+                 State {{ x: (self.x + {s2}) % {modulus}, d: self.d + 1, tag: self.tag + 1 }},\n\
+             }}"
+        )
+    } else {
+        format!(
+            "{err_branch}{{\n\
+                 any {{\n\
+                     State {{ x: self.x, d: self.d, tag: self.tag }},\n\
+                     State {{ x: (self.x + {s1}) % {modulus}, d: self.d + 1, tag: self.tag }},\n\
+                     State {{ x: (self.x + {s2}) % {modulus}, d: self.d + 1, tag: self.tag + 1 }},\n\
+                 }}\n\
+             }}"
+        )
+    };
+
+    format!(
+        "struct State {{ x: Int, d: 0..=2, tag: Int }}\n\
+         impl State {{\n\
+             action init() -> State {{\n\
+                 any x in 0..={init_max} {{\n\
+                     State {{ x: x, d: 0, tag: x }}\n\
+                 }}\n\
+             }}\n\
+             action next(self) -> State {{\n\
+                 require self.d < 2 && self.x % {dead_mod} != 0;\n\
+                 {body}\n\
+             }}\n\
+             fn proj(self) -> (Int, Int) {{ (self.d, self.x % 43) }}\n\
+             fn c_ok(self) -> Bool {{ self.x < {c_bound} }}\n\
+             fn sc_ok(self, next: State) -> Bool {{ next.x != (self.x + 5) % {modulus} }}\n\
+             fn inv(self) -> Bool {{ self.d == 0 || self.x < {inv_bound} }}\n\
+             fn step_ok(self, next: State) -> Bool {{ next.x <= self.x + 25 }}\n\
+         }}\n\
+         model m {{\n\
+             init = State::init;\n\
+             next = State::next;\n\
+             {view_clause}\n\
+             {constraint_clause}\n\
+             {step_constraint_clause}\n\
+             {inv_clause}\n\
+             step_properties = [State::step_ok];\n\
+         }}\n",
+        init_max = init_n - 1,
+    )
+}
+
+#[test]
+fn parallel_randomized_differential_pbt_36_specs() {
+    let mut rng = Rng(0xD1FF_9A11_B5F7_2026);
+    for case in 0..36 {
+        let src = generate_wide_parallel_spec(&mut rng, case);
+        let prog = load(&src, "m");
+        let max_states = match case % 5 {
+            1 => 165,
+            2 => 220,
+            3 => 340,
+            _ => 2_500,
+        };
+        let max_depth = match case % 6 {
+            2 => Some(1),
+            4 => Some(2),
+            _ => None,
+        };
+        let opts = GraphOptions { max_states, max_depth, ..Default::default() };
+        let res = assert_workers_parity(&prog, &opts);
+        // Also cross-check Backend::Vm vs Backend::MachineCode on every 4th case.
+        if case % 4 == 0 {
+            let vm_opts = GraphOptions { backend: Backend::Vm, ..opts };
+            let vm_res = assert_workers_parity(&prog, &vm_opts);
+            match (res, vm_res) {
+                (Ok(a), Ok(b)) => assert_graphs_equal(&a, &b),
+                (Err(ea), Err(eb)) => assert_eq!(ea, eb),
+                (a, b) => panic!("case {case}: backend mismatch: {a:?} vs {b:?}"),
+            }
+        }
     }
 }
