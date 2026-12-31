@@ -8394,6 +8394,11 @@ impl<'a> Emitter<'a> {
                     let t1 = self.guess_expr_ty(then_br, scope);
                     let t2 = self.guess_expr_ty(else_br, scope);
                     match (t1, t2) {
+                        // An IF can select either a sequence or its elementwise
+                        // update. Reuse the sequence layout only on 1..n.
+                        (_, Some(b @ Ty::Seq(_))) if one_based_function(then_br).is_some() => {
+                            Some(b)
+                        }
                         (Some(a @ (Ty::Option(_) | Ty::Enum(_) | Ty::Struct(_))), _) => Some(a),
                         (_, Some(b @ (Ty::Option(_) | Ty::Enum(_) | Ty::Struct(_)))) => Some(b),
                         (Some(a), _) => Some(a),
@@ -16337,7 +16342,13 @@ impl<'a> Emitter<'a> {
             ExprKind::If { then_br, else_br, .. } => {
                 let left = self.guess_expr_ty(then_br, scope);
                 let right = self.guess_expr_ty(else_br, scope);
-                if matches!(right, Some(Ty::Option(_))) { right } else { left.or(right) }
+                if matches!(right, Some(Ty::Option(_)))
+                    || (matches!(right, Some(Ty::Seq(_))) && one_based_function(then_br).is_some())
+                {
+                    right
+                } else {
+                    left.or(right)
+                }
             }
             ExprKind::Case { arms, other } => {
                 let mut first = None;
