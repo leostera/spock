@@ -271,3 +271,32 @@ Spec == Init /\ [][Next]_msgs
     let (code, report) = migrate_and_check(tla, &format!("{limited}INVARIANT TypeOK\n"));
     assert!(matches!(report.outcome, Outcome::InvariantViolated { .. }), "{code}");
 }
+
+#[test]
+fn partial_record_hint_keeps_the_element_type_of_an_empty_sibling() {
+    // Reduced from StateManager. The unchecked snapshots shape disagrees
+    // with Init. Only the same declaration can type the empty manifests.
+    let tla = r#"
+---- MODULE PartialHint ----
+EXTENDS Naturals
+VARIABLE states
+TypeInvariant == states \in [snapshots : [Nat -> {0, 1}], manifests : SUBSET BOOLEAN]
+Init == states = [snapshots |-> 0, manifests |-> {}]
+Next == UNCHANGED states
+Wrong == states.snapshots = 1
+====
+"#;
+    let cfg = "INIT Init\nNEXT Next\n";
+    let (code, report) = migrate_and_check(tla, cfg);
+    assert_eq!(report.outcome, Outcome::Ok, "{code}");
+    assert_eq!((report.distinct, report.generated), (1, 2), "{code}");
+    assert!(code.contains("manifests: Set<Bool>"), "{code}");
+
+    let (code, report) = migrate_and_check(tla, &format!("{cfg}INVARIANT Wrong\n"));
+    assert!(matches!(report.outcome, Outcome::InvariantViolated { .. }), "{code}");
+
+    // A checked membership cannot silently become an inference hint.
+    let checked = format!("{cfg}INVARIANT TypeInvariant\n");
+    let out = migrate_str(tla, Some(&checked), &MigrateOptions::default()).unwrap();
+    assert!(!out.typecheck_errors.is_empty(), "{}", out.code);
+}

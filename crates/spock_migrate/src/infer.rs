@@ -278,7 +278,7 @@ pub struct Diagnostic {
 /// Complete inferred type environment for a migrated module.
 #[derive(Clone, Debug, Default)]
 pub struct TypeEnv {
-    /// Unconfigured variable memberships in source traversal order.
+    /// Unconfigured variable memberships and inline record fields in source order.
     pub(crate) unchecked_hints: usize,
     pub atom_types: BTreeMap<String, AtomTypeInfo>,
     pub aliases: BTreeMap<String, Ty>,
@@ -3516,6 +3516,17 @@ fn type_from_set_expr(
     env: &mut TypeEnv,
     solver: &mut Solver,
 ) -> Ty {
+    type_from_hint(expr, hint_name, defs, env, solver, None)
+}
+
+fn type_from_hint(
+    expr: &Expr,
+    hint_name: &str,
+    defs: &HashMap<String, &OpDef>,
+    env: &mut TypeEnv,
+    solver: &mut Solver,
+    field_hints: Option<(usize, &BTreeSet<usize>)>,
+) -> Ty {
     match &expr.kind {
         ExprKind::BoolSet => Ty::Bool,
         ExprKind::NatSet => env.nat_override.clone().unwrap_or(Ty::Nat),
@@ -3984,8 +3995,14 @@ fn type_from_set_expr(
                 }
             }
             let mut sfields = Vec::new();
-            for (fname, fset) in fields {
-                let fty = type_from_set_expr(fset, fname, defs, env, solver);
+            for (index, (fname, fset)) in fields.iter().enumerate() {
+                let fty = if field_hints
+                    .is_some_and(|(base, ignored)| ignored.contains(&(base + index)))
+                {
+                    solver.fresh()
+                } else {
+                    type_from_set_expr(fset, fname, defs, env, solver)
+                };
                 sfields.push((fname.clone(), fty));
             }
             if solver.unchecked_record_hint
@@ -4400,10 +4417,20 @@ fn extract_typeok_constraints(
         // Number candidates even on retries so ignoring one never renumbers
         // the rest. A configured invariant is never optional, even when its
         // bounds cannot be stored on the state (checked == false).
+        let mut field_hints = None;
         if solver.unchecked_record_hint
-            && let ExprKind::Infix(InfixOp::In | InfixOp::SubsetEq, lhs, _) = &c.kind
+            && let ExprKind::Infix(InfixOp::In | InfixOp::SubsetEq, lhs, rhs) = &c.kind
             && matches!(&lhs.kind, ExprKind::Ident(v) if var_set.contains(v))
         {
+            // The retry greedily accepts improvements. Try individual
+            // fields first, since dropping the entire record may lose
+            // the only element type for an empty set in a sibling field.
+            if let ExprKind::RecordSet(fields) = &rhs.kind
+                && fields.len() > 1
+            {
+                field_hints = Some((env.unchecked_hints, ignored));
+                env.unchecked_hints += fields.len();
+            }
             let hint = env.unchecked_hints;
             env.unchecked_hints += 1;
             if ignored.contains(&hint) {
@@ -4431,7 +4458,7 @@ fn extract_typeok_constraints(
                 if let ExprKind::Ident(v) = &lhs.kind
                     && var_set.contains(v)
                 {
-                    let ty = type_from_set_expr(rhs, v, defs, env, solver);
+                    let ty = type_from_hint(rhs, v, defs, env, solver, field_hints);
                     if let Some(vt) = env.vars.get(v).cloned() {
                         let u = solver.unify(&vt, &ty);
                         // [DOMAIN x -> S] constrains x's values, but its keys
@@ -4456,7 +4483,7 @@ fn extract_typeok_constraints(
                 if let ExprKind::Ident(v) = &lhs.kind
                     && var_set.contains(v)
                 {
-                    let elem_ty = type_from_set_expr(rhs, v, defs, env, solver);
+                    let elem_ty = type_from_hint(rhs, v, defs, env, solver, field_hints);
                     let set_ty = Ty::Set(Box::new(elem_ty));
                     if let Some(vt) = env.vars.get(v).cloned() {
                         let u = solver.unify(&vt, &set_ty);
