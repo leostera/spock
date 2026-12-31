@@ -5,12 +5,15 @@ use super::*;
 use crate::cfg::{AssignKind, CfgVal};
 use crate::parse::map_expr_children_mut;
 
+type Keys = BTreeSet<String>;
+type Facts = BTreeMap<String, bool>;
+
 #[derive(Default)]
 pub(super) struct Tags {
     candidates: HashSet<String>,
     excluded: HashSet<String>,
     compared: HashSet<String>,
-    shapes: BTreeMap<String, BTreeSet<String>>,
+    shapes: BTreeMap<String, BTreeMap<Keys, Facts>>,
     guards: HashMap<String, (usize, usize)>,
     parameter: Option<String>,
     domains: HashSet<(String, bool)>,
@@ -132,24 +135,43 @@ impl Tags {
         if !env.enums.is_empty() {
             return None;
         }
-        let mut actual = BTreeMap::new();
+        let mut actual: BTreeMap<String, BTreeSet<Keys>> = BTreeMap::new();
         for te in env.tagged_enums.values() {
             if !is_tag(&te.tag_field) {
                 return None;
             }
             for v in &te.variants {
                 let keys = v.fields.iter().map(|(n, _)| n.clone()).collect();
-                if actual.insert(v.tla_tag.clone(), keys).is_some() {
+                if !actual.entry(v.tla_tag.clone()).or_default().insert(keys) {
                     return None;
                 }
             }
         }
         // Reject missing payloads, a missing tag or a variant inferred
         // solely from a comparison instead of a constructor or domain.
-        if self.shapes != actual {
+        if actual.len() != self.shapes.len() {
             return None;
         }
-        env.model_value_tags = true;
+        for (tag, shapes) in self.shapes {
+            if !actual.get(&tag)?.iter().eq(shapes.keys()) {
+                return None;
+            }
+            if shapes.len() == 1 {
+                continue;
+            }
+            // One mtype may carry two disjoint layouts only when a
+            // common boolean field is fixed to opposite values in
+            // every constructor. An omitted payload is not evidence.
+            let mut layouts = shapes.iter();
+            let ((ka, a), (kb, b)) = (layouts.next()?, layouts.next()?);
+            if layouts.next().is_some()
+                || ka.is_subset(kb)
+                || kb.is_subset(ka)
+                || !a.iter().any(|(key, x)| b.get(key).is_some_and(|y| x != y))
+            {
+                return None;
+            }
+        }
         Some(())
     }
 
@@ -257,9 +279,20 @@ impl Tags {
                     };
                     result.push((k.clone(), value));
                 }
-                if self.shapes.entry(tag?).or_insert_with(|| keys.clone()) != &keys {
-                    return None;
+                let mut flags = Facts::new();
+                if !domain && fields.iter().any(|(k, _)| k == "mtype") {
+                    for (key, value) in fields {
+                        if let Bool(bit) = value.kind {
+                            flags.insert(key.clone(), bit);
+                        }
+                    }
                 }
+                self.shapes
+                    .entry(tag?)
+                    .or_default()
+                    .entry(keys)
+                    .and_modify(|stable| stable.retain(|k, v| flags.get(k) == Some(v)))
+                    .or_insert(flags);
                 return Some(Expr::new(
                     if domain { RecordSet(result) } else { RecordLit(result) },
                     e.span,

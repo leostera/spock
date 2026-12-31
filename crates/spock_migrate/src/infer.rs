@@ -1188,14 +1188,14 @@ pub(super) fn infer_with_string_enums(
     cfg: &TlcConfig,
     string_enums: bool,
 ) -> TypeEnv {
-    infer_layout(module, cfg, string_enums, false, &BTreeSet::new(), false)
+    infer_layout(module, cfg, string_enums, false, &BTreeSet::new(), false, false)
 }
 
 // After specializing configured branches, the dead code that revealed a
 // shared domain may be gone. Give model values one carrier, preserving the
 // explicitly configured subsets and leaving sentinels to Option lowering.
 pub(super) fn infer_specialized(module: &TlaModule, cfg: &TlcConfig) -> TypeEnv {
-    infer_layout(module, cfg, false, true, &BTreeSet::new(), false)
+    infer_layout(module, cfg, false, true, &BTreeSet::new(), false, false)
 }
 
 pub(super) fn infer_without_hints(
@@ -1203,11 +1203,15 @@ pub(super) fn infer_without_hints(
     cfg: &TlcConfig,
     ignored: &BTreeSet<usize>,
 ) -> TypeEnv {
-    infer_layout(module, cfg, true, false, ignored, false)
+    infer_layout(module, cfg, true, false, ignored, false, false)
 }
 
 pub(super) fn infer_record_scope(module: &TlaModule, cfg: &TlcConfig) -> TypeEnv {
-    infer_layout(module, cfg, false, false, &BTreeSet::new(), true)
+    infer_layout(module, cfg, false, false, &BTreeSet::new(), true, false)
+}
+
+pub(super) fn infer_message_tags(module: &TlaModule, cfg: &TlcConfig) -> TypeEnv {
+    infer_layout(module, cfg, true, false, &BTreeSet::new(), false, true)
 }
 
 fn infer_layout(
@@ -1217,8 +1221,9 @@ fn infer_layout(
     shared_atoms: bool,
     ignored: &BTreeSet<usize>,
     record_scope: bool,
+    model_value_tags: bool,
 ) -> TypeEnv {
-    let mut env = TypeEnv::default();
+    let mut env = TypeEnv { model_value_tags, ..Default::default() };
     let mut solver = Solver::new(string_enums);
     solver.join_fields = shared_atoms;
 
@@ -10033,7 +10038,10 @@ fn synthesize_tagged_enums_from_clashes(
                     all_ok = false;
                     break;
                 };
-                if tags.is_empty() || tags.iter().any(|t| !seen_tags.insert(t.clone())) {
+                if tags.is_empty()
+                    || (!(env.model_value_tags && cand == "mtype")
+                        && tags.iter().any(|t| !seen_tags.insert(t.clone())))
+                {
                     all_ok = false;
                     break;
                 }
@@ -10106,6 +10114,29 @@ fn synthesize_tagged_enums_from_clashes(
                     tla_tag: t.clone(),
                     fields: payload_fields.clone(),
                 });
+            }
+        }
+        // A response can carry different fields for success and
+        // failure. These names identify storage only; the original
+        // discriminant is still returned by every tag projection.
+        if env.model_value_tags && tag_field == "mtype" {
+            for i in 0..variants.len() {
+                let current = &variants[i];
+                let Some((_, other)) = variants
+                    .iter()
+                    .enumerate()
+                    .find(|(j, v)| *j != i && v.tla_tag == current.tla_tag)
+                else {
+                    continue;
+                };
+                if let Some((key, _)) = current
+                    .fields
+                    .iter()
+                    .find(|(name, _)| other.fields.iter().all(|(k, _)| k != name))
+                {
+                    let suffix = to_variant_name(key);
+                    variants[i].ctor_name.push_str(&format!("With{suffix}"));
+                }
             }
         }
         let mut tname = "Msg".to_string();

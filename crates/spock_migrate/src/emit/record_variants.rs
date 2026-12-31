@@ -19,7 +19,11 @@ pub(super) fn retry(module: &TlaModule, cfg: &TlcConfig, opts: &EmitOptions) -> 
         None if changed => (expanded, None),
         None => return None,
     };
-    let mut env = crate::infer::infer_module(&expanded, cfg);
+    let mut env = if tags.is_some() {
+        crate::infer::infer_message_tags(&expanded, cfg)
+    } else {
+        crate::infer::infer_module(&expanded, cfg)
+    };
     if changed {
         share_storage(&mut env)?;
     }
