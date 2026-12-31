@@ -22,6 +22,8 @@ FROM builder-base AS builder-cli
 
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+# crates/spock/SKILL.md is a symlink to ../../skills/spock/SKILL.md; copy its target.
+COPY skills ./skills
 
 RUN --mount=type=cache,id=spock-cargo-registry,sharing=shared,target=/usr/local/cargo/registry \
     --mount=type=cache,id=spock-cargo-git,sharing=shared,target=/usr/local/cargo/git \
