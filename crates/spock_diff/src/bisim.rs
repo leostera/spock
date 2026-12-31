@@ -392,13 +392,8 @@ struct XBlock {
     in_queue: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SplitMode {
-    None,
-    ByB,
-    BySPrime,
-    ThreeWay,
-}
+const SPLIT_BY_B: u8 = 1;
+const SPLIT_BY_SPRIME: u8 = 2;
 
 struct PaigeTarjanOutput {
     block_of: Vec<u32>,
@@ -595,7 +590,7 @@ fn paige_tarjan_refine(view: &DisjointUnionView<'_>) -> PaigeTarjanOutput {
     let mut block_in_b = vec![0u32; n];
     let mut block_in_both = vec![0u32; n];
     let mut block_write_end = vec![0u32; n];
-    let mut block_split_mode = vec![SplitMode::None; n];
+    let mut block_split_flags = vec![0u8; n];
     let mut touched_u: Vec<u32> = Vec::new();
     let mut touched_blocks: Vec<u32> = Vec::new();
 
@@ -687,7 +682,7 @@ fn paige_tarjan_refine(view: &DisjointUnionView<'_>) -> PaigeTarjanOutput {
             }
         }
 
-        // Pass 2b: Decide split mode for each touched block.
+        // Pass 2b: Decide split flags for each touched block.
         let mut any_step1 = false;
         let mut any_step2 = false;
         for &d_u32 in &touched_blocks {
@@ -697,23 +692,12 @@ fn paige_tarjan_refine(view: &DisjointUnionView<'_>) -> PaigeTarjanOutput {
             let c1 = d_len - c_in;
             let c2 = block_in_both[d];
             let c3 = c_in - c2;
-            let mode = match (c1 > 0, c2 > 0, c3 > 0) {
-                (true, true, true) => {
-                    any_step1 = true;
-                    any_step2 = true;
-                    SplitMode::ThreeWay
-                }
-                (true, true, false) | (true, false, true) => {
-                    any_step1 = true;
-                    SplitMode::ByB
-                }
-                (false, true, true) => {
-                    any_step2 = true;
-                    SplitMode::BySPrime
-                }
-                _ => SplitMode::None,
-            };
-            block_split_mode[d] = mode;
+            let by_b = c1 > 0 && c_in > 0;
+            let by_sprime = c2 > 0 && c3 > 0;
+            any_step1 |= by_b;
+            any_step2 |= by_sprime;
+            block_split_flags[d] =
+                (u8::from(by_b) * SPLIT_BY_B) | (u8::from(by_sprime) * SPLIT_BY_SPRIME);
             block_write_end[d] = p_blocks[d].end;
         }
 
@@ -722,8 +706,7 @@ fn paige_tarjan_refine(view: &DisjointUnionView<'_>) -> PaigeTarjanOutput {
             for &u_u32 in &touched_u {
                 let u = u_u32 as usize;
                 let d = block_of[u] as usize;
-                let mode = block_split_mode[d];
-                if mode == SplitMode::ByB || mode == SplitMode::ThreeWay {
+                if (block_split_flags[d] & SPLIT_BY_B) != 0 {
                     let target = block_write_end[d] - 1;
                     block_write_end[d] = target;
                     let cur_pos = pos[u] as usize;
@@ -736,16 +719,14 @@ fn paige_tarjan_refine(view: &DisjointUnionView<'_>) -> PaigeTarjanOutput {
         if any_step2 {
             for &d_u32 in &touched_blocks {
                 let d = d_u32 as usize;
-                let mode = block_split_mode[d];
-                if mode == SplitMode::BySPrime || mode == SplitMode::ThreeWay {
+                if (block_split_flags[d] & SPLIT_BY_SPRIME) != 0 {
                     block_write_end[d] = p_blocks[d].end;
                 }
             }
             for &u_u32 in &touched_u {
                 let u = u_u32 as usize;
                 let d = block_of[u] as usize;
-                let mode = block_split_mode[d];
-                if (mode == SplitMode::BySPrime || mode == SplitMode::ThreeWay) && !u_in_sprime[u] {
+                if (block_split_flags[d] & SPLIT_BY_SPRIME) != 0 && !u_in_sprime[u] {
                     let target = block_write_end[d] - 1;
                     block_write_end[d] = target;
                     let cur_pos = pos[u] as usize;
@@ -756,12 +737,47 @@ fn paige_tarjan_refine(view: &DisjointUnionView<'_>) -> PaigeTarjanOutput {
 
         // Pass 2e: Materialize subblocks, update `block_of` ONLY on touched subblocks, and
         // record immutable split-tree edges.
+        let mut carve = |cur_blk: usize,
+                         mid: u32,
+                         new_end: u32,
+                         parent_node: u32,
+                         keep_first_on_left: bool,
+                         xid: u32,
+                         p_blocks: &mut Vec<PBlock>,
+                         x_blocks: &mut [XBlock],
+                         compound_queue: &mut VecDeque<u32>,
+                         block_of: &mut [u32]|
+         -> (usize, u32) {
+            let (first, second) = create_split_children(&mut split_nodes, parent_node, step);
+            let (left_node, right_node) =
+                if keep_first_on_left { (first, second) } else { (second, first) };
+            p_blocks[cur_blk].end = mid;
+            p_blocks[cur_blk].split_node = left_node;
+
+            let child = p_blocks.len() as u32;
+            p_blocks.push(PBlock {
+                start: mid,
+                end: new_end,
+                x_block: xid,
+                prev_in_x: NONE,
+                next_in_x: NONE,
+                split_node: right_node,
+            });
+            link_p_block_into_x(p_blocks, x_blocks, compound_queue, child, xid);
+            for &u_u32 in &order[mid as usize..new_end as usize] {
+                block_of[u_u32 as usize] = child;
+            }
+            (child as usize, right_node)
+        };
+
         for &d_u32 in &touched_blocks {
             let d = d_u32 as usize;
-            let mode = block_split_mode[d];
-            if mode == SplitMode::None {
+            let flags = block_split_flags[d];
+            if flags == 0 {
                 continue;
             }
+            let by_b = (flags & SPLIT_BY_B) != 0;
+            let by_sprime = (flags & SPLIT_BY_SPRIME) != 0;
             let d_start = p_blocks[d].start;
             let d_end = p_blocks[d].end;
             let xid = p_blocks[d].x_block;
@@ -770,110 +786,40 @@ fn paige_tarjan_refine(view: &DisjointUnionView<'_>) -> PaigeTarjanOutput {
             let c1 = (d_end - d_start) - c_in;
             let c2 = block_in_both[d];
 
-            match mode {
-                SplitMode::None => {}
-                SplitMode::ByB => {
-                    let (node_in, node_out) =
-                        create_split_children(&mut split_nodes, old_node, step);
-                    let mid = d_start + c1;
-                    p_blocks[d].end = mid;
-                    p_blocks[d].split_node = node_out;
-
-                    let d_in = p_blocks.len() as u32;
-                    p_blocks.push(PBlock {
-                        start: mid,
-                        end: d_end,
-                        x_block: xid,
-                        prev_in_x: NONE,
-                        next_in_x: NONE,
-                        split_node: node_in,
-                    });
-                    link_p_block_into_x(
-                        &mut p_blocks,
-                        &mut x_blocks,
-                        &mut compound_queue,
-                        d_in,
-                        xid,
-                    );
-                    for &u_u32 in &order[mid as usize..d_end as usize] {
-                        block_of[u_u32 as usize] = d_in;
-                    }
-                }
-                SplitMode::BySPrime => {
-                    let (node_2, node_3) = create_split_children(&mut split_nodes, old_node, step);
-                    let mid = d_start + c2;
-                    p_blocks[d].end = mid;
-                    p_blocks[d].split_node = node_2;
-
-                    let d_3 = p_blocks.len() as u32;
-                    p_blocks.push(PBlock {
-                        start: mid,
-                        end: d_end,
-                        x_block: xid,
-                        prev_in_x: NONE,
-                        next_in_x: NONE,
-                        split_node: node_3,
-                    });
-                    link_p_block_into_x(
-                        &mut p_blocks,
-                        &mut x_blocks,
-                        &mut compound_queue,
-                        d_3,
-                        xid,
-                    );
-                    for &u_u32 in &order[mid as usize..d_end as usize] {
-                        block_of[u_u32 as usize] = d_3;
-                    }
-                }
-                SplitMode::ThreeWay => {
-                    let (node_in, node_out) =
-                        create_split_children(&mut split_nodes, old_node, step);
-                    let (node_2, node_3) = create_split_children(&mut split_nodes, node_in, step);
-                    let mid1 = d_start + c1;
-                    let mid2 = mid1 + c2;
-                    p_blocks[d].end = mid1;
-                    p_blocks[d].split_node = node_out;
-
-                    let d_2 = p_blocks.len() as u32;
-                    p_blocks.push(PBlock {
-                        start: mid1,
-                        end: mid2,
-                        x_block: xid,
-                        prev_in_x: NONE,
-                        next_in_x: NONE,
-                        split_node: node_2,
-                    });
-                    link_p_block_into_x(
-                        &mut p_blocks,
-                        &mut x_blocks,
-                        &mut compound_queue,
-                        d_2,
-                        xid,
-                    );
-                    for &u_u32 in &order[mid1 as usize..mid2 as usize] {
-                        block_of[u_u32 as usize] = d_2;
-                    }
-
-                    let d_3 = p_blocks.len() as u32;
-                    p_blocks.push(PBlock {
-                        start: mid2,
-                        end: d_end,
-                        x_block: xid,
-                        prev_in_x: NONE,
-                        next_in_x: NONE,
-                        split_node: node_3,
-                    });
-                    link_p_block_into_x(
-                        &mut p_blocks,
-                        &mut x_blocks,
-                        &mut compound_queue,
-                        d_3,
-                        xid,
-                    );
-                    for &u_u32 in &order[mid2 as usize..d_end as usize] {
-                        block_of[u_u32 as usize] = d_3;
-                    }
-                }
+            let mut cur_blk = d;
+            let mut cur_start = d_start;
+            let mut cur_node = old_node;
+            if by_b {
+                let mid1 = cur_start + c1;
+                let end1 = if by_sprime { mid1 + c2 } else { d_end };
+                (cur_blk, cur_node) = carve(
+                    cur_blk,
+                    mid1,
+                    end1,
+                    cur_node,
+                    false,
+                    xid,
+                    &mut p_blocks,
+                    &mut x_blocks,
+                    &mut compound_queue,
+                    &mut block_of,
+                );
+                cur_start = mid1;
+            }
+            if by_sprime {
+                let mid2 = cur_start + c2;
+                let _ = carve(
+                    cur_blk,
+                    mid2,
+                    d_end,
+                    cur_node,
+                    true,
+                    xid,
+                    &mut p_blocks,
+                    &mut x_blocks,
+                    &mut compound_queue,
+                    &mut block_of,
+                );
             }
         }
     }
@@ -1721,7 +1667,7 @@ struct LazySimSolver<'a> {
     init_watch: Vec<u32>,
     init_cursor: Vec<u32>,
     init_hint: Vec<u32>,
-    discover_queue: VecDeque<u32>,
+    next_discover: usize,
     refute_queue: VecDeque<u32>,
 }
 
@@ -1761,7 +1707,7 @@ impl<'a> LazySimSolver<'a> {
             init_watch: vec![NONE; init_len],
             init_cursor: vec![0; init_len],
             init_hint,
-            discover_queue: VecDeque::new(),
+            next_discover: 0,
             refute_queue: VecDeque::new(),
         }
     }
@@ -1806,7 +1752,6 @@ impl<'a> LazySimSolver<'a> {
         if !self.check_budget() {
             return None;
         }
-        self.discover_queue.push_back(pid);
         Some(pid)
     }
 
@@ -2125,9 +2070,11 @@ impl<'a> LazySimSolver<'a> {
                 Ok(None) => {}
                 Err(reason) => return SimOutcome::Undecided(reason),
             }
-            let Some(pid) = self.discover_queue.pop_front() else {
+            if self.next_discover >= self.pair_ab.len() {
                 break;
-            };
+            }
+            let pid = self.next_discover as u32;
+            self.next_discover += 1;
             if let Err(reason) = self.expand_pair(pid) {
                 return SimOutcome::Undecided(reason);
             }
