@@ -1396,6 +1396,9 @@ impl<'a> Emitter<'a> {
             {
                 skip.insert(d.name.clone());
             }
+            if d.params.is_empty() && self.shifted_nat_bound(&d.body, None).is_some() {
+                skip.insert(d.name.clone());
+            }
             // MC is only a convention. MCNext and its wrappers can be real
             // dependencies. Leave them to the reachability walk below.
             // Skip helper ops that prime one of their own parameters (e.g. `Lose(q)` with `q' = ...`),
@@ -2110,35 +2113,62 @@ impl<'a> Emitter<'a> {
     // Removing a literal prefix or adding the consecutive negatives
     // immediately below zero gives another integer interval. Restrict this
     // to literals so a demanded set expression can never disappear.
-    fn shifted_nat_bound(&self, set: &Expr) -> Option<i64> {
+    fn shifted_nat_bound(&self, set: &Expr, scope: Option<&Scope>) -> Option<i64> {
         let ExprKind::Infix(op @ (InfixOp::SetMinus | InfixOp::Cup), base, change) = &set.kind
         else {
             return None;
         };
-        if !matches!(base.kind, ExprKind::NatSet)
-            || self.configured_nat()
-            || !self.builtin_domain("Nat")
-        {
+        if self.configured_nat() || !self.builtin_domain("Nat") {
             return None;
         }
         let ExprKind::SetLit(items) = &change.kind else { return None };
+        // A named interval can re-admit excluded timestamps via a
+        // singleton (often a named sentinel). Resolve only literal,
+        // unshadowed nullary definitions, never an arbitrary operation.
+        let alias = |name: &str| {
+            let d = self.defs.get(name)?;
+            (d.params.is_empty()
+                && !d.is_recursive
+                && !self.env.cfg_overrides.contains_key(name)
+                && !self.env.consts.contains_key(name)
+                && !scope
+                    .is_some_and(|s| s.locals.contains_key(name) || s.local_tys.contains_key(name)))
+            .then_some(&d.body)
+        };
+        let lower = match &base.kind {
+            ExprKind::NatSet => 0,
+            ExprKind::Ident(n) if matches!(op, InfixOp::Cup) => {
+                let expr = alias(n)?;
+                // Limit unfolding to one interval over the actual Nat set.
+                if !matches!(&expr.kind, ExprKind::Infix(_, x, _) if matches!(x.kind, ExprKind::NatSet))
+                {
+                    return None;
+                }
+                self.shifted_nat_bound(expr, scope)?
+            }
+            _ => return None,
+        };
         let ns = items
             .iter()
-            .map(|item| match &item.kind {
-                ExprKind::Int(n) => Some(*n),
-                ExprKind::Prefix(PrefixOp::Neg, arg) => match arg.kind {
-                    ExprKind::Int(n) => n.checked_neg(),
+            .map(|item| {
+                let value = if let ExprKind::Ident(n) = &item.kind { alias(n)? } else { item };
+                match &value.kind {
+                    ExprKind::Int(n) => Some(*n),
+                    ExprKind::Prefix(PrefixOp::Neg, arg) => match arg.kind {
+                        ExprKind::Int(n) => n.checked_neg(),
+                        _ => None,
+                    },
                     _ => None,
-                },
-                _ => None,
+                }
             })
             .collect::<Option<BTreeSet<_>>>()?;
-        let n = ns.len() as i64;
-        match op {
-            InfixOp::SetMinus if ns.iter().copied().eq(0..n) => Some(n),
-            InfixOp::Cup if ns.iter().copied().eq(-n..0) => Some(-n),
-            _ => None,
+        if matches!(op, InfixOp::SetMinus) {
+            let n = ns.len() as i64;
+            return ns.into_iter().eq(0..n).then_some(n);
         }
+        let n = ns.range(..lower).count() as i64;
+        let start = lower.checked_sub(n)?;
+        ns.range(..lower).copied().eq(start..lower).then_some(start)
     }
 
     fn is_structural_set_rhs(&self, expr: &Expr, lhs_ty: Option<&Ty>, depth: usize) -> bool {
@@ -2152,7 +2182,7 @@ impl<'a> Emitter<'a> {
         match &expr.kind {
             ExprKind::IntSet | ExprKind::NatSet | ExprKind::StrSet | ExprKind::BoolSet => true,
             ExprKind::SetFilter { bound, .. } if self.integer_filter(bound) => true,
-            _ if self.shifted_nat_bound(expr).is_some() => true,
+            _ if self.shifted_nat_bound(expr, None).is_some() => true,
             ExprKind::Prefix(PrefixOp::Powerset, _) | ExprKind::RecordSet(_) => true,
             ExprKind::Prefix(PrefixOp::Union, inner) => {
                 matches!(&inner.kind, ExprKind::SetLit(items) if !items.is_empty())
@@ -2529,7 +2559,7 @@ impl<'a> Emitter<'a> {
             return format!("({{ let {local}: Int = {lhs_str}; {guard}({predicate}) }})");
         }
 
-        if let Some(lower) = self.shifted_nat_bound(rhs) {
+        if let Some(lower) = self.shifted_nat_bound(rhs, Some(scope)) {
             return format!("(({lhs_str}) >= {lower})");
         }
 
@@ -9877,6 +9907,13 @@ impl<'a> Emitter<'a> {
         if self.env.atom_members.contains_key(name) {
             return self.env.atom_name(name).to_owned();
         }
+        if let Some(d) = self.defs.get(name)
+            && d.params.is_empty()
+            && !self.env.cfg_overrides.contains_key(name)
+            && self.shifted_nat_bound(&d.body, None).is_some()
+        {
+            return self.unresolved_expr("enumerating Nat requires a finite override".into());
+        }
         if let Some(ty) = self.env.set_def_types.get(name) {
             return self.emit_named_domain(name, ty, scope);
         }
@@ -11523,7 +11560,7 @@ impl<'a> Emitter<'a> {
                 let value = self.emit_expr(lhs, scope, Some(&Ty::Int));
                 return format!("{value} {cmp} 0");
             }
-            if let Some(lower) = self.shifted_nat_bound(rhs) {
+            if let Some(lower) = self.shifted_nat_bound(rhs, Some(scope)) {
                 let value = self.emit_expr(lhs, scope, Some(&Ty::Int));
                 return format!("({value}) {cmp} {lower}");
             }

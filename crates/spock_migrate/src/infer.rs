@@ -3711,6 +3711,11 @@ fn type_from_hint(
 ) -> Ty {
     match &expr.kind {
         ExprKind::BoolSet => Ty::Bool,
+        ExprKind::Infix(InfixOp::SetMinus, domain, _)
+            if matches!(domain.kind, ExprKind::NatSet) =>
+        {
+            env.nat_override.clone().unwrap_or(Ty::Int)
+        }
         ExprKind::NatSet => env.nat_override.clone().unwrap_or(Ty::Nat),
         ExprKind::IntSet => Ty::Int,
         ExprKind::StrSet => Ty::Str,
