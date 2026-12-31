@@ -6312,10 +6312,26 @@ fn infer_expr(
             let bt = infer_expr(base, locals, defs, op_sigs, var_set, env, solver);
             for upd in updates {
                 let mut cur = solver.resolve(&bt);
+                let mut field_update = false;
                 for (index, step) in upd.path.iter().enumerate() {
                     // A record field can itself be a type variable bound
                     // to a record. Follow that binding on the next path step.
                     cur = solver.resolve_head(&cur);
+                    // On a record, !["name"] and !.name select the same
+                    // field. Keep its type variable for mixed updates and @.
+                    // A map with a string key still needs map inference.
+                    let named_field;
+                    let step = if let ExceptStep::Index(args) = step
+                        && let [arg] = args.as_slice()
+                        && let ExprKind::Str(name) = &arg.kind
+                        && matches!(&cur, Ty::Struct(_))
+                    {
+                        named_field = ExceptStep::Field(name.clone());
+                        &named_field
+                    } else {
+                        step
+                    };
+                    field_update = matches!(step, ExceptStep::Field(_));
                     if let Ty::Option(inner) = &cur
                         && matches!(step, ExceptStep::Field(_))
                         && matches!(inner.as_ref(), Ty::Struct(_))
@@ -6423,7 +6439,7 @@ fn infer_expr(
                 let outer = solver.previous_value.replace(cur.clone());
                 let vt = infer_expr(&upd.value, locals, defs, op_sigs, var_set, env, solver);
                 solver.previous_value = outer;
-                let unified_v = if matches!(upd.path.last(), Some(ExceptStep::Field(_))) {
+                let unified_v = if field_update {
                     solver.unify_field(&cur, &vt, env)
                 } else if !solver.string_enums
                     && match &cur {
