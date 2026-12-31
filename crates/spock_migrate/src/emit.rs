@@ -13938,10 +13938,22 @@ impl<'a> Emitter<'a> {
                     {
                         let f = self.emit_expr(&args[0], scope, None);
                         // An empty function is the empty sequence even when
-                        // its inferred keys are tuples. No nonempty function
-                        // with such keys can have the domain 1..n.
+                        // its keys cannot be integers. Never compare such
+                        // a domain with an integer range.
                         let domain = match ty {
-                            Some(Ty::Map(key, _)) if matches!(*key, Ty::Tuple(_)) => "_n == 0",
+                            Some(Ty::Map(key, _))
+                                if matches!(
+                                    *key,
+                                    Ty::Tuple(_)
+                                        | Ty::Bool
+                                        | Ty::Str
+                                        | Ty::Atom(_)
+                                        | Ty::Enum(_)
+                                        | Ty::Struct(_)
+                                ) =>
+                            {
+                                "_n == 0"
+                            }
                             _ => "_f.keys() == (1..=_n)",
                         };
                         return format!(
@@ -15654,6 +15666,7 @@ impl<'a> Emitter<'a> {
 
     fn guess_expr_ty(&self, expr: &Expr, scope: &Scope) -> Option<Ty> {
         match &expr.kind {
+            ExprKind::BoolSet => Some(Ty::Set(Box::new(Ty::Bool))),
             ExprKind::Bool(_) => Some(Ty::Bool),
             ExprKind::Int(_) => Some(Ty::Int),
             // Quoted model values and enum constructors need not lower to String.
@@ -15935,6 +15948,16 @@ impl<'a> Emitter<'a> {
                     _ => None,
                 }
             }
+            ExprKind::Infix(InfixOp::MapTo, key, value) => {
+                let key = self.guess_let_ty(key, scope)?;
+                let value = self.guess_let_ty(value, scope)?;
+                Some(Ty::Map(Box::new(key), Box::new(value)))
+            }
+            ExprKind::Infix(InfixOp::FuncOverride, left, right) => {
+                let lhs = self.guess_expr_ty(left, scope)?;
+                let rhs = self.guess_expr_ty(right, scope)?;
+                (lhs == rhs && matches!(lhs, Ty::Map(..))).then_some(lhs)
+            }
             ExprKind::FuncLit { body, bounds } => {
                 // The bound key is in scope in the body, including identity
                 // functions such as [i \in {2,1} |-> i] used via a LET alias.
@@ -15944,7 +15967,12 @@ impl<'a> Emitter<'a> {
                 {
                     let mut inner = scope.clone();
                     inner.local_tys.insert(name.clone(), (*k).clone());
-                    return self.guess_expr_ty(body, &inner).map(|v| Ty::Map(k, Box::new(v)));
+                    let value = if is_comparison_expr(body) {
+                        Ty::Bool
+                    } else {
+                        self.guess_let_ty(body, &inner)?
+                    };
+                    return Some(Ty::Map(k, Box::new(value)));
                 }
                 self.guess_expr_ty(body, scope).map(|v| Ty::Map(Box::new(Ty::Int), Box::new(v)))
             }
