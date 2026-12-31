@@ -209,7 +209,6 @@ Keep Spock out of production dependencies:
 - **`spock prove [PATHS...]`** — Run unbounded inductive invariant proofs (`--triage-depth 6`, `--solver native|z3|cvc5`, `--timeout SECS`).
 - **`spock check --symbolic --depth N`** — Run bounded symbolic model checking via SMT up to depth `N`.
 - **`redteam/` harnesses (in the Spock repo)** — Differential and fuzzing scripts including `redteam/differential.py`, `redteam/engine/{workers_diff,trace_roundtrip,backend_diff}.py`, `redteam/frontend/parser_mutate.py`, and `redteam/smt/abstract_fuzz.py`, with minimized regression specs stored in `redteam/repros/`.
-- **Public bug-hunt catalog (in the Spock repo)** — After adding or updating verified bug bundles, run `bun run bughunt:sync` (invokes `bughunt/build-catalog.ts`) to rebuild `bughunt/results/catalog.json`.
 
 ## Keep verifying
 

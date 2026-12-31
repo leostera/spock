@@ -448,7 +448,7 @@ describe('spocklang.dev worker', () => {
     expect(handle(new Request('https://spocklang.dev/benchmarks', { method: 'POST' }))?.status).toBe(405);
   });
 
-  test('skips /bughunt route and enforces identical shared topbar across every page including /try and /book', async () => {
+  test('skips removed /bughunt route and enforces identical shared topbar across every page including /try and /book', async () => {
     expect(handle(new Request('https://spocklang.dev/bughunt'))).toBeNull();
     const routes = ['/', '/try', '/learn', '/features', '/benchmarks', '/research', '/changelog', '/compare', '/book'];
     for (const route of routes) {

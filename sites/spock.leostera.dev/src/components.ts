@@ -44,7 +44,7 @@ export interface PillItem {
   readonly dataAttr?: string;
 }
 
-/** Canonical centered segmented pill bar (used by /benchmarks, /bughunt, /compare). */
+/** Canonical centered segmented pill bar (used by /benchmarks, /compare). */
 export function pillBar(opts: {
   readonly ariaLabel: string;
   readonly items: readonly PillItem[];
