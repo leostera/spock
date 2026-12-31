@@ -8,9 +8,18 @@
 //! [`Store`], and outgoing transitions are stored in Compressed Sparse Row (CSR) layout so
 //! large graphs avoid eager `Vec<Value>` un-sharing and per-state heap allocations.
 
-use std::{collections::BTreeMap, fmt, sync::Arc};
+use std::{
+    cell::UnsafeCell,
+    collections::BTreeMap,
+    fmt,
+    panic::AssertUnwindSafe,
+    sync::{
+        Arc, Barrier, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering},
+    },
+};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use spock_ir::{ActionId, Program, Type, TypeDef, TypeId, Value};
 
 use crate::{
@@ -23,7 +32,10 @@ use crate::{
     report::decode_field_with_types,
     rt::{Error, Heap},
     search::{failing, failing_step},
-    store::{FIRST_LOG2, Kind, SESSION_FIRST_CHUNK, SESSION_LOG2, Store, StoreWriter},
+    store::{
+        FIRST_LOG2, Kind, REHASH_RUN, SESSION_FIRST_CHUNK, SESSION_LOG2, Store, StoreWriter,
+        in_parallel, put_rehashed, try_zeroed_chunks, zeroed_slots,
+    },
     symmetry::{Renamer, Symmetry},
     threads,
     vm::Vm,
@@ -40,11 +52,14 @@ pub struct GraphOptions {
     pub max_depth: Option<u32>,
     /// Execution backend (defaults to [`Backend::default`]).
     pub backend: Backend,
+    /// Number of worker threads for level-synchronous parallel BFS (`0` or `1` = single-threaded
+    /// inline execution; `> 1` = deterministic parallel BFS matching `workers = 1` bit-for-bit).
+    pub workers: usize,
 }
 
 impl Default for GraphOptions {
     fn default() -> Self {
-        Self { max_states: 1_000_000, max_depth: None, backend: Backend::default() }
+        Self { max_states: 1_000_000, max_depth: None, backend: Backend::default(), workers: 1 }
     }
 }
 
@@ -289,6 +304,39 @@ impl WordArenaIndex {
         }
     }
 
+    /// Ensures the hash table has room for `additional` more entries at <= 70% load in a single
+    /// resize, avoiding repeated rehashing during batch level commits.
+    fn reserve_for(
+        &mut self,
+        additional: usize,
+        arena: &[Word],
+        width: usize,
+        rehash: &impl Fn(&[Word]) -> u64,
+    ) {
+        let needed = self.len.saturating_add(additional);
+        if needed.saturating_mul(10) < self.slots.len().saturating_mul(7) {
+            return;
+        }
+        let mut new_cap = self.slots.len();
+        while needed.saturating_mul(10) >= new_cap.saturating_mul(7) {
+            new_cap = new_cap.saturating_mul(2);
+        }
+        self.grow_to(new_cap, arena, width, rehash);
+    }
+
+    /// Inserts `idx` with precomputed `hash` when capacity was already ensured via [`Self::reserve_for`].
+    #[inline]
+    fn insert_pre_reserved(&mut self, idx: u32, hash: u64) {
+        let mask = self.slots.len() - 1;
+        let packed = Self::pack(Self::tag(hash), idx);
+        let mut pos = (hash as usize) & mask;
+        while self.slots[pos] != 0 {
+            pos = (pos + 1) & mask;
+        }
+        self.slots[pos] = packed;
+        self.len += 1;
+    }
+
     /// Inserts `idx` (whose words MUST already occupy `arena[idx * width .. (idx + 1) * width]`),
     /// assuming `key` is not already present in the index.
     fn insert(
@@ -300,20 +348,18 @@ impl WordArenaIndex {
         rehash: &impl Fn(&[Word]) -> u64,
     ) {
         if (self.len + 1) * 10 >= self.slots.len() * 7 {
-            self.grow(arena, width, rehash);
+            self.grow_to(self.slots.len() * 2, arena, width, rehash);
         }
-        let mask = self.slots.len() - 1;
-        let packed = Self::pack(Self::tag(hash), idx);
-        let mut pos = (hash as usize) & mask;
-        while self.slots[pos] != 0 {
-            pos = (pos + 1) & mask;
-        }
-        self.slots[pos] = packed;
-        self.len += 1;
+        self.insert_pre_reserved(idx, hash);
     }
 
-    fn grow(&mut self, arena: &[Word], width: usize, rehash: &impl Fn(&[Word]) -> u64) {
-        let new_cap = self.slots.len() * 2;
+    fn grow_to(
+        &mut self,
+        new_cap: usize,
+        arena: &[Word],
+        width: usize,
+        rehash: &impl Fn(&[Word]) -> u64,
+    ) {
         let mask = new_cap - 1;
         let mut new_slots = vec![0u64; new_cap];
         for &slot in &self.slots {
@@ -330,6 +376,1035 @@ impl WordArenaIndex {
             new_slots[pos] = packed;
         }
         self.slots = new_slots;
+    }
+}
+
+/// Three-guard inline threshold matching `search.rs`: small or low-fanout frontiers execute
+/// directly on the coordinator without spawning workers or paying barrier synchronization.
+const INLINE_FRONTIER_MAX: usize = 128;
+const INLINE_GEN_MAX: u64 = 4_096;
+const INLINE_LEVEL_US_MAX: u128 = 200;
+
+/// Worker stack size matching `threads::BIG_STACK` for deeply recursive specifications.
+const WORKER_STACK_BYTES: usize = 256 << 20;
+
+const LEVEL_CHUNK_LEN: usize = 1024;
+const MAX_LEVEL_CHUNKS: usize = 16_384;
+const LEVEL_INDEX_BITS: u32 = 40;
+const LEVEL_INDEX_MASK: u64 = (1u64 << LEVEL_INDEX_BITS) - 1;
+const LEVEL_TAG_SHIFT: u32 = 48;
+const LEVEL_ID_MASK: u64 = (1u64 << LEVEL_TAG_SHIFT) - 1;
+
+const ACTION_NONE: u32 = 0x3FFF_FFFF;
+const ACTION_MASK: u32 = 0x3FFF_FFFF;
+const ACTION_OVERFLOW_BIT: u32 = 1u32 << 31;
+
+#[inline]
+fn pack_action(action: Option<ActionId>, had_overflow: bool) -> u32 {
+    let base = action.map_or(ACTION_NONE, |a| a.0 & ACTION_MASK);
+    if had_overflow { base | ACTION_OVERFLOW_BIT } else { base }
+}
+
+#[inline]
+fn unpack_action(packed: u32) -> Option<ActionId> {
+    let base = packed & ACTION_MASK;
+    if base == ACTION_NONE { None } else { Some(ActionId(base)) }
+}
+
+#[inline]
+fn action_had_overflow(packed: u32) -> bool {
+    (packed & ACTION_OVERFLOW_BIT) != 0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct LevelId(u64);
+
+impl LevelId {
+    #[inline]
+    fn new(worker: usize, index: usize) -> Self {
+        Self(((worker as u64) << LEVEL_INDEX_BITS) | (index as u64))
+    }
+
+    #[inline]
+    fn worker(self) -> usize {
+        (self.0 >> LEVEL_INDEX_BITS) as usize
+    }
+
+    #[inline]
+    fn index(self) -> usize {
+        (self.0 & LEVEL_INDEX_MASK) as usize
+    }
+}
+
+/// Encoded transition target emitted during a parallel BFS level:
+/// high bit `0` = already-assigned global state ID from a prior BFS level;
+/// high bit `1` = [`LevelId`] newly discovered in the current BFS level.
+#[derive(Clone, Copy, Debug)]
+struct EdgeTarget(u64);
+
+impl EdgeTarget {
+    const LEVEL_FLAG: u64 = 1u64 << 63;
+
+    #[inline]
+    fn prior(global_idx: u32) -> Self {
+        Self(u64::from(global_idx))
+    }
+
+    #[inline]
+    fn level(id: LevelId) -> Self {
+        Self(Self::LEVEL_FLAG | id.0)
+    }
+
+    #[inline]
+    fn as_level(self) -> Option<LevelId> {
+        if (self.0 & Self::LEVEL_FLAG) != 0 {
+            Some(LevelId(self.0 & !Self::LEVEL_FLAG))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn as_prior(self) -> u32 {
+        debug_assert!((self.0 & Self::LEVEL_FLAG) == 0);
+        self.0 as u32
+    }
+}
+
+struct LevelChunk {
+    words: *mut Word,
+    words_len: usize,
+    keys: *mut Word,
+    keys_len: usize,
+    hashes: *mut u64,
+    actions: *mut u32,
+    marks: Box<[AtomicU64]>,
+}
+
+// SAFETY: Disjoint entry offsets in `words`, `keys`, `hashes`, and `actions` are written
+// exclusively by the owning worker prior to Release CAS publication and read-only afterward;
+// `marks` is exclusively accessed through atomic operations.
+unsafe impl Send for LevelChunk {}
+unsafe impl Sync for LevelChunk {}
+
+impl LevelChunk {
+    fn new(word_width: usize, keyed: bool, key_width: usize) -> Self {
+        let words_len = LEVEL_CHUNK_LEN * word_width;
+        let words = if words_len > 0 {
+            Box::into_raw(vec![Word::FALSE; words_len].into_boxed_slice()) as *mut Word
+        } else {
+            std::ptr::null_mut()
+        };
+        let keys_len = if keyed { LEVEL_CHUNK_LEN * key_width } else { 0 };
+        let keys = if keys_len > 0 {
+            Box::into_raw(vec![Word::FALSE; keys_len].into_boxed_slice()) as *mut Word
+        } else {
+            std::ptr::null_mut()
+        };
+        let hashes = Box::into_raw(vec![0u64; LEVEL_CHUNK_LEN].into_boxed_slice()) as *mut u64;
+        let actions = Box::into_raw(vec![0u32; LEVEL_CHUNK_LEN].into_boxed_slice()) as *mut u32;
+        let marks: Box<[AtomicU64]> = (0..LEVEL_CHUNK_LEN).map(|_| AtomicU64::new(0)).collect();
+        Self { words, words_len, keys, keys_len, hashes, actions, marks }
+    }
+}
+
+impl Drop for LevelChunk {
+    fn drop(&mut self) {
+        if !self.words.is_null() {
+            // SAFETY: `self.words` came from `Box::into_raw` with length `self.words_len`.
+            unsafe {
+                drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(self.words, self.words_len)))
+            };
+        }
+        if !self.keys.is_null() {
+            // SAFETY: `self.keys` came from `Box::into_raw` with length `self.keys_len`.
+            unsafe {
+                drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(self.keys, self.keys_len)))
+            };
+        }
+        // SAFETY: `self.hashes` and `self.actions` came from `Box::into_raw` with length
+        // `LEVEL_CHUNK_LEN`.
+        unsafe {
+            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(self.hashes, LEVEL_CHUNK_LEN)));
+            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(self.actions, LEVEL_CHUNK_LEN)));
+        }
+    }
+}
+
+#[repr(align(128))]
+struct LevelArena {
+    chunks: Box<[AtomicPtr<LevelChunk>]>,
+    published: AtomicUsize,
+    made: AtomicUsize,
+}
+
+/// Compact concurrent open-addressing hash table for deduplicating newly discovered states
+/// within a single parallel BFS level (dropped at level end so peak RSS stays bounded).
+struct LevelTable {
+    word_width: usize,
+    keyed: bool,
+    key_width: usize,
+    slots: UnsafeCell<Box<[AtomicU64]>>,
+    mask: UnsafeCell<usize>,
+    arenas: Box<[LevelArena]>,
+}
+
+// SAFETY: Concurrent workers access `slots` atomically and write only to their own arena's
+// unpublished offsets; `grow` runs exclusively while all workers are parked at `GrowGate`.
+unsafe impl Send for LevelTable {}
+unsafe impl Sync for LevelTable {}
+
+enum LevelInsert {
+    New(LevelId),
+    Seen(LevelId),
+    NeedGrow(usize),
+}
+
+struct LevelWriter<'t> {
+    table: &'t LevelTable,
+    worker: usize,
+    len: usize,
+    cur_chunk_idx: usize,
+    cur_chunk: *const LevelChunk,
+}
+
+impl LevelTable {
+    fn new(word_width: usize, keyed: bool, key_width: usize, log2: u32, workers: usize) -> Self {
+        let arenas = (0..workers)
+            .map(|_| LevelArena {
+                chunks: try_zeroed_chunks(MAX_LEVEL_CHUNKS).unwrap_or_else(|no| panic!("{no}")),
+                published: AtomicUsize::new(0),
+                made: AtomicUsize::new(0),
+            })
+            .collect();
+        Self {
+            word_width,
+            keyed,
+            key_width,
+            slots: UnsafeCell::new(zeroed_slots(log2)),
+            mask: UnsafeCell::new((1usize << log2) - 1),
+            arenas,
+        }
+    }
+
+    fn writer(&self, worker: usize) -> LevelWriter<'_> {
+        LevelWriter {
+            table: self,
+            worker,
+            len: 0,
+            cur_chunk_idx: usize::MAX,
+            cur_chunk: std::ptr::null(),
+        }
+    }
+
+    #[inline]
+    fn table(&self) -> (&[AtomicU64], usize) {
+        // SAFETY: `slots` and `mask` are only replaced in `grow` when all workers are parked.
+        unsafe { (&*self.slots.get(), *self.mask.get()) }
+    }
+
+    #[inline]
+    fn capacity(&self) -> usize {
+        self.table().1 + 1
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.arenas.iter().map(|a| a.published.load(Ordering::Relaxed)).sum()
+    }
+
+    #[inline]
+    fn arena_len(&self, worker: usize) -> usize {
+        self.arenas[worker].published.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    fn chunk_and_offset(&self, id: LevelId) -> (&LevelChunk, usize) {
+        let idx = id.index();
+        let chunk_idx = idx / LEVEL_CHUNK_LEN;
+        let offset = idx % LEVEL_CHUNK_LEN;
+        // SAFETY: `id` was loaded with Acquire from a published slot (or comes from this worker),
+        // which happens-after the Release store of `chunks[chunk_idx]`.
+        let ptr = self.arenas[id.worker()].chunks[chunk_idx].load(Ordering::Relaxed);
+        debug_assert!(!ptr.is_null());
+        // SAFETY: allocated chunk stays live for the lifetime of `self`.
+        (unsafe { &*ptr }, offset)
+    }
+
+    #[inline]
+    fn state_slice(&self, id: LevelId) -> &[Word] {
+        if self.word_width == 0 {
+            return &[];
+        }
+        let (chunk, offset) = self.chunk_and_offset(id);
+        // SAFETY: `id` is published, so `words[offset * word_width..]` is immutable.
+        unsafe {
+            std::slice::from_raw_parts(chunk.words.add(offset * self.word_width), self.word_width)
+        }
+    }
+
+    #[inline]
+    fn key_slice(&self, id: LevelId) -> &[Word] {
+        if self.key_width == 0 {
+            return &[];
+        }
+        if !self.keyed {
+            return self.state_slice(id);
+        }
+        let (chunk, offset) = self.chunk_and_offset(id);
+        // SAFETY: `id` is published, so `keys[offset * key_width..]` is immutable.
+        unsafe {
+            std::slice::from_raw_parts(chunk.keys.add(offset * self.key_width), self.key_width)
+        }
+    }
+
+    #[inline]
+    fn entry_hash(&self, id: LevelId) -> u64 {
+        let (chunk, offset) = self.chunk_and_offset(id);
+        // SAFETY: `id` is published, so `hashes[offset]` is immutable.
+        unsafe { *chunk.hashes.add(offset) }
+    }
+
+    #[inline]
+    fn entry_packed_action(&self, id: LevelId) -> u32 {
+        let (chunk, offset) = self.chunk_and_offset(id);
+        // SAFETY: `id` is published, so `actions[offset]` is immutable.
+        unsafe { *chunk.actions.add(offset) }
+    }
+
+    #[inline]
+    fn entry_action(&self, id: LevelId) -> Option<ActionId> {
+        unpack_action(self.entry_packed_action(id))
+    }
+
+    #[inline]
+    fn had_overflow(&self, id: LevelId) -> bool {
+        action_had_overflow(self.entry_packed_action(id))
+    }
+
+    #[inline]
+    fn mark(&self, id: LevelId) -> u64 {
+        let (chunk, offset) = self.chunk_and_offset(id);
+        chunk.marks[offset].load(Ordering::Acquire)
+    }
+
+    #[inline]
+    fn lower_mark(&self, id: LevelId, pos: u64) -> bool {
+        let (chunk, offset) = self.chunk_and_offset(id);
+        chunk.marks[offset].fetch_min(pos, Ordering::AcqRel) > pos
+    }
+
+    /// Grows the open-addressing table to at least `min_cap` slots while all workers are parked.
+    ///
+    /// # Safety
+    /// No other thread may access `self` while this runs.
+    unsafe fn grow_to(&self, min_cap: usize, threads: usize) {
+        let cur_cap = self.capacity();
+        if cur_cap >= min_cap {
+            return;
+        }
+        let target_cap = min_cap.next_power_of_two();
+        let log2 = target_cap.trailing_zeros();
+        let new_slots = zeroed_slots(log2);
+        let new_mask = (1usize << log2) - 1;
+        let runs: Vec<(usize, usize, usize)> = self
+            .arenas
+            .iter()
+            .enumerate()
+            .flat_map(|(w, arena)| {
+                let n = arena.published.load(Ordering::Acquire);
+                (0..n).step_by(REHASH_RUN).map(move |at| (w, at, (at + REHASH_RUN).min(n)))
+            })
+            .collect();
+        in_parallel(threads, runs.len(), |run| {
+            let (w, from, to) = runs[run];
+            for idx in from..to {
+                let id = LevelId::new(w, idx);
+                let h = self.entry_hash(id);
+                let tag = (h >> LEVEL_TAG_SHIFT) | 1;
+                put_rehashed(&new_slots, new_mask, h, (tag << LEVEL_TAG_SHIFT) | id.0);
+            }
+        });
+        // SAFETY: caller guarantees exclusive access to `self`.
+        unsafe {
+            *self.slots.get() = new_slots;
+            *self.mask.get() = new_mask;
+        }
+    }
+}
+
+impl Drop for LevelTable {
+    fn drop(&mut self) {
+        for arena in &mut self.arenas {
+            let made = *arena.made.get_mut();
+            for cell in &mut arena.chunks[..made] {
+                let ptr = *cell.get_mut();
+                if !ptr.is_null() {
+                    // SAFETY: allocated via `Box::into_raw(Box::new(LevelChunk::new(...)))`.
+                    unsafe { drop(Box::from_raw(ptr)) };
+                }
+            }
+        }
+    }
+}
+
+impl LevelWriter<'_> {
+    #[inline]
+    fn stage(&mut self, state: &[Word], key: &[Word], hash: u64, pos: u64, packed_action: u32) {
+        let table = self.table;
+        let chunk_idx = self.len / LEVEL_CHUNK_LEN;
+        let offset = self.len % LEVEL_CHUNK_LEN;
+        let chunk_ptr = if !self.cur_chunk.is_null() && self.cur_chunk_idx == chunk_idx {
+            self.cur_chunk
+        } else {
+            let arena = &table.arenas[self.worker];
+            let cell = &arena.chunks[chunk_idx];
+            let mut ptr = cell.load(Ordering::Acquire);
+            if ptr.is_null() {
+                assert!(chunk_idx < MAX_LEVEL_CHUNKS, "parallel level table arena full");
+                ptr = Box::into_raw(Box::new(LevelChunk::new(
+                    table.word_width,
+                    table.keyed,
+                    table.key_width,
+                )));
+                cell.store(ptr, Ordering::Release);
+                arena.made.store(chunk_idx + 1, Ordering::Release);
+            }
+            self.cur_chunk_idx = chunk_idx;
+            self.cur_chunk = ptr;
+            ptr
+        };
+        // SAFETY: `offset` is unpublished and written exclusively by this worker.
+        unsafe {
+            let chunk = &*chunk_ptr;
+            if table.word_width > 0 {
+                std::ptr::copy_nonoverlapping(
+                    state.as_ptr(),
+                    chunk.words.add(offset * table.word_width),
+                    table.word_width,
+                );
+            }
+            if table.keyed && table.key_width > 0 {
+                std::ptr::copy_nonoverlapping(
+                    key.as_ptr(),
+                    chunk.keys.add(offset * table.key_width),
+                    table.key_width,
+                );
+            }
+            chunk.hashes.add(offset).write(hash);
+            chunk.actions.add(offset).write(packed_action);
+            chunk.marks[offset].store(pos, Ordering::Relaxed);
+        }
+    }
+
+    #[inline]
+    fn try_insert(
+        &mut self,
+        state: &[Word],
+        key: &[Word],
+        hash: u64,
+        pos: u64,
+        packed_action: u32,
+    ) -> LevelInsert {
+        let table = self.table;
+        let (slots, mask) = table.table();
+        let cap = mask + 1;
+        if (self.len & 63) == 63 && table.len() * 2 >= cap {
+            return LevelInsert::NeedGrow(cap * 2);
+        }
+        let tag = (hash >> LEVEL_TAG_SHIFT) | 1;
+        let mut i = (hash as usize) & mask;
+        let mut copied = false;
+        let mut probes = 0usize;
+        loop {
+            let mut slot = slots[i].load(Ordering::Acquire);
+            if slot == 0 {
+                if !copied {
+                    self.stage(state, key, hash, pos, packed_action);
+                    copied = true;
+                }
+                let id = LevelId::new(self.worker, self.len);
+                match slots[i].compare_exchange(
+                    0,
+                    (tag << LEVEL_TAG_SHIFT) | id.0,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => {
+                        self.len += 1;
+                        table.arenas[self.worker].published.store(self.len, Ordering::Release);
+                        return LevelInsert::New(id);
+                    }
+                    Err(winner) => slot = winner,
+                }
+            }
+            if (slot >> LEVEL_TAG_SHIFT) == tag {
+                let id = LevelId(slot & LEVEL_ID_MASK);
+                if table.key_slice(id) == key {
+                    return LevelInsert::Seen(id);
+                }
+            }
+            i = (i + 1) & mask;
+            probes += 1;
+            if probes >= (mask >> 1).max(1) || (probes >= 128 && table.len() * 2 >= cap) {
+                return LevelInsert::NeedGrow(cap * 2);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ParentStop {
+    None,
+    /// Stopped on an unconditional runtime error (`next`, constraints, view, step prop, terminal),
+    /// an invariant evaluation error, or a sound `max_states` worker cutoff.
+    Incomplete,
+}
+
+struct ParentRecord {
+    u: u32,
+    raw_succs: u64,
+    edge_start: usize,
+    edge_len: usize,
+    step_fail_start: usize,
+    step_fail_len: usize,
+    deadlock: bool,
+    hit_depth_cap: bool,
+    stop: ParentStop,
+}
+
+struct KeptEntry {
+    id: LevelId,
+    pos: u64,
+    action: Option<ActionId>,
+    /// Populated only when `keyed` (explicit `symmetry` or `view`).
+    words: Vec<Word>,
+    /// Populated only when `recheck_type` is true.
+    type_fail: Option<String>,
+    recheck_type: bool,
+}
+
+#[derive(Default)]
+struct WorkerLevelOut {
+    parents: Vec<ParentRecord>,
+    edges: Vec<EdgeTarget>,
+    step_prop_fails: Vec<(String, EdgeTarget)>,
+    type_fails: Vec<(u32, String)>,
+    inv_fails: Vec<(u32, u32)>,
+    kept: Vec<KeptEntry>,
+    unchecked_budget_ids: Vec<LevelId>,
+}
+
+impl WorkerLevelOut {
+    fn clear(&mut self) {
+        self.parents.clear();
+        self.edges.clear();
+        self.step_prop_fails.clear();
+        self.type_fails.clear();
+        self.inv_fails.clear();
+        self.kept.clear();
+        self.unchecked_budget_ids.clear();
+    }
+}
+
+struct GrowGate {
+    requested: AtomicBool,
+    target_cap: AtomicUsize,
+    /// `(active_in_level, parked_waiting, generation)`
+    state: Mutex<(usize, usize, u64)>,
+    cv: Condvar,
+}
+
+impl GrowGate {
+    fn new() -> Self {
+        Self {
+            requested: AtomicBool::new(false),
+            target_cap: AtomicUsize::new(0),
+            state: Mutex::new((0, 0, 0)),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn reset(&self, active_workers: usize) {
+        self.requested.store(false, Ordering::Release);
+        self.target_cap.store(0, Ordering::Release);
+        *self.state.lock().expect("grow gate") = (active_workers, 0, 0);
+    }
+
+    fn request(&self, min_cap: usize) {
+        self.target_cap.fetch_max(min_cap, Ordering::Release);
+        self.requested.store(true, Ordering::Release);
+    }
+
+    fn park(&self, level_table: &LevelTable, threads: usize) {
+        let mut state = self.state.lock().expect("grow gate");
+        if !self.requested.load(Ordering::Acquire) {
+            return;
+        }
+        state.1 += 1;
+        if state.1 == state.0 {
+            let target = self.target_cap.load(Ordering::Acquire);
+            // SAFETY: every other active worker in the level is parked here and the rest left.
+            unsafe { level_table.grow_to(target, threads) };
+            self.requested.store(false, Ordering::Release);
+            state.1 = 0;
+            state.2 += 1;
+            self.cv.notify_all();
+        } else {
+            let generation = state.2;
+            while state.2 == generation {
+                state = self.cv.wait(state).expect("grow gate");
+            }
+        }
+    }
+
+    fn leave(&self, level_table: &LevelTable, threads: usize) {
+        let mut state = self.state.lock().expect("grow gate");
+        state.0 -= 1;
+        if self.requested.load(Ordering::Acquire) && state.0 > 0 && state.1 == state.0 {
+            let target = self.target_cap.load(Ordering::Acquire);
+            // SAFETY: every remaining active worker in the level is parked in `park`.
+            unsafe { level_table.grow_to(target, threads) };
+            self.requested.store(false, Ordering::Release);
+            state.1 = 0;
+            state.2 += 1;
+            self.cv.notify_all();
+        }
+    }
+}
+
+/// Shared read-only view of a single parallel BFS level handed to the persistent worker pool
+/// between the `start` and `end` barriers.
+struct ParallelLevelTask {
+    state_words_ptr: *const Word,
+    state_words_len: usize,
+    key_words_ptr: *const Word,
+    key_words_len: usize,
+    seen_ptr: *const WordArenaIndex,
+    prior_inv_violated_ptr: *const bool,
+    prior_inv_violated_len: usize,
+    level_start: usize,
+    frontier_len: usize,
+    word_width: usize,
+    keyed: bool,
+    key_width: usize,
+    depth_cap: Option<u32>,
+    remaining: usize,
+    claim: AtomicUsize,
+    /// Inclusive upper bound on reachable frontier offset `p` (`usize::MAX` = uncapped).
+    cut: AtomicUsize,
+    /// Maximum frontier offset `p` of any state newly inserted into `level_table`.
+    max_new_parent: AtomicUsize,
+    /// Total distinct new states inserted into `level_table` across all workers.
+    new_count: AtomicUsize,
+    level_table: LevelTable,
+}
+
+// SAFETY: The raw pointers borrow immutable slices/references owned by the coordinator, which is
+// blocked on `end.wait()` for the entire lifetime of `ParallelLevelTask` and never mutates them
+// until after all workers complete the task and clear `PoolShared::task`.
+unsafe impl Send for ParallelLevelTask {}
+unsafe impl Sync for ParallelLevelTask {}
+
+impl ParallelLevelTask {
+    #[inline]
+    fn state_words(&self) -> &[Word] {
+        if self.state_words_len == 0 {
+            return &[];
+        }
+        // SAFETY: immutable coordinator slice valid between `start` and `end` barriers.
+        unsafe { std::slice::from_raw_parts(self.state_words_ptr, self.state_words_len) }
+    }
+
+    #[inline]
+    fn key_words(&self) -> &[Word] {
+        if self.key_words_len == 0 {
+            return &[];
+        }
+        // SAFETY: immutable coordinator slice valid between `start` and `end` barriers.
+        unsafe { std::slice::from_raw_parts(self.key_words_ptr, self.key_words_len) }
+    }
+
+    #[inline]
+    fn seen(&self) -> &WordArenaIndex {
+        // SAFETY: immutable coordinator `WordArenaIndex` valid between `start` and `end` barriers.
+        unsafe { &*self.seen_ptr }
+    }
+
+    #[inline]
+    fn prior_inv_violated(&self) -> &[bool] {
+        if self.prior_inv_violated_len == 0 {
+            return &[];
+        }
+        // SAFETY: immutable coordinator slice valid between `start` and `end` barriers.
+        unsafe {
+            std::slice::from_raw_parts(self.prior_inv_violated_ptr, self.prior_inv_violated_len)
+        }
+    }
+}
+
+struct PoolShared<'a, H: Fn(&[Word]) -> u64 + Sync> {
+    workers: usize,
+    compiled: &'a Compiled,
+    store: &'a Store,
+    hash_fn: &'a H,
+    start: Barrier,
+    end: Barrier,
+    done: AtomicBool,
+    panicked: AtomicBool,
+    grow: GrowGate,
+    task: Mutex<Option<Arc<ParallelLevelTask>>>,
+    outs: Vec<Mutex<WorkerLevelOut>>,
+}
+
+impl<'a, H: Fn(&[Word]) -> u64 + Sync> PoolShared<'a, H> {
+    fn new(workers: usize, compiled: &'a Compiled, store: &'a Store, hash_fn: &'a H) -> Self {
+        let outs = (0..workers).map(|_| Mutex::new(WorkerLevelOut::default())).collect();
+        Self {
+            workers,
+            compiled,
+            store,
+            hash_fn,
+            start: Barrier::new(workers + 1),
+            end: Barrier::new(workers + 1),
+            done: AtomicBool::new(false),
+            panicked: AtomicBool::new(false),
+            grow: GrowGate::new(),
+            task: Mutex::new(None),
+            outs,
+        }
+    }
+}
+
+struct PoolShutdown<'a, H: Fn(&[Word]) -> u64 + Sync>(&'a PoolShared<'a, H>);
+
+impl<H: Fn(&[Word]) -> u64 + Sync> Drop for PoolShutdown<'_, H> {
+    fn drop(&mut self) {
+        self.0.done.store(true, Ordering::Release);
+        self.0.start.wait();
+    }
+}
+
+fn parallel_worker_loop<H: Fn(&[Word]) -> u64 + Sync>(
+    shared: &PoolShared<'_, H>,
+    worker_idx: usize,
+) {
+    let mut heap = Heap::new(shared.store.writer(worker_idx + 1));
+    let mut walk = Vm::new(&shared.compiled.code, shared.compiled.vars);
+    let mut checks = Vm::new(&shared.compiled.code, shared.compiled.vars);
+    let mut renamer = Renamer::default();
+    let mut view_slot = [Word::FALSE; 1];
+
+    loop {
+        shared.start.wait();
+        if shared.done.load(Ordering::Acquire) {
+            return;
+        }
+        let task = {
+            let guard = shared.task.lock().expect("parallel level task");
+            guard.clone()
+        };
+        if let Some(task) = task {
+            let res = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                let mut out = shared.outs[worker_idx].lock().expect("worker level out");
+                out.clear();
+                expand_level_worker(
+                    shared,
+                    &task,
+                    worker_idx,
+                    &mut heap,
+                    &mut walk,
+                    &mut checks,
+                    &mut renamer,
+                    &mut view_slot,
+                    &mut out,
+                );
+            }));
+            if res.is_err() {
+                shared.panicked.store(true, Ordering::Release);
+                task.cut.store(0, Ordering::Release);
+            }
+            shared.grow.leave(&task.level_table, shared.workers);
+        }
+        shared.end.wait();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expand_level_worker<'s, H: Fn(&[Word]) -> u64 + Sync>(
+    shared: &PoolShared<'_, H>,
+    task: &ParallelLevelTask,
+    worker_idx: usize,
+    heap: &mut Heap<'s>,
+    walk: &mut Vm<'_, 's>,
+    checks: &mut Vm<'_, 's>,
+    renamer: &mut Renamer,
+    view_slot: &mut [Word; 1],
+    out: &mut WorkerLevelOut,
+) {
+    let compiled = shared.compiled;
+    let hash_fn = shared.hash_fn;
+    let state_words = task.state_words();
+    let prior_lookup_arena = if task.keyed { task.key_words() } else { state_words };
+    let seen = task.seen();
+    let prior_inv_violated = task.prior_inv_violated();
+    let has_constraints = !compiled.constraints.is_empty() || !compiled.step_constraints.is_empty();
+    let mut writer = task.level_table.writer(worker_idx);
+    let mut local_distinct: usize = 0;
+
+    let eff = task.frontier_len.min(task.remaining.max(1));
+    let claim = (eff / (shared.workers * 8)).clamp(1, 32);
+
+    loop {
+        if shared.grow.requested.load(Ordering::Relaxed) {
+            shared.grow.park(&task.level_table, shared.workers);
+        }
+        let start = task.claim.fetch_add(claim, Ordering::Relaxed);
+        if start >= task.frontier_len || start > task.cut.load(Ordering::Acquire) {
+            return;
+        }
+        let end = (start + claim).min(task.frontier_len);
+
+        for p in start..end {
+            if p > task.cut.load(Ordering::Acquire) {
+                return;
+            }
+            if shared.grow.requested.load(Ordering::Relaxed) {
+                shared.grow.park(&task.level_table, shared.workers);
+            }
+
+            let u_usize = task.level_start + p;
+            let u = u_usize as u32;
+            let cur = &state_words[u_usize * task.word_width..(u_usize + 1) * task.word_width];
+
+            let edge_start = out.edges.len();
+            let step_fail_start = out.step_prop_fails.len();
+            let mut raw_succs: u64 = 0;
+            let mut hit_depth_cap = false;
+            let mut stop = ParentStop::None;
+            let mut unconditional_err = false;
+
+            let step_res = walk.run(heap, &compiled.next, cur, &mut |heap, succ, emit| {
+                if shared.grow.requested.load(Ordering::Relaxed) {
+                    shared.grow.park(&task.level_table, shared.workers);
+                }
+                let succ_idx = raw_succs;
+                raw_succs += 1;
+
+                if has_constraints {
+                    let in_model = if let Some(ov) = emit.overflow {
+                        checks
+                            .with_overflow(crate::code::Src::Cur, ov, |vm| {
+                                failing(vm, heap, &compiled.constraints, succ, None, Fields::ALL)
+                            })?
+                            .is_none()
+                            && checks
+                                .with_overflow(crate::code::Src::Next, ov, |vm| {
+                                    failing(
+                                        vm,
+                                        heap,
+                                        &compiled.step_constraints,
+                                        cur,
+                                        Some(succ),
+                                        Fields::ALL,
+                                    )
+                                })?
+                                .is_none()
+                    } else {
+                        failing(checks, heap, &compiled.constraints, succ, None, Fields::ALL)?
+                            .is_none()
+                            && failing(
+                                checks,
+                                heap,
+                                &compiled.step_constraints,
+                                cur,
+                                Some(succ),
+                                Fields::ALL,
+                            )?
+                            .is_none()
+                    };
+                    if !in_model {
+                        return Ok(true);
+                    }
+                }
+
+                let key = state_key_slice(compiled, checks, heap, renamer, succ, view_slot)?;
+                let h = hash_fn(key);
+
+                let target =
+                    if let Some(existing) = seen.get(prior_lookup_arena, task.key_width, key, h) {
+                        EdgeTarget::prior(existing)
+                    } else if task.depth_cap.is_some() {
+                        hit_depth_cap = true;
+                        return Ok(true);
+                    } else {
+                        let Ok(succ_idx_u32) = u32::try_from(succ_idx) else {
+                            stop = ParentStop::Incomplete;
+                            return Ok(false);
+                        };
+                        let pos = (u64::from(u) << 32) | u64::from(succ_idx_u32);
+                        let action =
+                            compiled.code.sites.get(emit.site as usize).map(|s| ActionId(s.action));
+                        let packed_action = pack_action(action, emit.overflow.is_some());
+
+                        let inserted = loop {
+                            match writer.try_insert(succ, key, h, pos, packed_action) {
+                                LevelInsert::New(id) => break Ok(id),
+                                LevelInsert::Seen(id) => break Err(id),
+                                LevelInsert::NeedGrow(min_cap) => {
+                                    shared.grow.request(min_cap);
+                                    shared.grow.park(&task.level_table, shared.workers);
+                                }
+                            }
+                        };
+
+                        match inserted {
+                            Ok(id) => {
+                                // Record `p` in `max_new_parent` BEFORE incrementing `new_count` so
+                                // any thread observing `new_count > remaining` sees a sound upper
+                                // bound covering all `remaining + 1` distinct keys.
+                                task.max_new_parent.fetch_max(p, Ordering::Release);
+                                let prev = task.new_count.fetch_add(1, Ordering::AcqRel);
+                                local_distinct += 1;
+
+                                if local_distinct > task.remaining {
+                                    task.cut.fetch_min(p, Ordering::Release);
+                                    out.unchecked_budget_ids.push(id);
+                                    stop = ParentStop::Incomplete;
+                                    return Ok(false);
+                                }
+                                if prev >= task.remaining {
+                                    let bound = task.max_new_parent.load(Ordering::Acquire);
+                                    task.cut.fetch_min(bound, Ordering::Release);
+                                    if p >= bound {
+                                        out.unchecked_budget_ids.push(id);
+                                        stop = ParentStop::Incomplete;
+                                        return Ok(false);
+                                    }
+                                }
+
+                                let type_fail = match emit.overflow {
+                                    Some(ov) => compiled.types.overflowing(heap.store, succ, ov),
+                                    None => compiled.types.failing(heap.store, succ, None),
+                                };
+                                if let Some(name) = type_fail {
+                                    out.type_fails.push((id.index() as u32, name.to_owned()));
+                                }
+                                for (inv_idx, inv) in compiled.invariants.iter().enumerate() {
+                                    if prior_inv_violated[inv_idx] {
+                                        continue;
+                                    }
+                                    match checks.holds(heap, &inv.entry, succ, None) {
+                                        Ok(true) => {}
+                                        Ok(false) => {
+                                            out.inv_fails.push((id.index() as u32, inv_idx as u32));
+                                        }
+                                        Err(_) => {
+                                            // Do NOT lower `task.cut`: an earlier parent in this level
+                                            // may already have seen this key or falsified `inv`, making
+                                            // this invariant evaluation unreachable in sequential BFS.
+                                            // Record `id` as unchecked in case an earlier parent also
+                                            // emits this key and adopts it via `lower_mark`.
+                                            out.unchecked_budget_ids.push(id);
+                                            stop = ParentStop::Incomplete;
+                                            return Ok(false);
+                                        }
+                                    }
+                                }
+                                EdgeTarget::level(id)
+                            }
+                            Err(id) => {
+                                if task.level_table.lower_mark(id, pos) {
+                                    let recheck_type = task.keyed
+                                        || emit.overflow.is_some()
+                                        || task.level_table.had_overflow(id);
+                                    let type_fail = if recheck_type {
+                                        match emit.overflow {
+                                            Some(ov) => compiled
+                                                .types
+                                                .overflowing(heap.store, succ, ov)
+                                                .map(str::to_owned),
+                                            None => compiled
+                                                .types
+                                                .failing(heap.store, succ, None)
+                                                .map(str::to_owned),
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    out.kept.push(KeptEntry {
+                                        id,
+                                        pos,
+                                        action,
+                                        words: if task.keyed { succ.to_vec() } else { Vec::new() },
+                                        type_fail,
+                                        recheck_type,
+                                    });
+                                }
+                                EdgeTarget::level(id)
+                            }
+                        }
+                    };
+
+                out.edges.push(target);
+
+                if let Some(props) = &compiled.step_properties
+                    && succ != cur
+                {
+                    match failing_step(checks, heap, props, cur, succ) {
+                        Ok(Some(name)) => out.step_prop_fails.push((name, target)),
+                        Ok(None) => {}
+                        Err(_) => {
+                            stop = ParentStop::Incomplete;
+                            unconditional_err = true;
+                            return Ok(false);
+                        }
+                    }
+                }
+
+                Ok(true)
+            });
+
+            if step_res.is_err() {
+                stop = ParentStop::Incomplete;
+                unconditional_err = true;
+            }
+
+            let mut deadlock = false;
+            if stop == ParentStop::None && raw_succs == 0 {
+                match &compiled.terminal {
+                    Some(term) => match checks.holds(heap, &term.entry, cur, None) {
+                        Ok(true) => {}
+                        Ok(false) => deadlock = true,
+                        Err(_) => {
+                            stop = ParentStop::Incomplete;
+                            unconditional_err = true;
+                        }
+                    },
+                    None => deadlock = true,
+                }
+            }
+
+            if unconditional_err {
+                task.cut.fetch_min(p, Ordering::Release);
+            }
+
+            out.parents.push(ParentRecord {
+                u,
+                raw_succs,
+                edge_start,
+                edge_len: out.edges.len() - edge_start,
+                step_fail_start,
+                step_fail_len: out.step_prop_fails.len() - step_fail_start,
+                deadlock,
+                hit_depth_cap,
+                stop,
+            });
+
+            if unconditional_err || p > task.cut.load(Ordering::Acquire) {
+                return;
+            }
+        }
     }
 }
 
@@ -447,6 +1522,627 @@ fn maybe_promote_native(
     }
 }
 
+/// Mutable exploration state owned by the coordinator thread between BFS level barriers.
+struct ExploreState {
+    word_width: usize,
+    keyed: bool,
+    key_width: usize,
+    seen: WordArenaIndex,
+    state_words: Vec<Word>,
+    key_words: Vec<Word>,
+    state_depth: Vec<u32>,
+    parent: Vec<Option<(u32, Option<ActionId>)>>,
+    succ_offsets: Vec<usize>,
+    succ_targets: Vec<u32>,
+    assumptions_failed: Vec<String>,
+    invariant_violations: BTreeMap<String, u32>,
+    type_violations: BTreeMap<String, u32>,
+    step_property_violations: BTreeMap<String, (u32, u32)>,
+    generated: u64,
+    deadlocks: u64,
+    deadlock_states: Vec<u32>,
+    truncated: bool,
+    truncation_reason: Option<String>,
+    stopped_reason: Option<String>,
+}
+
+enum ParentStepOutcome {
+    Continue,
+    BreakLevel,
+}
+
+/// Expands a single frontier state `u_usize` sequentially, matching `workers = 1` semantics
+/// exactly. Used by the inline fast path and by Phase B cutoff/error replay at the tail of a
+/// parallel BFS level.
+#[allow(clippy::too_many_arguments)]
+fn expand_single_parent<'s>(
+    compiled: &Compiled,
+    options: &GraphOptions,
+    hash_fn: &impl Fn(&[Word]) -> u64,
+    st: &mut ExploreState,
+    heap: &mut Heap<'s>,
+    walk: &mut Vm<'_, 's>,
+    checks: &mut Vm<'_, 's>,
+    renamer: &mut Renamer,
+    view_slot: &mut [Word; 1],
+    cur: &mut Vec<Word>,
+    out: &mut Vec<u32>,
+    u_usize: usize,
+    cur_depth: u32,
+    depth_cap: Option<u32>,
+    level_truncated: &mut bool,
+) -> Result<ParentStepOutcome, String> {
+    let u = u_usize as u32;
+    cur.clear();
+    let start = u_usize * st.word_width;
+    cur.extend_from_slice(&st.state_words[start..start + st.word_width]);
+    let mut raw_succs: u64 = 0;
+    out.clear();
+    let mut step_err: Option<String> = None;
+    let has_constraints = !compiled.constraints.is_empty() || !compiled.step_constraints.is_empty();
+
+    let step_res = walk.run(heap, &compiled.next, cur, &mut |heap, succ, emit| {
+        raw_succs += 1;
+        st.generated += 1;
+
+        if has_constraints {
+            let in_model = if let Some(ov) = emit.overflow {
+                checks
+                    .with_overflow(crate::code::Src::Cur, ov, |vm| {
+                        failing(vm, heap, &compiled.constraints, succ, None, Fields::ALL)
+                    })?
+                    .is_none()
+                    && checks
+                        .with_overflow(crate::code::Src::Next, ov, |vm| {
+                            failing(
+                                vm,
+                                heap,
+                                &compiled.step_constraints,
+                                cur,
+                                Some(succ),
+                                Fields::ALL,
+                            )
+                        })?
+                        .is_none()
+            } else {
+                failing(checks, heap, &compiled.constraints, succ, None, Fields::ALL)?.is_none()
+                    && failing(
+                        checks,
+                        heap,
+                        &compiled.step_constraints,
+                        cur,
+                        Some(succ),
+                        Fields::ALL,
+                    )?
+                    .is_none()
+            };
+            if !in_model {
+                return Ok(true);
+            }
+        }
+
+        let key = state_key_slice(compiled, checks, heap, renamer, succ, view_slot)?;
+        let h = hash_fn(key);
+        let lookup_arena: &[Word] = if st.keyed { &st.key_words } else { &st.state_words };
+        let target_idx = if let Some(existing) = st.seen.get(lookup_arena, st.key_width, key, h) {
+            existing
+        } else {
+            if let Some(cap) = depth_cap {
+                st.truncated = true;
+                *level_truncated = true;
+                st.truncation_reason = Some(format!("max_depth ({cap})"));
+                return Ok(true);
+            }
+            if st.state_depth.len() as u64 >= options.max_states {
+                st.truncated = true;
+                *level_truncated = true;
+                st.truncation_reason = Some(format!("max_states ({})", options.max_states));
+                return Ok(false);
+            }
+            let Ok(idx) = u32::try_from(st.state_depth.len()) else {
+                st.truncated = true;
+                *level_truncated = true;
+                st.truncation_reason = Some(format!("max_states ({})", u32::MAX));
+                return Ok(false);
+            };
+            let action = compiled.code.sites.get(emit.site as usize).map(|s| ActionId(s.action));
+            st.state_words.extend_from_slice(succ);
+            if st.keyed {
+                st.key_words.extend_from_slice(key);
+            }
+            let insert_arena: &[Word] = if st.keyed { &st.key_words } else { &st.state_words };
+            st.seen.insert(insert_arena, st.key_width, idx, h, hash_fn);
+            st.state_depth.push(cur_depth + 1);
+            st.parent.push(Some((u, action)));
+            if let Err(e) = check_state_props(
+                compiled,
+                idx,
+                succ,
+                emit.overflow,
+                checks,
+                heap,
+                &mut st.type_violations,
+                &mut st.invariant_violations,
+            ) {
+                step_err = Some(e);
+                return Ok(false);
+            }
+            idx
+        };
+
+        out.push(target_idx);
+
+        // Check step properties on non-stuttering transitions.
+        if let Some(props) = &compiled.step_properties
+            && succ != cur.as_slice()
+        {
+            match failing_step(checks, heap, props, cur, succ) {
+                Ok(Some(name)) => {
+                    st.step_property_violations.entry(name).or_insert((u, target_idx));
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    step_err = Some(format!("evaluating step property: {}", err.message));
+                    return Ok(false);
+                }
+            }
+        }
+
+        Ok(true)
+    });
+
+    let runtime_err: Option<String> = match (step_err, step_res) {
+        (Some(e), _) => Some(e),
+        (None, Err(e)) => Some(format!("exploring transitions: {}", e.message)),
+        (None, Ok(_)) => None,
+    };
+
+    if let Some(err_msg) = runtime_err {
+        if let Some(prior) = prior_violation_summary(
+            compiled,
+            &st.assumptions_failed,
+            &st.invariant_violations,
+            &st.type_violations,
+            &st.step_property_violations,
+            st.deadlocks,
+        ) {
+            let reason =
+                format!("stopped during post-violation exploration (after {prior}): {err_msg}");
+            st.truncated = true;
+            *level_truncated = true;
+            st.truncation_reason = Some(reason.clone());
+            st.stopped_reason = Some(reason);
+            return Ok(ParentStepOutcome::BreakLevel);
+        }
+        return Err(err_msg);
+    }
+
+    out.sort_unstable();
+    out.dedup();
+    st.succ_targets.extend_from_slice(out);
+    st.succ_offsets.push(st.succ_targets.len());
+
+    if *level_truncated && depth_cap.is_none() {
+        // Stopped mid-state due to max_states; do not classify this state as deadlock.
+        return Ok(ParentStepOutcome::BreakLevel);
+    }
+
+    // Deadlock check: 0 raw successors from `next`, unless valid `terminal` holds.
+    if raw_succs == 0 {
+        let is_terminal = match &compiled.terminal {
+            Some(term) => match checks.holds(heap, &term.entry, cur, None) {
+                Ok(b) => b,
+                Err(e) => {
+                    let err_msg = format!("evaluating terminal {}: {}", term.name, e.message);
+                    if let Some(prior) = prior_violation_summary(
+                        compiled,
+                        &st.assumptions_failed,
+                        &st.invariant_violations,
+                        &st.type_violations,
+                        &st.step_property_violations,
+                        st.deadlocks,
+                    ) {
+                        let reason = format!(
+                            "stopped during post-violation exploration (after {prior}): {err_msg}"
+                        );
+                        st.truncated = true;
+                        *level_truncated = true;
+                        st.truncation_reason = Some(reason.clone());
+                        st.stopped_reason = Some(reason);
+                        return Ok(ParentStepOutcome::BreakLevel);
+                    }
+                    return Err(err_msg);
+                }
+            },
+            None => false,
+        };
+        if !is_terminal {
+            st.deadlocks += 1;
+            st.deadlock_states.push(u);
+        }
+    }
+
+    Ok(ParentStepOutcome::Continue)
+}
+
+/// Evaluates all invariants not yet violated prior to this level on `words`.
+/// Returns `Err(())` if any invariant raises a runtime error (triggering exact sequential replay
+/// of the owning parent in Phase B).
+fn eval_level_invariants<'s>(
+    compiled: &Compiled,
+    prior_inv_violated: &[bool],
+    words: &[Word],
+    checks: &mut Vm<'_, 's>,
+    heap: &mut Heap<'s>,
+) -> Result<Vec<u32>, ()> {
+    let mut fails = Vec::new();
+    for (inv_idx, inv) in compiled.invariants.iter().enumerate() {
+        if prior_inv_violated[inv_idx] {
+            continue;
+        }
+        match checks.holds(heap, &inv.entry, words, None) {
+            Ok(true) => {}
+            Ok(false) => fails.push(inv_idx as u32),
+            Err(_) => return Err(()),
+        }
+    }
+    Ok(fails)
+}
+
+/// Deterministic two-phase commit of a completed parallel BFS level:
+/// - Phase A commits the exact completed prefix `level_start .. level_start + fast_end` in
+///   strict `(parent_idx, succ_idx)` discovery order (applying `kept` symmetry/view winners and
+///   monotonic `max_states` cutoff).
+/// - Phase B replays the tail starting at `level_start + fast_end` sequentially (normally 0
+///   parents, or 1 parent when hitting `max_states` or a runtime error), guaranteeing bit-for-bit
+///   identity with `workers = 1`.
+#[allow(clippy::too_many_arguments)]
+fn commit_parallel_level<'s>(
+    compiled: &Compiled,
+    options: &GraphOptions,
+    hash_fn: &impl Fn(&[Word]) -> u64,
+    st: &mut ExploreState,
+    heap: &mut Heap<'s>,
+    walk: &mut Vm<'_, 's>,
+    checks: &mut Vm<'_, 's>,
+    renamer: &mut Renamer,
+    view_slot: &mut [Word; 1],
+    cur: &mut Vec<Word>,
+    out: &mut Vec<u32>,
+    level_start: usize,
+    level_end: usize,
+    cur_depth: u32,
+    depth_cap: Option<u32>,
+    prior_inv_violated: &[bool],
+    remaining: u64,
+    level_table: LevelTable,
+    worker_outs: &mut [std::sync::MutexGuard<'_, WorkerLevelOut>],
+    level_truncated: &mut bool,
+) -> Result<(), String> {
+    let frontier_len = level_end - level_start;
+
+    // 1. Index every claimed parent and find the first incomplete/unclaimed frontier offset.
+    let mut parent_loc: Vec<(u16, u32)> = vec![(u16::MAX, 0); frontier_len];
+    for (w_idx, wout) in worker_outs.iter().enumerate() {
+        for (rec_idx, rec) in wout.parents.iter().enumerate() {
+            let p = (rec.u as usize) - level_start;
+            parent_loc[p] = (w_idx as u16, rec_idx as u32);
+        }
+    }
+    let mut first_incomplete = frontier_len;
+    for (p, &(w_idx, rec_idx)) in parent_loc.iter().enumerate() {
+        if w_idx == u16::MAX
+            || worker_outs[w_idx as usize].parents[rec_idx as usize].stop != ParentStop::None
+        {
+            first_incomplete = p;
+            break;
+        }
+    }
+
+    // 2. Resolve `kept` winners (minimum `(parent_idx, succ_idx)` representatives) and any
+    //    `unchecked_budget_ids` adopted by an earlier parent.
+    let mut kept_entries: Vec<KeptEntry> = Vec::new();
+    for wout in worker_outs.iter_mut() {
+        for entry in wout.kept.drain(..) {
+            if level_table.mark(entry.id) == entry.pos {
+                let p_win = ((entry.pos >> 32) as usize) - level_start;
+                if p_win < first_incomplete {
+                    kept_entries.push(entry);
+                }
+            }
+        }
+    }
+    kept_entries.sort_unstable_by_key(|e| e.pos);
+
+    let mut kept_actions: FxHashMap<LevelId, Option<ActionId>> = FxHashMap::default();
+    let mut kept_words: FxHashMap<LevelId, Vec<Word>> = FxHashMap::default();
+    let mut replaced_type_ids: FxHashSet<LevelId> = FxHashSet::default();
+    let mut replaced_inv_ids: FxHashSet<LevelId> = FxHashSet::default();
+    let mut override_type_fails: Vec<(LevelId, String)> = Vec::new();
+    let mut override_inv_fails: Vec<(LevelId, u32)> = Vec::new();
+
+    for entry in kept_entries {
+        let p_win = ((entry.pos >> 32) as usize) - level_start;
+        if p_win >= first_incomplete {
+            break;
+        }
+        kept_actions.insert(entry.id, entry.action);
+        if entry.recheck_type {
+            replaced_type_ids.insert(entry.id);
+            if let Some(name) = entry.type_fail {
+                override_type_fails.push((entry.id, name));
+            }
+        }
+        if st.keyed {
+            replaced_inv_ids.insert(entry.id);
+            match eval_level_invariants(compiled, prior_inv_violated, &entry.words, checks, heap) {
+                Ok(fails) => {
+                    for inv_idx in fails {
+                        override_inv_fails.push((entry.id, inv_idx));
+                    }
+                    kept_words.insert(entry.id, entry.words);
+                }
+                Err(()) => {
+                    first_incomplete = first_incomplete.min(p_win);
+                    break;
+                }
+            }
+        }
+    }
+
+    // Re-check any candidate whose original inserter stopped before checking types/invariants
+    // (either due to worker budget cutoff or an invariant error) if an earlier parent adopted it.
+    let mut unchecked: Vec<(u64, LevelId)> = Vec::new();
+    for wout in worker_outs.iter() {
+        for &id in &wout.unchecked_budget_ids {
+            let pos = level_table.mark(id);
+            let p_win = ((pos >> 32) as usize) - level_start;
+            if p_win < first_incomplete {
+                unchecked.push((pos, id));
+            }
+        }
+    }
+    if !unchecked.is_empty() {
+        unchecked.sort_unstable_by_key(|&(pos, _)| pos);
+        unchecked.dedup_by_key(|&mut (_, id)| id);
+        for (pos, id) in unchecked {
+            let p_win = ((pos >> 32) as usize) - level_start;
+            if p_win >= first_incomplete {
+                break;
+            }
+            if !replaced_type_ids.contains(&id) {
+                replaced_type_ids.insert(id);
+                let words = kept_words
+                    .get(&id)
+                    .map(Vec::as_slice)
+                    .unwrap_or_else(|| level_table.state_slice(id));
+                if let Some(name) = compiled.types.failing(heap.store, words, None) {
+                    override_type_fails.push((id, name.to_owned()));
+                }
+            }
+            if !replaced_inv_ids.contains(&id) {
+                replaced_inv_ids.insert(id);
+                let words = kept_words
+                    .get(&id)
+                    .map(Vec::as_slice)
+                    .unwrap_or_else(|| level_table.state_slice(id));
+                match eval_level_invariants(compiled, prior_inv_violated, words, checks, heap) {
+                    Ok(fails) => {
+                        for inv_idx in fails {
+                            override_inv_fails.push((id, inv_idx));
+                        }
+                    }
+                    Err(()) => {
+                        first_incomplete = first_incomplete.min(p_win);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Collect all new `LevelId`s owned by parents `< first_incomplete` in exact discovery order
+    //    and apply the exact monotonic `max_states` cutoff.
+    let mut new_states: Vec<(u64, LevelId)> = Vec::new();
+    let fast_end: usize = if depth_cap.is_none() {
+        let total_published = level_table.len();
+        new_states.reserve(total_published);
+        for w in 0..worker_outs.len() {
+            let n = level_table.arena_len(w);
+            for idx in 0..n {
+                let id = LevelId::new(w, idx);
+                let pos = level_table.mark(id);
+                let p_win = ((pos >> 32) as usize) - level_start;
+                if p_win < first_incomplete {
+                    new_states.push((pos, id));
+                }
+            }
+        }
+        new_states.sort_unstable_by_key(|&(pos, _)| pos);
+        if (new_states.len() as u64) > remaining {
+            let overflow_pos = new_states[remaining as usize].0;
+            let cutoff_p = ((overflow_pos >> 32) as usize) - level_start;
+            let end = cutoff_p.min(first_incomplete);
+            new_states.retain(|&(pos, _)| (((pos >> 32) as usize) - level_start) < end);
+            end
+        } else {
+            first_incomplete
+        }
+    } else {
+        first_incomplete
+    };
+
+    // 4. Phase A: Commit all new states for `level_start .. level_start + fast_end` in exact
+    //    `(parent_idx, succ_idx)` discovery order.
+    let mut level_to_global: Vec<Vec<u32>> = if new_states.is_empty() {
+        Vec::new()
+    } else {
+        (0..worker_outs.len()).map(|w| vec![u32::MAX; level_table.arena_len(w)]).collect()
+    };
+
+    if !new_states.is_empty() {
+        let n_new = new_states.len();
+        {
+            let arena_ref: &[Word] = if st.keyed { &st.key_words } else { &st.state_words };
+            st.seen.reserve_for(n_new, arena_ref, st.key_width, hash_fn);
+        }
+        st.state_words.reserve(n_new * st.word_width);
+        if st.keyed {
+            st.key_words.reserve(n_new * st.key_width);
+        }
+        st.state_depth.reserve(n_new);
+        st.parent.reserve(n_new);
+
+        for &(pos, id) in &new_states {
+            let global_id = st.state_depth.len() as u32;
+            level_to_global[id.worker()][id.index()] = global_id;
+            let words = kept_words
+                .get(&id)
+                .map(Vec::as_slice)
+                .unwrap_or_else(|| level_table.state_slice(id));
+            st.state_words.extend_from_slice(words);
+            if st.keyed {
+                st.key_words.extend_from_slice(level_table.key_slice(id));
+            }
+            st.seen.insert_pre_reserved(global_id, level_table.entry_hash(id));
+            st.state_depth.push(cur_depth + 1);
+            let parent_u = (pos >> 32) as u32;
+            let action =
+                kept_actions.get(&id).copied().unwrap_or_else(|| level_table.entry_action(id));
+            st.parent.push(Some((parent_u, action)));
+        }
+
+        // Merge first type and invariant violations by exact minimum `global_id`.
+        for (w, wout) in worker_outs.iter().enumerate() {
+            for (local_idx, name) in &wout.type_fails {
+                let id = LevelId::new(w, *local_idx as usize);
+                if replaced_type_ids.contains(&id) {
+                    continue;
+                }
+                let global_id = level_to_global[w][*local_idx as usize];
+                if global_id != u32::MAX {
+                    st.type_violations
+                        .entry(name.clone())
+                        .and_modify(|prev| *prev = (*prev).min(global_id))
+                        .or_insert(global_id);
+                }
+            }
+            for &(local_idx, inv_idx) in &wout.inv_fails {
+                let id = LevelId::new(w, local_idx as usize);
+                if replaced_inv_ids.contains(&id) {
+                    continue;
+                }
+                let global_id = level_to_global[w][local_idx as usize];
+                if global_id != u32::MAX {
+                    let inv_name = &compiled.invariants[inv_idx as usize].name;
+                    st.invariant_violations
+                        .entry(inv_name.clone())
+                        .and_modify(|prev| *prev = (*prev).min(global_id))
+                        .or_insert(global_id);
+                }
+            }
+        }
+        for (id, name) in override_type_fails {
+            let global_id = level_to_global[id.worker()][id.index()];
+            if global_id != u32::MAX {
+                st.type_violations
+                    .entry(name)
+                    .and_modify(|prev| *prev = (*prev).min(global_id))
+                    .or_insert(global_id);
+            }
+        }
+        for (id, inv_idx) in override_inv_fails {
+            let global_id = level_to_global[id.worker()][id.index()];
+            if global_id != u32::MAX {
+                let inv_name = &compiled.invariants[inv_idx as usize].name;
+                st.invariant_violations
+                    .entry(inv_name.clone())
+                    .and_modify(|prev| *prev = (*prev).min(global_id))
+                    .or_insert(global_id);
+            }
+        }
+    }
+
+    // 5. Phase A: Assemble CSR rows, `generated`, `deadlocks`, `step_property_violations`, and
+    //    `max_depth` truncation in exact parent order `0..fast_end`.
+    for (p, &(w_idx, rec_idx)) in parent_loc[..fast_end].iter().enumerate() {
+        let u = (level_start + p) as u32;
+        let wout = &worker_outs[w_idx as usize];
+        let rec = &wout.parents[rec_idx as usize];
+
+        st.generated += rec.raw_succs;
+        if rec.hit_depth_cap
+            && let Some(cap) = depth_cap
+        {
+            st.truncated = true;
+            *level_truncated = true;
+            st.truncation_reason = Some(format!("max_depth ({cap})"));
+        }
+
+        out.clear();
+        let edges = &wout.edges[rec.edge_start..rec.edge_start + rec.edge_len];
+        for &e in edges {
+            let target = match e.as_level() {
+                Some(id) => level_to_global[id.worker()][id.index()],
+                None => e.as_prior(),
+            };
+            out.push(target);
+        }
+        out.sort_unstable();
+        out.dedup();
+        st.succ_targets.extend_from_slice(out);
+        st.succ_offsets.push(st.succ_targets.len());
+
+        if rec.step_fail_len > 0 {
+            let fails =
+                &wout.step_prop_fails[rec.step_fail_start..rec.step_fail_start + rec.step_fail_len];
+            for (name, e) in fails {
+                let target = match e.as_level() {
+                    Some(id) => level_to_global[id.worker()][id.index()],
+                    None => e.as_prior(),
+                };
+                st.step_property_violations.entry(name.clone()).or_insert((u, target));
+            }
+        }
+
+        if rec.deadlock {
+            st.deadlocks += 1;
+            st.deadlock_states.push(u);
+        }
+    }
+
+    // Drop per-level temporary allocations before Phase B tail replay.
+    drop(level_to_global);
+    drop(new_states);
+    drop(level_table);
+
+    // 6. Phase B: Replay any cutoff/error tail sequentially (typically 0 or 1 parent).
+    for u_usize in (level_start + fast_end)..level_end {
+        match expand_single_parent(
+            compiled,
+            options,
+            hash_fn,
+            st,
+            heap,
+            walk,
+            checks,
+            renamer,
+            view_slot,
+            cur,
+            out,
+            u_usize,
+            cur_depth,
+            depth_cap,
+            level_truncated,
+        )? {
+            ParentStepOutcome::Continue => {}
+            ParentStepOutcome::BreakLevel => break,
+        }
+    }
+
+    Ok(())
+}
+
 /// Explores `program`'s exact transition system without COI, POR, or automatic symmetry.
 ///
 /// Unlike [`crate::check`], exploration does not halt on invariant, type, step-property, or
@@ -472,7 +2168,7 @@ fn explore_here_with_stats(
 fn explore_here_with_hash(
     program: &Program,
     options: &GraphOptions,
-    hash_fn: impl Fn(&[Word]) -> u64,
+    hash_fn: impl Fn(&[Word]) -> u64 + Sync,
 ) -> Result<ExploredGraph, String> {
     explore_here_with_hash_stats(program, options, hash_fn).map(|(graph, _)| graph)
 }
@@ -480,17 +2176,20 @@ fn explore_here_with_hash(
 fn explore_here_with_hash_stats(
     program: &Program,
     options: &GraphOptions,
-    hash_fn: impl Fn(&[Word]) -> u64,
+    hash_fn: impl Fn(&[Word]) -> u64 + Sync,
 ) -> Result<(ExploredGraph, bool), String> {
     let started = Instant::now();
-    let store = Arc::new(Store::new(FIRST_LOG2, 1));
-    let mut heap = Heap::new(store.writer(0));
+    let max_workers = threads::workers(options.workers);
+    let store_writers = if max_workers > 1 { max_workers + 1 } else { 1 };
+    let store = Arc::new(Store::new(FIRST_LOG2, store_writers));
+    store.set_single_threaded(true);
+    let mut heap = Some(Heap::new(store.writer(0)));
 
     let mut compiled = compile_with_options(
         program,
         &[],
         &[],
-        &mut heap,
+        heap.as_mut().expect("coordinator heap"),
         options.backend,
         false, // POR disabled (exact)
         false, // arm tracking disabled
@@ -504,7 +2203,7 @@ fn explore_here_with_hash_stats(
     // Evaluate every assumption independently.
     let mut assumptions_failed = Vec::new();
     for assumption in &compiled.assumptions {
-        match checks.holds(&mut heap, &assumption.entry, &[], None) {
+        match checks.holds(heap.as_mut().expect("coordinator heap"), &assumption.entry, &[], None) {
             Ok(true) => {}
             Ok(false) => assumptions_failed.push(assumption.name.clone()),
             Err(err) => {
@@ -513,9 +2212,14 @@ fn explore_here_with_hash_stats(
         }
     }
 
-    compiled.symmetry =
-        Symmetry::new(program, &compiled.code.layout, &mut heap, &compiled.consts, false)
-            .map_err(|e| e.message)?;
+    compiled.symmetry = Symmetry::new(
+        program,
+        &compiled.code.layout,
+        heap.as_mut().expect("coordinator heap"),
+        &compiled.consts,
+        false,
+    )
+    .map_err(|e| e.message)?;
 
     // Promote to Cranelift native machine code before `init` when `init` iterates over large
     // function/subset spaces (matching `search.rs`).
@@ -532,339 +2236,325 @@ fn explore_here_with_hash_stats(
 
     let mut renamer = Renamer::default();
     let mut view_slot = [Word::FALSE; 1];
-    let mut seen = WordArenaIndex::new();
-    let mut state_words: Vec<Word> = Vec::new();
-    // Separate flat key arena only populated when explicit `symmetry` or `view` is active;
-    // dropped before returning `ExploredGraph`.
-    let mut key_words: Vec<Word> = Vec::new();
-    let mut state_depth: Vec<u32> = Vec::new();
-    let mut parent: Vec<Option<(u32, Option<ActionId>)>> = Vec::new();
-    let mut succ_offsets: Vec<usize> = vec![0];
-    let mut succ_targets: Vec<u32> = Vec::new();
-    let mut invariant_violations: BTreeMap<String, u32> = BTreeMap::new();
-    let mut type_violations: BTreeMap<String, u32> = BTreeMap::new();
-    let mut step_property_violations: BTreeMap<String, (u32, u32)> = BTreeMap::new();
-    let mut generated: u64 = 0;
-    let mut truncated = false;
-    let mut truncation_reason: Option<String> = None;
-    let mut stopped_reason: Option<String> = None;
+    let mut st = ExploreState {
+        word_width,
+        keyed,
+        key_width,
+        seen: WordArenaIndex::new(),
+        state_words: Vec::new(),
+        key_words: Vec::new(),
+        state_depth: Vec::new(),
+        parent: Vec::new(),
+        succ_offsets: vec![0],
+        succ_targets: Vec::new(),
+        assumptions_failed,
+        invariant_violations: BTreeMap::new(),
+        type_violations: BTreeMap::new(),
+        step_property_violations: BTreeMap::new(),
+        generated: 0,
+        deadlocks: 0,
+        deadlock_states: Vec::new(),
+        truncated: false,
+        truncation_reason: None,
+        stopped_reason: None,
+    };
 
     // 1. Initial states (depth 1).
-    if compiled.code.init_heavy
-        && compiled.code.wants_native
-        && compiled.code.native.get().is_none()
-    {
-        let _ = compiled.code.promote_native(&store);
-    }
     let mut init_err: Option<String> = None;
-    let init_res = walk.run(&mut heap, &compiled.init, &[], &mut |heap, state, emit| {
-        generated += 1;
-        if generated.is_multiple_of(256) {
-            maybe_promote_native(&compiled.code, heap.store, state_depth.len(), generated, started);
-        }
-        if let Some(0) = options.max_depth {
-            truncated = true;
-            truncation_reason = Some("max_depth (0)".to_owned());
-            return Ok(false);
-        }
-        let in_model = if let Some(ov) = emit.overflow {
-            checks
-                .with_overflow(crate::code::Src::Cur, ov, |vm| {
-                    failing(vm, heap, &compiled.constraints, state, None, Fields::ALL)
-                })?
-                .is_none()
-        } else {
-            failing(&mut checks, heap, &compiled.constraints, state, None, Fields::ALL)?.is_none()
-        };
-        if !in_model {
-            return Ok(true);
-        }
-        let key =
-            state_key_slice(&compiled, &mut checks, heap, &mut renamer, state, &mut view_slot)?;
-        let h = hash_fn(key);
-        let lookup_arena: &[Word] = if keyed { &key_words } else { &state_words };
-        if seen.get(lookup_arena, key_width, key, h).is_none() {
-            if state_depth.len() as u64 >= options.max_states {
-                truncated = true;
-                truncation_reason = Some(format!("max_states ({})", options.max_states));
+    let init_res = walk.run(
+        heap.as_mut().expect("coordinator heap"),
+        &compiled.init,
+        &[],
+        &mut |heap, state, emit| {
+            st.generated += 1;
+            if st.generated.is_multiple_of(256) {
+                maybe_promote_native(&compiled.code, heap.store, st.state_depth.len(), st.generated, started);
+            }
+            if let Some(0) = options.max_depth {
+                st.truncated = true;
+                st.truncation_reason = Some("max_depth (0)".to_owned());
                 return Ok(false);
             }
-            let Ok(idx) = u32::try_from(state_depth.len()) else {
-                truncated = true;
-                truncation_reason = Some(format!("max_states ({})", u32::MAX));
-                return Ok(false);
+            let in_model = if let Some(ov) = emit.overflow {
+                checks
+                    .with_overflow(crate::code::Src::Cur, ov, |vm| {
+                        failing(vm, heap, &compiled.constraints, state, None, Fields::ALL)
+                    })?
+                    .is_none()
+            } else {
+                failing(&mut checks, heap, &compiled.constraints, state, None, Fields::ALL)?
+                    .is_none()
             };
-            state_words.extend_from_slice(state);
-            if keyed {
-                key_words.extend_from_slice(key);
+            if !in_model {
+                return Ok(true);
             }
-            let insert_arena: &[Word] = if keyed { &key_words } else { &state_words };
-            seen.insert(insert_arena, key_width, idx, h, &hash_fn);
-            state_depth.push(1);
-            parent.push(None);
-            if let Err(e) = check_state_props(
-                &compiled,
-                idx,
-                state,
-                emit.overflow,
-                &mut checks,
-                heap,
-                &mut type_violations,
-                &mut invariant_violations,
-            ) {
-                init_err = Some(e);
-                return Ok(false);
+            let key =
+                state_key_slice(&compiled, &mut checks, heap, &mut renamer, state, &mut view_slot)?;
+            let h = hash_fn(key);
+            let lookup_arena: &[Word] = if st.keyed { &st.key_words } else { &st.state_words };
+            if st.seen.get(lookup_arena, st.key_width, key, h).is_none() {
+                if st.state_depth.len() as u64 >= options.max_states {
+                    st.truncated = true;
+                    st.truncation_reason = Some(format!("max_states ({})", options.max_states));
+                    return Ok(false);
+                }
+                let Ok(idx) = u32::try_from(st.state_depth.len()) else {
+                    st.truncated = true;
+                    st.truncation_reason = Some(format!("max_states ({})", u32::MAX));
+                    return Ok(false);
+                };
+                st.state_words.extend_from_slice(state);
+                if st.keyed {
+                    st.key_words.extend_from_slice(key);
+                }
+                let insert_arena: &[Word] = if st.keyed { &st.key_words } else { &st.state_words };
+                st.seen.insert(insert_arena, st.key_width, idx, h, &hash_fn);
+                st.state_depth.push(1);
+                st.parent.push(None);
+                if let Err(e) = check_state_props(
+                    &compiled,
+                    idx,
+                    state,
+                    emit.overflow,
+                    &mut checks,
+                    heap,
+                    &mut st.type_violations,
+                    &mut st.invariant_violations,
+                ) {
+                    init_err = Some(e);
+                    return Ok(false);
+                }
             }
-        }
-        Ok(true)
-    });
+            Ok(true)
+        },
+    );
     if let Some(e) = init_err {
         return Err(e);
     }
     init_res.map_err(|e| format!("computing initial states: {}", e.message))?;
 
-    let initial_count = state_depth.len();
+    let initial_count = st.state_depth.len();
     let mut depth: u32 = u32::from(initial_count > 0);
     let mut complete_depth: u32 = 0;
-    let mut deadlocks: u64 = 0;
-    let mut deadlock_states: Vec<u32> = Vec::new();
 
-    // 2. Level-by-level exact BFS with reusable current-state and successor scratch buffers.
+    // 2. Level-by-level exact BFS with 3-guard inline fast path and lazy scoped worker pool.
     let mut level_start: usize = 0;
     let mut level_end: usize = initial_count;
     let mut cur: Vec<Word> = Vec::with_capacity(word_width);
     let mut out: Vec<u32> = Vec::new();
+    let mut prev_generated: u64 = 0;
+    let mut prev_level_us: u128 = 0;
 
-    while !truncated && level_start < level_end {
-        let cur_depth = state_depth[level_start];
-        let depth_cap = options.max_depth.filter(|&cap| cur_depth >= cap);
+    let pool_shared =
+        (max_workers > 1).then(|| PoolShared::new(max_workers, &compiled, &store, &hash_fn));
+    let bfs_res: Result<(), String> = std::thread::scope(|scope| {
+        let mut pool_guard: Option<PoolShutdown<'_, _>> = None;
 
-        maybe_promote_native(&compiled.code, &store, state_depth.len(), generated, started);
+        while !st.truncated && level_start < level_end {
+            let cur_depth = st.state_depth[level_start];
+            let depth_cap = options.max_depth.filter(|&cap| cur_depth >= cap);
+            let frontier_len = level_end - level_start;
 
-        let mut level_truncated = false;
+            // Tier 0 (VM) -> Tier 1 (Cranelift JIT) promotion aligned with `search.rs`.
+            // Runs at the quiescent level barrier so every parallel worker shares the native code.
+            maybe_promote_native(&compiled.code, &store, st.state_depth.len(), st.generated, started);
 
-        for u_usize in level_start..level_end {
-            if u_usize > level_start {
-                maybe_promote_native(&compiled.code, &store, state_depth.len(), generated, started);
-            }
-            let u = u_usize as u32;
-            cur.clear();
-            let start = u_usize * word_width;
-            cur.extend_from_slice(&state_words[start..start + word_width]);
-            let mut raw_succs: u64 = 0;
-            out.clear();
-            let mut step_err: Option<String> = None;
+            let level_started = Instant::now();
+            let gen_before = st.generated;
+            let mut level_truncated = false;
 
-            let step_res = walk.run(&mut heap, &compiled.next, &cur, &mut |heap, succ, emit| {
-                raw_succs += 1;
-                generated += 1;
+            let run_inline = max_workers <= 1
+                || frontier_len <= 1
+                || (frontier_len <= INLINE_FRONTIER_MAX
+                    && prev_generated <= INLINE_GEN_MAX
+                    && prev_level_us <= INLINE_LEVEL_US_MAX);
 
-                let in_model = if let Some(ov) = emit.overflow {
-                    checks
-                        .with_overflow(crate::code::Src::Cur, ov, |vm| {
-                            failing(vm, heap, &compiled.constraints, succ, None, Fields::ALL)
-                        })?
-                        .is_none()
-                        && checks
-                            .with_overflow(crate::code::Src::Next, ov, |vm| {
-                                failing(
-                                    vm,
-                                    heap,
-                                    &compiled.step_constraints,
-                                    &cur,
-                                    Some(succ),
-                                    Fields::ALL,
-                                )
-                            })?
-                            .is_none()
-                } else {
-                    failing(&mut checks, heap, &compiled.constraints, succ, None, Fields::ALL)?
-                        .is_none()
-                        && failing(
-                            &mut checks,
-                            heap,
-                            &compiled.step_constraints,
-                            &cur,
-                            Some(succ),
-                            Fields::ALL,
-                        )?
-                        .is_none()
-                };
-                if !in_model {
-                    return Ok(true);
-                }
-
-                let key = state_key_slice(
-                    &compiled,
-                    &mut checks,
-                    heap,
-                    &mut renamer,
-                    succ,
-                    &mut view_slot,
-                )?;
-                let h = hash_fn(key);
-                let lookup_arena: &[Word] = if keyed { &key_words } else { &state_words };
-                let target_idx = if let Some(existing) = seen.get(lookup_arena, key_width, key, h) {
-                    existing
-                } else {
-                    if let Some(cap) = depth_cap {
-                        truncated = true;
-                        level_truncated = true;
-                        truncation_reason = Some(format!("max_depth ({cap})"));
-                        return Ok(true);
+            if run_inline {
+                let coord_heap = heap.as_mut().expect("coordinator heap");
+                for u_usize in level_start..level_end {
+                    if u_usize > level_start {
+                        maybe_promote_native(
+                            &compiled.code,
+                            coord_heap.store,
+                            st.state_depth.len(),
+                            st.generated,
+                            started,
+                        );
                     }
-                    if state_depth.len() as u64 >= options.max_states {
-                        truncated = true;
-                        level_truncated = true;
-                        truncation_reason = Some(format!("max_states ({})", options.max_states));
-                        return Ok(false);
-                    }
-                    let Ok(idx) = u32::try_from(state_depth.len()) else {
-                        truncated = true;
-                        level_truncated = true;
-                        truncation_reason = Some(format!("max_states ({})", u32::MAX));
-                        return Ok(false);
-                    };
-                    let action =
-                        compiled.code.sites.get(emit.site as usize).map(|s| ActionId(s.action));
-                    state_words.extend_from_slice(succ);
-                    if keyed {
-                        key_words.extend_from_slice(key);
-                    }
-                    let insert_arena: &[Word] = if keyed { &key_words } else { &state_words };
-                    seen.insert(insert_arena, key_width, idx, h, &hash_fn);
-                    state_depth.push(cur_depth + 1);
-                    parent.push(Some((u, action)));
-                    if let Err(e) = check_state_props(
+                    match expand_single_parent(
                         &compiled,
-                        idx,
-                        succ,
-                        emit.overflow,
+                        options,
+                        &hash_fn,
+                        &mut st,
+                        coord_heap,
+                        &mut walk,
                         &mut checks,
-                        heap,
-                        &mut type_violations,
-                        &mut invariant_violations,
-                    ) {
-                        step_err = Some(e);
-                        return Ok(false);
-                    }
-                    idx
-                };
-
-                out.push(target_idx);
-
-                // Check step properties on non-stuttering transitions.
-                if let Some(props) = &compiled.step_properties
-                    && succ != cur.as_slice()
-                {
-                    match failing_step(&mut checks, heap, props, &cur, succ) {
-                        Ok(Some(name)) => {
-                            step_property_violations.entry(name).or_insert((u, target_idx));
-                        }
-                        Ok(None) => {}
-                        Err(err) => {
-                            step_err = Some(format!("evaluating step property: {}", err.message));
-                            return Ok(false);
-                        }
+                        &mut renamer,
+                        &mut view_slot,
+                        &mut cur,
+                        &mut out,
+                        u_usize,
+                        cur_depth,
+                        depth_cap,
+                        &mut level_truncated,
+                    )? {
+                        ParentStepOutcome::Continue => {}
+                        ParentStepOutcome::BreakLevel => break,
                     }
                 }
+            } else {
+                let shared = pool_shared.as_ref().expect("pool shared when max_workers > 1");
+                if pool_guard.is_none() {
+                    // Transition `Store` from single-threaded to shared mode before lazily
+                    // spawning worker threads, preserving arena 0's cursor.
+                    heap.take();
+                    store.set_single_threaded(false);
+                    heap = Some(Heap::new(store.writer(0)));
+                    for w in 0..max_workers {
+                        std::thread::Builder::new()
+                            .name(format!("spock-graph-{w}"))
+                            .stack_size(WORKER_STACK_BYTES)
+                            .spawn_scoped(scope, move || parallel_worker_loop(shared, w))
+                            .map_err(|e| format!("failed to spawn graph worker {w}: {e}"))?;
+                    }
+                    pool_guard = Some(PoolShutdown(shared));
+                }
 
-                Ok(true)
-            });
+                let max_u32_states = u64::from(u32::MAX) + 1;
+                let remaining_u64 = options
+                    .max_states
+                    .min(max_u32_states)
+                    .saturating_sub(st.state_depth.len() as u64);
+                let remaining_usize = remaining_u64.min(usize::MAX as u64) as usize;
 
-            let runtime_err: Option<String> = match (step_err, step_res) {
-                (Some(e), _) => Some(e),
-                (None, Err(e)) => Some(format!("exploring transitions: {}", e.message)),
-                (None, Ok(_)) => None,
-            };
+                let level_log2 = if depth_cap.is_some() {
+                    4u32
+                } else {
+                    let est = frontier_len
+                        .min(remaining_usize.max(1))
+                        .saturating_mul(2)
+                        .clamp(1024, 1 << 20);
+                    est.next_power_of_two().trailing_zeros().max(10)
+                };
 
-            if let Some(err_msg) = runtime_err {
-                if let Some(prior) = prior_violation_summary(
+                let prior_inv_violated: Vec<bool> = compiled
+                    .invariants
+                    .iter()
+                    .map(|inv| st.invariant_violations.contains_key(&inv.name))
+                    .collect();
+
+                let task = Arc::new(ParallelLevelTask {
+                    state_words_ptr: st.state_words.as_ptr(),
+                    state_words_len: st.state_words.len(),
+                    key_words_ptr: st.key_words.as_ptr(),
+                    key_words_len: st.key_words.len(),
+                    seen_ptr: &st.seen as *const WordArenaIndex,
+                    prior_inv_violated_ptr: prior_inv_violated.as_ptr(),
+                    prior_inv_violated_len: prior_inv_violated.len(),
+                    level_start,
+                    frontier_len,
+                    word_width: st.word_width,
+                    keyed: st.keyed,
+                    key_width: st.key_width,
+                    depth_cap,
+                    remaining: remaining_usize,
+                    claim: AtomicUsize::new(0),
+                    cut: AtomicUsize::new(usize::MAX),
+                    max_new_parent: AtomicUsize::new(0),
+                    new_count: AtomicUsize::new(0),
+                    level_table: LevelTable::new(
+                        st.word_width,
+                        st.keyed,
+                        st.key_width,
+                        level_log2,
+                        max_workers,
+                    ),
+                });
+
+                shared.grow.reset(max_workers);
+                *shared.task.lock().expect("parallel level task") = Some(task);
+                shared.start.wait();
+                shared.end.wait();
+
+                // Workers are now quiescently parked at `start.wait()`.
+                let completed_task = shared
+                    .task
+                    .lock()
+                    .expect("parallel level task")
+                    .take()
+                    .expect("completed parallel level task");
+
+                // Reclaim any `Store::old_tables` retired during mid-level `grow_live` and
+                // proactively grow `Store` in parallel while workers are parked.
+                if store.len() * 2 > store.capacity() {
+                    let next_log2 = store.capacity().trailing_zeros() + 1;
+                    // SAFETY: all parallel workers are parked at the level barrier.
+                    let _ = unsafe { store.try_grow(next_log2, max_workers) };
+                } else {
+                    // SAFETY: all parallel workers are parked at the level barrier.
+                    unsafe { store.reclaim_old_tables() };
+                }
+
+                if shared.panicked.load(Ordering::Acquire) {
+                    return Err("the engine panicked during graph exploration".to_owned());
+                }
+
+                let owned_task = Arc::try_unwrap(completed_task)
+                    .map_err(|_| "parallel level task still referenced".to_owned())?;
+                let mut worker_outs: Vec<_> =
+                    shared.outs.iter().map(|m| m.lock().expect("worker level out")).collect();
+
+                commit_parallel_level(
                     &compiled,
-                    &assumptions_failed,
-                    &invariant_violations,
-                    &type_violations,
-                    &step_property_violations,
-                    deadlocks,
-                ) {
-                    let reason = format!(
-                        "stopped during post-violation exploration (after {prior}): {err_msg}"
-                    );
-                    truncated = true;
-                    level_truncated = true;
-                    truncation_reason = Some(reason.clone());
-                    stopped_reason = Some(reason);
-                    break;
-                }
-                return Err(err_msg);
+                    options,
+                    &hash_fn,
+                    &mut st,
+                    heap.as_mut().expect("coordinator heap"),
+                    &mut walk,
+                    &mut checks,
+                    &mut renamer,
+                    &mut view_slot,
+                    &mut cur,
+                    &mut out,
+                    level_start,
+                    level_end,
+                    cur_depth,
+                    depth_cap,
+                    &prior_inv_violated,
+                    remaining_u64,
+                    owned_task.level_table,
+                    &mut worker_outs,
+                    &mut level_truncated,
+                )?;
             }
 
-            out.sort_unstable();
-            out.dedup();
-            succ_targets.extend_from_slice(&out);
-            succ_offsets.push(succ_targets.len());
-
-            if level_truncated && depth_cap.is_none() {
-                // Stopped mid-state due to max_states; do not classify this state as deadlock.
-                break;
+            if !level_truncated {
+                complete_depth = cur_depth;
             }
-
-            // Deadlock check: 0 raw successors from `next`, unless valid `terminal` holds.
-            if raw_succs == 0 {
-                let is_terminal = match &compiled.terminal {
-                    Some(term) => match checks.holds(&mut heap, &term.entry, &cur, None) {
-                        Ok(b) => b,
-                        Err(e) => {
-                            let err_msg =
-                                format!("evaluating terminal {}: {}", term.name, e.message);
-                            if let Some(prior) = prior_violation_summary(
-                                &compiled,
-                                &assumptions_failed,
-                                &invariant_violations,
-                                &type_violations,
-                                &step_property_violations,
-                                deadlocks,
-                            ) {
-                                let reason = format!(
-                                    "stopped during post-violation exploration (after {prior}): {err_msg}"
-                                );
-                                truncated = true;
-                                level_truncated = true;
-                                truncation_reason = Some(reason.clone());
-                                stopped_reason = Some(reason);
-                                break;
-                            }
-                            return Err(err_msg);
-                        }
-                    },
-                    None => false,
-                };
-                if !is_terminal {
-                    deadlocks += 1;
-                    deadlock_states.push(u);
-                }
+            let next_end = st.state_depth.len();
+            if next_end > level_end {
+                depth = cur_depth + 1;
             }
+            prev_generated = st.generated.saturating_sub(gen_before);
+            prev_level_us = level_started.elapsed().as_micros();
+            level_start = level_end;
+            level_end = next_end;
         }
 
-        if !level_truncated {
-            complete_depth = cur_depth;
-        }
-        let next_end = state_depth.len();
-        if next_end > level_end {
-            depth = cur_depth + 1;
-        }
-        level_start = level_end;
-        level_end = next_end;
-    }
+        drop(pool_guard);
+        Ok(())
+    });
+    bfs_res?;
 
     // Pad CSR offsets for any unexpanded frontier/tail states with empty successor slices.
-    let state_count = state_depth.len();
-    succ_offsets.resize(state_count + 1, succ_targets.len());
+    let state_count = st.state_depth.len();
+    st.succ_offsets.resize(state_count + 1, st.succ_targets.len());
 
     // Free exploration-only allocations (seen hash table, symmetry/view key arena, VM, JIT code)
     // before retaining only the compact graph + lazy decode schema.
-    drop(seen);
-    drop(key_words);
+    drop(pool_shared);
+    drop(st.seen);
+    drop(st.key_words);
     drop(renamer);
     drop(walk);
     drop(checks);
@@ -878,7 +2568,7 @@ fn explore_here_with_hash_stats(
     // Reclaim dead exploration-only compound values (e.g. symmetry renamings, `init`
     // comprehensions, filtered-out states) by copying only live words reachable from
     // `state_words` and `layout.domains` into a compact store.
-    let store = match compact_live_store(&store, &mut state_words, &mut layout) {
+    let store = match compact_live_store(&store, &mut st.state_words, &mut layout) {
         Some(compacted) => compacted,
         None => store,
     };
@@ -891,35 +2581,35 @@ fn explore_here_with_hash_stats(
         field_names,
     });
 
-    state_words.shrink_to_fit();
-    succ_offsets.shrink_to_fit();
-    succ_targets.shrink_to_fit();
-    state_depth.shrink_to_fit();
-    parent.shrink_to_fit();
+    st.state_words.shrink_to_fit();
+    st.succ_offsets.shrink_to_fit();
+    st.succ_targets.shrink_to_fit();
+    st.state_depth.shrink_to_fit();
+    st.parent.shrink_to_fit();
 
     Ok((
-        ExploredGraph {
-            state_words,
+    ExploredGraph {
+            state_words: st.state_words,
             word_width,
-            succ_offsets,
-            succ_targets,
+            succ_offsets: st.succ_offsets,
+            succ_targets: st.succ_targets,
             store,
             decode,
             initial_count,
-            state_depth,
-            parent,
+            state_depth: st.state_depth,
+            parent: st.parent,
             depth,
             complete_depth,
-            generated,
-            deadlocks,
-            deadlock_states,
-            truncated,
-            truncation_reason,
-            stopped_reason,
-            assumptions_failed,
-            invariant_violations,
-            type_violations,
-            step_property_violations,
+            generated: st.generated,
+            deadlocks: st.deadlocks,
+            deadlock_states: st.deadlock_states,
+            truncated: st.truncated,
+            truncation_reason: st.truncation_reason,
+            stopped_reason: st.stopped_reason,
+            assumptions_failed: st.assumptions_failed,
+            invariant_violations: st.invariant_violations,
+            type_violations: st.type_violations,
+            step_property_violations: st.step_property_violations,
         },
         promoted,
     ))
@@ -1096,7 +2786,6 @@ model m {
             assert_graphs_identical(&native_graph, &vm_graph);
         }
     }
-}
 
 /// Copies a single `Word` (and any transitively referenced compound entries) from `src` into
 /// `dst`, preserving DAG sharing via `memo`. Immediate words and leaf bit/string blobs are
