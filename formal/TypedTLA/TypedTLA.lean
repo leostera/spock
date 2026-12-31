@@ -493,10 +493,15 @@ the dependencies of selected results. `Audit.lean` checks every declaration.
 #print axioms TypedTLA.eval_diff_isEmpty_iff_subset
 #print axioms TypedTLA.eval_comp_isEmpty_shortCircuit_eq
 #print axioms TypedTLA.comp_isEmpty_shortCircuit_unsound_counterexample
+#print axioms TypedTLA.eval_comp2_isEmpty_shortCircuit_eq
+#print axioms TypedTLA.comp2_isEmpty_shortCircuit_unsound_counterexample
 #print axioms TypedTLA.countFiltered_eq_comp_card
 #print axioms TypedTLA.eval_comp_id_card_eq
 #print axioms TypedTLA.mem_elements_iff
 #print axioms TypedTLA.mem_unionAll_iff
+#print axioms TypedTLA.eval_exists_dep_unordered_eq
+#print axioms TypedTLA.eval_forall_dep_unordered_eq
+#print axioms TypedTLA.exists_dep_unordered_unsound_counterexample
 #print axioms TypedTLA.eval_mem_comp_id_eq
 #print axioms TypedTLA.eval_mem_setUnion_eq
 #print axioms TypedTLA.eval_mem_setInter_eq

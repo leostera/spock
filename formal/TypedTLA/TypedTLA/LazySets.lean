@@ -13,18 +13,26 @@ lazy set lowerings in `crates/spock_engine/src/compile.rs`:
    (`lazyMin_comp_eq`, `lazyMax_comp_eq`, `lazyMin_id_earlyExit_eq`,
     `lazyMin_range_eq`, `lazyMax_range_eq`, `subset_range_iff_min_max`).
 2. **Unified `is_empty` and disjointness**: `(A & B).is_empty()`,
-   `(A - B).is_empty() ↔ A ⊆ B`, short-circuiting `SetOf.is_empty()` under
-   total filter & body, plus the concrete sharpness counterexample proving
-   short-circuiting is unsound under a fallible filter
+   `(A - B).is_empty() ↔ A ⊆ B`, short-circuiting single- and multi-binder
+   `SetOf.is_empty()` under total dependent domains, filter, & body, plus
+   concrete sharpness counterexamples proving short-circuiting is unsound
+   under either a fallible filter or a fallible dependent domain
    (`eval_inter_isEmpty_eq`, `eval_diff_isEmpty_iff_subset`,
     `eval_comp_isEmpty_shortCircuit_eq`,
-    `comp_isEmpty_shortCircuit_unsound_counterexample`).
+    `comp_isEmpty_shortCircuit_unsound_counterexample`,
+    `eval_comp2_isEmpty_shortCircuit_eq`,
+    `comp2_isEmpty_shortCircuit_unsound_counterexample`).
 3. **Identity filtered `SetOf.len()` counting** over finite duplicate-free
    canonical sets without set materialization, preserving exact filter errors
    (`countFiltered_eq_comp_card`, `eval_comp_id_card_eq`).
-4. **Membership streaming** for `elements()`, `union_all()`, filtered identity
-   `SetOf`, set algebra (`|`, `&`, `-`), `m.keys()`, and Cartesian products
-   (`mem_elements_iff`, `mem_unionAll_iff`, `eval_mem_comp_id_eq`,
+4. **Membership and unordered quantifier streaming** for `elements()`,
+   `union_all()`, filtered identity `SetOf`, set algebra (`|`, `&`, `-`),
+   `m.keys()`, and Cartesian products, including the dependent-domain totality
+   premise and non-vacuity counterexample for `nest_unordered`
+   (`mem_elements_iff`, `mem_unionAll_iff`,
+    `eval_exists_dep_unordered_eq`, `eval_forall_dep_unordered_eq`,
+    `exists_dep_unordered_unsound_counterexample`,
+    `eval_mem_comp_id_eq`,
     `eval_mem_setUnion_eq`, `eval_mem_setInter_eq`, `eval_mem_setDiff_eq`,
     `eval_mem_mapDom_iff_lookup`, `mem_cartesian_pair_iff`,
     `mem_cartesian_inl_iff`).
@@ -748,9 +756,12 @@ private theorem evalCompList_total_some {fPred fBody : Val → EvalRes} :
     | false => exact ⟨rest, hrest⟩
     | true => exact ⟨wu :: rest, by simp [hwu, hrest]⟩
 
-/-- **Soundness of short-circuiting `SetOf.is_empty()` under total filter & body:**
+/-- **Soundness of short-circuiting single-binder `SetOf.is_empty()` under total filter & body:**
     directly over `TypedTLA.eval`, testing emptiness of `{ body | x ∈ dom, pred }`
-    reduces to `¬ (∃ x ∈ dom, pred)` without evaluating `body` or building the set. -/
+    reduces to `¬ (∃ x ∈ dom, pred)` without evaluating `body` or building the set.
+    Note: for multi-binder `SetOf`, every inner domain must ALSO be total; see
+    `eval_comp2_isEmpty_shortCircuit_eq` and `comp2_isEmpty_shortCircuit_unsound_counterexample`
+    matching `Compiler::setof_infallible` in `crates/spock_engine/src/compile.rs`. -/
 theorem eval_comp_isEmpty_shortCircuit_eq (ρ : ValEnv) (x : Var) (dom pred body : Expr)
     {xs : List Val} (hDom : eval ρ dom = .ok (.set xs))
     (hPred : ∀ v ∈ xs, ∃ b : Bool, eval (ρ.extend x v) pred = .ok (.bool b))
@@ -810,6 +821,152 @@ theorem comp_isEmpty_shortCircuit_unsound_counterexample :
       match evalExistsList (fun v => eval (ρ.extend "x" v) pred) [.int 1, .int 0] with
       | .ok (.bool b) => .ok (.bool (!b))
       | _ => .err
+    eager = EvalRes.err ∧ shortCircuit = EvalRes.ok (Val.bool false) := by
+  decide
+
+/-- Eager two-binder dependent comprehension `{ body(x, y) | x ∈ xs, y ∈ fDom₂(x), fPred(x, y) }`:
+    evaluates `fDom₂(x)` for every `x ∈ xs` and fails immediately if any inner domain fails. -/
+def evalComp2List (fDom₂ : Val → EvalRes) (fPred fBody : Val → Val → EvalRes) :
+    List Val → Option (List Val)
+  | [] => some []
+  | x :: xs =>
+      match fDom₂ x with
+      | .ok (.set ys) =>
+          match evalCompList (fPred x) (fBody x) ys, evalComp2List fDom₂ fPred fBody xs with
+          | some head, some tail => some (head ++ tail)
+          | _, _ => none
+      | _ => none
+
+/-- Short-circuiting two-binder emptiness probe matching `try_emptiness`'s `Jump { to: done }`
+    fast path when gated by `setof_infallible`: returns `.ok (.bool false)` on the first
+    witness `(x, y)` where `fPred x y = true`. -/
+def shortCircuitComp2IsEmpty (fDom₂ : Val → EvalRes) (fPred : Val → Val → EvalRes)
+    (xs : List Val) : EvalRes :=
+  match evalExistsList (fun v =>
+    match fDom₂ v with
+    | .ok (.set ys) => evalExistsList (fPred v) ys
+    | _ => .err) xs with
+  | .ok (.bool b) => .ok (.bool (!b))
+  | _ => .err
+
+private theorem evalComp2List_total_some {fDom₂ : Val → EvalRes}
+    {fPred fBody : Val → Val → EvalRes} :
+    ∀ (zs : List Val),
+      (∀ v ∈ zs, ∃ ys, fDom₂ v = .ok (.set ys)) →
+      (∀ v ∈ zs, ∀ ys, fDom₂ v = .ok (.set ys) →
+        ∀ w ∈ ys, ∃ b : Bool, fPred v w = .ok (.bool b)) →
+      (∀ v ∈ zs, ∀ ys, fDom₂ v = .ok (.set ys) →
+        ∀ w ∈ ys, ∃ u : Val, fBody v w = .ok u) →
+      ∃ rest, evalComp2List fDom₂ fPred fBody zs = some rest
+  | [], _, _, _ => ⟨[], rfl⟩
+  | z :: zs, hd, hp, hb => by
+    obtain ⟨ys, hys⟩ := hd z List.mem_cons_self
+    obtain ⟨head, hhead⟩ := evalCompList_total_some ys
+      (hp z List.mem_cons_self ys hys)
+      (hb z List.mem_cons_self ys hys)
+    obtain ⟨tail, htail⟩ := evalComp2List_total_some zs
+      (fun v hv => hd v (List.mem_cons_of_mem z hv))
+      (fun v hv => hp v (List.mem_cons_of_mem z hv))
+      (fun v hv => hb v (List.mem_cons_of_mem z hv))
+    exact ⟨head ++ tail, by simp [evalComp2List, hys, hhead, htail]⟩
+
+private theorem evalCompList_eq_nil_iff_not_exists {fPred fBody : Val → EvalRes} :
+    ∀ (ys : List Val),
+      (∀ w ∈ ys, ∃ b : Bool, fPred w = .ok (.bool b)) →
+      (∀ w ∈ ys, ∃ u : Val, fBody w = .ok u) →
+      ∃ (rs : List Val) (b : Bool),
+        evalCompList fPred fBody ys = some rs ∧
+        evalExistsList fPred ys = .ok (.bool b) ∧
+        (rs.isEmpty = !b)
+  | [], _, _ => ⟨[], false, rfl, rfl, rfl⟩
+  | w :: ws, hp, hb => by
+    obtain ⟨bw, hbw⟩ := hp w List.mem_cons_self
+    obtain ⟨uw, huw⟩ := hb w List.mem_cons_self
+    obtain ⟨rest, br, hcomp, hex, hrel⟩ := evalCompList_eq_nil_iff_not_exists ws
+      (fun v hv => hp v (List.mem_cons_of_mem w hv))
+      (fun v hv => hb v (List.mem_cons_of_mem w hv))
+    simp only [evalCompList, evalExistsList, hbw]
+    cases bw with
+    | false => exact ⟨rest, br, hcomp, hex, hrel⟩
+    | true => exact ⟨uw :: rest, true, by simp [huw, hcomp], rfl, rfl⟩
+
+/-- **Soundness of short-circuiting multi-binder `SetOf.is_empty()` under total dependent
+    domains, filter, and body:** matches `Compiler::try_emptiness` gated by `setof_infallible`
+    (requiring every inner `Domain::Set(ds)` to be infallible in addition to `filter` and `value`). -/
+theorem eval_comp2_isEmpty_shortCircuit_eq (ρ : ValEnv) (x y : Var)
+    (dom₂ pred body : Expr) (xs : List Val)
+    (hDom₂ : ∀ v ∈ xs, ∃ ys, eval (ρ.extend x v) dom₂ = .ok (.set ys))
+    (hPred : ∀ v ∈ xs, ∀ ys, eval (ρ.extend x v) dom₂ = .ok (.set ys) →
+      ∀ w ∈ ys, ∃ b : Bool, eval ((ρ.extend x v).extend y w) pred = .ok (.bool b))
+    (hBody : ∀ v ∈ xs, ∀ ys, eval (ρ.extend x v) dom₂ = .ok (.set ys) →
+      ∀ w ∈ ys, ∃ u : Val, eval ((ρ.extend x v).extend y w) body = .ok u) :
+    evalIsEmpty (match evalComp2List
+        (fun v => eval (ρ.extend x v) dom₂)
+        (fun v w => eval ((ρ.extend x v).extend y w) pred)
+        (fun v w => eval ((ρ.extend x v).extend y w) body) xs with
+      | some rs => .ok (.set (canonSet rs))
+      | none => .err) =
+    shortCircuitComp2IsEmpty
+      (fun v => eval (ρ.extend x v) dom₂)
+      (fun v w => eval ((ρ.extend x v).extend y w) pred) xs := by
+  induction xs with
+  | nil =>
+    simp [evalComp2List, shortCircuitComp2IsEmpty, evalExistsList, evalIsEmpty,
+          canonSet, sortVals, dedupSorted]
+  | cons z zs ih =>
+    have hd' := fun v hv => hDom₂ v (List.mem_cons_of_mem z hv)
+    have hp' := fun v hv => hPred v (List.mem_cons_of_mem z hv)
+    have hb' := fun v hv => hBody v (List.mem_cons_of_mem z hv)
+    obtain ⟨ys, hys⟩ := hDom₂ z List.mem_cons_self
+    obtain ⟨head, b, hhead, hex, hrel⟩ := evalCompList_eq_nil_iff_not_exists ys
+      (hPred z List.mem_cons_self ys hys)
+      (hBody z List.mem_cons_self ys hys)
+    obtain ⟨tail, htail⟩ := evalComp2List_total_some zs hd' hp' hb'
+    simp only [evalComp2List, shortCircuitComp2IsEmpty, evalExistsList, hys, hhead, hex, htail]
+    cases b with
+    | false =>
+      have hhead_nil : head = [] := by
+        cases head with
+        | nil => rfl
+        | cons _ _ => simp at hrel
+      subst hhead_nil
+      simpa [shortCircuitComp2IsEmpty, htail] using ih hd' hp' hb'
+    | true =>
+      have hhead_ne : head ≠ [] := by
+        intro hnil
+        subst hnil
+        simp at hrel
+      have hne : canonSet (head ++ tail) ≠ [] := by
+        intro hnil
+        have hnil' := canonSet_nil_iff.1 hnil
+        exact hhead_ne (List.append_eq_nil_iff.1 hnil').1
+      simp only [evalIsEmpty]
+      cases hc : canonSet (head ++ tail) with
+      | nil => exact False.elim (hne hc)
+      | cons _ _ => rfl
+
+/-- **Sharpness counterexample (`SetOf.is_empty()` short-circuiting under a fallible dependent
+    domain):** On `xs = [-1, 0]` and `dom₂(x) = {10 / x}` with trivial filter `true` and
+    value `(x, y)`, eager `{ (x, y) for x in {-1, 0}, y in {10 / x} }.is_empty()` fails with
+    `.err` when evaluating `dom₂(0)`, whereas short-circuiting on the first witness `x = -1`
+    would spuriously return `.ok (.bool false)`. -/
+theorem comp2_isEmpty_shortCircuit_unsound_counterexample :
+    let ρ : ValEnv := fun _ => none
+    let dom₂ := Expr.setInsert (.div (.intLit 10) (.var "x")) .setEmpty
+    let pred := Expr.boolLit true
+    let body := Expr.pair (.var "x") (.var "y")
+    let xs : List Val := [.int (-1), .int 0]
+    let eager : EvalRes :=
+      evalIsEmpty (match evalComp2List
+          (fun v => eval (ρ.extend "x" v) dom₂)
+          (fun v w => eval ((ρ.extend "x" v).extend "y" w) pred)
+          (fun v w => eval ((ρ.extend "x" v).extend "y" w) body) xs with
+        | some rs => .ok (.set (canonSet rs))
+        | none => .err)
+    let shortCircuit : EvalRes :=
+      shortCircuitComp2IsEmpty
+        (fun v => eval (ρ.extend "x" v) dom₂)
+        (fun v w => eval ((ρ.extend "x" v).extend "y" w) pred) xs
     eager = EvalRes.err ∧ shortCircuit = EvalRes.ok (Val.bool false) := by
   decide
 
@@ -908,16 +1065,161 @@ theorem eval_comp_id_card_eq (ρ : ValEnv) (x : Var) (dom pred : Expr) {xs : Lis
 /-! ### Part 4: Membership streaming (`elements`, `union_all`, `SetOf`, algebra, `keys`, products) -/
 
 /-- **Soundness of streaming `x in seq.elements()`:** membership in `canonSet xs` equals
-    linear membership in `xs` directly. -/
+    linear membership in `xs` directly. Note that streaming `seq.elements()` as an *outer*
+    binder of a multi-binder quantifier or comprehension also requires every remaining
+    dependent domain and body to be total; see `eval_exists_dep_unordered_eq`,
+    `eval_forall_dep_unordered_eq`, and `exists_dep_unordered_unsound_counterexample`. -/
 theorem mem_elements_iff (v : Val) (xs : List Val) :
     v ∈ canonSet xs ↔ v ∈ xs :=
   mem_canonSet
 
 /-- **Soundness of streaming `x in S.union_all()`:** membership in the canonical union of
-    sets equals existential membership across the outer list. -/
+    sets equals existential membership across the outer list (subject to the same remaining-
+    domain and body totality guard when streamed in `Compiler::nest_unordered`). -/
 theorem mem_unionAll_iff (v : Val) (xss : List (List Val)) :
     v ∈ canonSet xss.flatten ↔ ∃ s ∈ xss, v ∈ s := by
   rw [mem_canonSet, List.mem_flatten]
+
+private theorem evalExistsList_total_iff {f : Val → EvalRes} :
+    ∀ (xs : List Val),
+      (∀ v ∈ xs, ∃ b : Bool, f v = .ok (.bool b)) →
+      ∃ b : Bool,
+        evalExistsList f xs = .ok (.bool b) ∧
+        (b = true ↔ ∃ v ∈ xs, f v = .ok (.bool true))
+  | [], _ => ⟨false, rfl, by simp⟩
+  | x :: xs, h => by
+    obtain ⟨bx, hbx⟩ := h x List.mem_cons_self
+    obtain ⟨br, hbr, hiff⟩ := evalExistsList_total_iff xs (fun v hv => h v (List.mem_cons_of_mem x hv))
+    simp only [evalExistsList, hbx]
+    cases bx with
+    | true =>
+      exact ⟨true, rfl, ⟨fun _ => ⟨x, List.mem_cons_self, hbx⟩, fun _ => rfl⟩⟩
+    | false =>
+      refine ⟨br, hbr, ?_⟩
+      rw [hiff]
+      constructor
+      · rintro ⟨v, hv, hfv⟩; exact ⟨v, List.mem_cons_of_mem x hv, hfv⟩
+      · rintro ⟨v, hv, hfv⟩
+        rcases List.mem_cons.1 hv with rfl | htl
+        · rw [hbx] at hfv; cases hfv
+        · exact ⟨v, htl, hfv⟩
+
+private theorem evalForallList_total_iff {f : Val → EvalRes} :
+    ∀ (xs : List Val),
+      (∀ v ∈ xs, ∃ b : Bool, f v = .ok (.bool b)) →
+      ∃ b : Bool,
+        evalForallList f xs = .ok (.bool b) ∧
+        (b = true ↔ ∀ v ∈ xs, f v = .ok (.bool true))
+  | [], _ => ⟨true, rfl, by simp⟩
+  | x :: xs, h => by
+    obtain ⟨bx, hbx⟩ := h x List.mem_cons_self
+    obtain ⟨br, hbr, hiff⟩ := evalForallList_total_iff xs (fun v hv => h v (List.mem_cons_of_mem x hv))
+    simp only [evalForallList, hbx]
+    cases bx with
+    | false =>
+      refine ⟨false, rfl, ?_⟩
+      constructor
+      · intro hc; cases hc
+      · intro hall
+        have h1 := hall x List.mem_cons_self
+        rw [hbx] at h1; cases h1
+    | true =>
+      refine ⟨br, hbr, ?_⟩
+      rw [hiff]
+      constructor
+      · intro hall v hv
+        rcases List.mem_cons.1 hv with rfl | htl
+        · exact hbx
+        · exact hall v htl
+      · intro hall v hv
+        exact hall v (List.mem_cons_of_mem x hv)
+
+/-- **Soundness of unordered `elements()` streaming in dependent-domain `exists`:**
+    replacing canonical `canonSet qs` with raw sequence `qs` in
+    `exists x in qs.elements(), y in dom₂(x) { body }` preserves exact `EvalRes`
+    when BOTH the dependent domain `dom₂` and `body` are total (matching the fixed guard
+    in `ExprKind::Quant` and `Compiler::nest_unordered`). -/
+theorem eval_exists_dep_unordered_eq (ρ : ValEnv) (x y : Var) (dom₂ body : Expr)
+    (qs : List Val)
+    (hDom₂ : ∀ v ∈ qs, ∃ ys, eval (ρ.extend x v) dom₂ = .ok (.set ys))
+    (hBody : ∀ v ∈ qs, ∀ ys, eval (ρ.extend x v) dom₂ = .ok (.set ys) →
+      ∀ w ∈ ys, ∃ b : Bool, eval ((ρ.extend x v).extend y w) body = .ok (.bool b)) :
+    evalExistsList (fun v => eval (ρ.extend x v) (.existsIn y dom₂ body)) qs =
+    evalExistsList (fun v => eval (ρ.extend x v) (.existsIn y dom₂ body)) (canonSet qs) := by
+  have hInnerTotal : ∀ v ∈ qs,
+      ∃ b : Bool, eval (ρ.extend x v) (.existsIn y dom₂ body) = .ok (.bool b) := by
+    intro v hv
+    obtain ⟨ys, hys⟩ := hDom₂ v hv
+    have hsort : ∀ w ∈ sortVals ys,
+        ∃ b : Bool, eval ((ρ.extend x v).extend y w) body = .ok (.bool b) :=
+      fun w hw => hBody v hv ys hys w (mem_sortVals.1 hw)
+    obtain ⟨b, hb, _⟩ := evalExistsList_total_iff (sortVals ys) hsort
+    exact ⟨b, by simp [eval, hys, hb]⟩
+  obtain ⟨b₁, hb₁, hiff₁⟩ := evalExistsList_total_iff qs hInnerTotal
+  obtain ⟨b₂, hb₂, hiff₂⟩ := evalExistsList_total_iff (canonSet qs)
+    (fun v hv => hInnerTotal v (mem_canonSet.1 hv))
+  rw [hb₁, hb₂]
+  congr 2
+  have heq : b₁ = true ↔ b₂ = true := by
+    rw [hiff₁, hiff₂]
+    constructor
+    · rintro ⟨v, hv, hfv⟩; exact ⟨v, mem_canonSet.2 hv, hfv⟩
+    · rintro ⟨v, hv, hfv⟩; exact ⟨v, mem_canonSet.1 hv, hfv⟩
+  cases b₁ <;> cases b₂ <;> simp_all
+
+/-- **Soundness of unordered `elements()` streaming in dependent-domain `all`:**
+    dual of `eval_exists_dep_unordered_eq`, requiring totality of BOTH `dom₂` and `body`. -/
+theorem eval_forall_dep_unordered_eq (ρ : ValEnv) (x y : Var) (dom₂ body : Expr)
+    (qs : List Val)
+    (hDom₂ : ∀ v ∈ qs, ∃ ys, eval (ρ.extend x v) dom₂ = .ok (.set ys))
+    (hBody : ∀ v ∈ qs, ∀ ys, eval (ρ.extend x v) dom₂ = .ok (.set ys) →
+      ∀ w ∈ ys, ∃ b : Bool, eval ((ρ.extend x v).extend y w) body = .ok (.bool b)) :
+    evalForallList (fun v => eval (ρ.extend x v) (.forallIn y dom₂ body)) qs =
+    evalForallList (fun v => eval (ρ.extend x v) (.forallIn y dom₂ body)) (canonSet qs) := by
+  have hInnerTotal : ∀ v ∈ qs,
+      ∃ b : Bool, eval (ρ.extend x v) (.forallIn y dom₂ body) = .ok (.bool b) := by
+    intro v hv
+    obtain ⟨ys, hys⟩ := hDom₂ v hv
+    have hsort : ∀ w ∈ sortVals ys,
+        ∃ b : Bool, eval ((ρ.extend x v).extend y w) body = .ok (.bool b) :=
+      fun w hw => hBody v hv ys hys w (mem_sortVals.1 hw)
+    obtain ⟨b, hb, _⟩ := evalForallList_total_iff (sortVals ys) hsort
+    exact ⟨b, by simp [eval, hys, hb]⟩
+  obtain ⟨b₁, hb₁, hiff₁⟩ := evalForallList_total_iff qs hInnerTotal
+  obtain ⟨b₂, hb₂, hiff₂⟩ := evalForallList_total_iff (canonSet qs)
+    (fun v hv => hInnerTotal v (mem_canonSet.1 hv))
+  rw [hb₁, hb₂]
+  congr 2
+  have heq : b₁ = true ↔ b₂ = true := by
+    rw [hiff₁, hiff₂]
+    constructor
+    · intro hall v hv; exact hall v (mem_canonSet.1 hv)
+    · intro hall v hv; exact hall v (mem_canonSet.2 hv)
+  cases b₁ <;> cases b₂ <;> simp_all
+
+/-- **Non-vacuity counterexample (unordered streaming over a fallible dependent domain):**
+    On `qs = [1, 0]`, `exists x in qs.elements(), y in {10 / x} { y == 10 }` has an
+    infallible body (`y == 10`), yet canonical evaluation over `canonSet qs = [0, 1]` hits
+    `10 / 0` first and fails with `.err`, whereas unordered streaming over `qs = [1, 0]`
+    short-circuits on `x = 1, y = 10` to `.ok (.bool true)`, suppressing the error
+    (and dually `all` short-circuits on `y == 99` to `.ok (.bool false)`). -/
+theorem exists_dep_unordered_unsound_counterexample :
+    let ρ : ValEnv := fun _ => none
+    let qs : List Val := [.int 1, .int 0]
+    let dom₂ := Expr.setInsert (.div (.intLit 10) (.var "x")) .setEmpty
+    let existsBody := Expr.eq (.var "y") (.intLit 10)
+    let forallBody := Expr.eq (.var "y") (.intLit 99)
+    let canonicalExists :=
+      evalExistsList (fun v => eval (ρ.extend "x" v) (.existsIn "y" dom₂ existsBody)) (canonSet qs)
+    let unorderedExists :=
+      evalExistsList (fun v => eval (ρ.extend "x" v) (.existsIn "y" dom₂ existsBody)) qs
+    let canonicalForall :=
+      evalForallList (fun v => eval (ρ.extend "x" v) (.forallIn "y" dom₂ forallBody)) (canonSet qs)
+    let unorderedForall :=
+      evalForallList (fun v => eval (ρ.extend "x" v) (.forallIn "y" dom₂ forallBody)) qs
+    canonicalExists = EvalRes.err ∧ unorderedExists = EvalRes.ok (Val.bool true) ∧
+    canonicalForall = EvalRes.err ∧ unorderedForall = EvalRes.ok (Val.bool false) := by
+  decide
 
 /-- **Soundness of O(1) `x in { y for y in D if P(y) }` under a total filter:**
     directly over `TypedTLA.eval`, equals `(x in D) && P(x)`. -/
