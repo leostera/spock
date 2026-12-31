@@ -1833,7 +1833,26 @@ fn infer_layout(
     let const_names: Vec<_> = env.consts.keys().cloned().collect();
     for c in const_names {
         let mut info = env.consts[&c].clone();
-        let ty = solver.resolve(&info.ty);
+        let mut ty = solver.resolve(&info.ty);
+        // A configured tuple can mix populated string sets and empty
+        // sets. In the plain-string layout, use that common element type
+        // only where no other constraint resolved the empty set's type.
+        if !solver.string_enums
+            && let Ty::Tuple(fields) = &mut ty
+            && let Some(Expr { kind: ExprKind::TupleLit(items), .. }) = &info.derived_expr
+            && fields.len() == items.len()
+            && fields.iter().any(|t| matches!(t, Ty::Set(item) if **item == Ty::Str))
+            && fields.iter().zip(items).all(|(t, x)| {
+                let (Ty::Set(item), ExprKind::SetLit(xs)) = (t, &x.kind) else { return false };
+                if xs.is_empty() {
+                    matches!(**item, Ty::Var(_) | Ty::Str)
+                } else {
+                    **item == Ty::Str && xs.iter().all(|v| matches!(v.kind, ExprKind::Str(_)))
+                }
+            })
+        {
+            fields.fill(Ty::Set(Box::new(Ty::Str)));
+        }
         // There is no element to project when a binder ranges over an
         // explicitly empty set. Use a concrete carrier only for this case.
         // Emission pins the empty domain at each use.
