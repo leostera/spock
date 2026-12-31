@@ -702,7 +702,7 @@ class Schema:
             variants["V" + record] = ("record", record, payload)
         if len(variants) < 2:
             raise Unsupported
-        return ("shapes", variants, ("record", name, fields), allowed)
+        return ("shapes", variants, ("record", name, fields), allowed, {k: k for k in fields})
 
     def disjoint_values(self, arms):
         """Recover a single record, integer and model-value union.
@@ -861,17 +861,20 @@ class Schema:
     def tagged_record(self, name, arms):
         # Only a pinned parent can supply the original discriminant. Require
         # both record shapes, both literal tags and the precise payload types.
-        field = self.snake(name)
+        base = name.removesuffix("Val")
+        structural = base != name and arms.startswith(f"    | V{base} {{ val:")
+        if not structural:
+            base = name
+        field = self.snake(base)
         shape = (
-            rf"^{name}TypeInv\s*==\s*{field}\s*\\in\s*\[{self.finite.integers}\s*->\s*"
+            rf"^{base}TypeInv\s*==\s*{field}\s*\\in\s*\[{self.finite.integers}\s*->\s*"
             r"Seq\((\[[^()\n]+\])\s+\\union\s+(\[[^()\n]+\])\)\s*\]\s*$"
         )
         matches = re.findall(shape, _module_body(self.extension) or "", re.MULTILINE)
         if (len(matches) != 1
                 or self.code.count(f"\n    {field}: Map<Int, Seq<{name}>>,\n") != 1):
             raise Unsupported
-        expected = ""
-        fields, variants = {"kind": ("String",)}, {}
+        fields, payloads = {"kind": ("String",)}, {}
         for arm in matches[0]:
             label, payload = None, {}
             for entry in arm[1:-1].split(","):
@@ -879,14 +882,20 @@ class Schema:
                 if tag and label is None:
                     label = tag[1]
                     continue
-                member = re.fullmatch(r"([a-z][a-z0-9_]*)\s*:\s*(Nat|Int|String|Bool)", entry.strip())
-                if (not member or member[1] in {"kind", "type"} or member[1] in payload
-                        or fields.setdefault(member[1], (member[2],)) != (member[2],)):
+                member = re.fullmatch(r"([a-z][a-z0-9_]*)\s*:\s*(Nat|Int|String|Bool|BOOLEAN)", entry.strip())
+                if not member or member[1] in {"kind", "type"} or member[1] in payload:
                     raise Unsupported
-                payload[member[1]] = (member[2],)
-            if not label or not payload or _constructor(label) in variants:
+                ty = ("Bool" if member[2] == "BOOLEAN" else member[2],)
+                if fields.setdefault(member[1], ty) != ty:
+                    raise Unsupported
+                payload[member[1]] = ty
+            if not label or not payload or _constructor(label) in payloads:
                 raise Unsupported
-            ctor = _constructor(label)
+            payloads[_constructor(label)] = (label, payload)
+        if structural:
+            return self.copied_tag_records(name, base, arms, fields, payloads)
+        variants, expected = {}, ""
+        for ctor, (label, payload) in payloads.items():
             expected += f"    | {ctor} {{ " + ", ".join(f"{k}: {v[0]}" for k, v in payload.items()) + " }\n"
             variants[ctor] = (label, ("record", ctor, payload))
         if arms != expected and not (
@@ -895,6 +904,26 @@ class Schema:
         ):
             raise Unsupported
         return ("tagged", variants, ("record", name, fields), "type")
+
+    def copied_tag_records(self, name, base, arms, fields, payloads):
+        # A copied type is ordinary data, independent of the payload
+        # shape. Decode the actual string instead of restoring a label
+        # from the constructor, even for a failed invariant.
+        records, allowed, expected = {}, set(), ""
+        for record, (_, payload) in zip((base, base + "Rec2"), payloads.values(), strict=True):
+            members = self.fields(record)
+            keys = frozenset(members)
+            if keys in allowed or members != {"kind": ("String",), **payload}:
+                raise Unsupported
+            allowed.add(keys)
+            records["V" + record] = ("record", record, members)
+            expected += f"    | V{record} {{ val: {record} }}\n"
+        metadata = re.findall(r"^  - variant labels: (.+)$", self.migration, re.M)
+        if (arms != expected or len(metadata) != 1
+                or json.loads(metadata[0]) != [[name, ctor, None] for ctor in records]):
+            raise Unsupported
+        labels = {key: "type" if key == "kind" else key for key in fields}
+        return ("shapes", records, ("record", name, fields), allowed, labels)
 
     def record_sum(self, name, field):
         # Erase only the importer's VRecord { val: Record } wrapper, with
@@ -1203,7 +1232,7 @@ class PrintedValue(Reader):
             self.names.setdefault(ty[2][1], {k: ty[3] if k == "kind" else k for k in ty[2][2]})
             return self.parse(ty[2])
         if kind == "shapes":
-            self.names.setdefault(ty[2][1], {key: key for key in ty[2][2]})
+            self.names.setdefault(ty[2][1], ty[4])
             record = self.parse(ty[2])
             if frozenset(dict(record)) not in ty[3]:
                 raise Unsupported

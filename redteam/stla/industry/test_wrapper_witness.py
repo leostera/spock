@@ -139,3 +139,49 @@ class WrapperWitnessTests(unittest.TestCase):
         # Both logs agree on the negative value. It is still outside Nat.
         self.assertFalse(ok(printed=ref.replace("ts |-> 5", "ts |-> -5"),
                             check=log.replace('"ts": 5', '"ts": -5')))
+
+    def test_copied_tag_keeps_literal_and_exact_domain(self):
+        decl = """type KeyWriteVal =
+    | VKeyWrite { val: KeyWrite }
+    | VKeyWriteRec2 { val: KeyWriteRec2 }
+
+struct KeyWrite { ts: Nat, kind: String, start_ts: Nat, deleted: Bool }
+struct KeyWriteRec2 { ts: Nat, kind: String, deleted: Bool }
+
+"""
+        code = CODE.replace(DECL[DECL.index("type KeyWrite"):], decl).replace("Seq<KeyWrite>", "Seq<KeyWriteVal>")
+        parent = PARENT.replace("] ", ", deleted: BOOLEAN] ").replace("])", ", deleted: BOOLEAN])")
+        ref, log = logs()
+        # Both records have the same label. The second record intentionally
+        # lacks start_ts, as after copying a tag during a logical deletion.
+        copied = PRINTED.replace('"rollback"', '"write"').replace("]", ", deleted |-> TRUE]")
+        ref = ref.replace(PRINTED, copied)
+        trace = json.loads(log)["trace"]
+        for frame in trace:
+            frame["state"]["key_write"] = [[1, [
+                {"VKeyWrite": {"val": {"ts": 5, "kind": "write", "start_ts": 2, "deleted": True}}},
+                {"VKeyWriteRec2": {"val": {"ts": 3, "kind": "write", "deleted": True}}},
+            ]], [2, []]]
+
+        labels = ('  - variant labels: [["KeyWriteVal","VKeyWrite",null],'
+                  '["KeyWriteVal","VKeyWriteRec2",null]]\n')
+
+        def status(reference=ref, program=code, extension=parent, migration=labels):
+            report = failure(trace=trace, outcome={"kind": "deadlock"})
+            return classify(11, reference, 11, report, code=program, source=WRAPPER,
+                            extension=extension, config=CFG, migration=migration)["status"]
+
+        self.assertEqual(status(), "witness-match")
+        review = "same-failure-class-review"
+        self.assertEqual(status(ref.replace("type |->", "kind |->", 1)), review)
+        self.assertEqual(status(ref.replace("deleted |-> TRUE", "deleted |-> FALSE", 1)), review)
+        self.assertEqual(status(migration=""), review)
+        self.assertEqual(status(migration=labels.replace("null", '"write"', 1)), review)
+        self.assertEqual(status(program=code.replace("VKeyWriteRec2", "VRollback")), review)
+        self.assertEqual(status(program=code.replace("deleted: Bool", "deleted: Int")), review)
+        self.assertEqual(status(extension=parent.replace("start_ts : Nat, ", "")), review)
+        data = trace[1]["state"]["key_write"][0][1][1]["VKeyWriteRec2"]["val"]
+        data["kind"] = "rollback"
+        self.assertEqual(status(), review)
+        data.update(kind="write", start_ts=0)
+        self.assertEqual(status(), review)
