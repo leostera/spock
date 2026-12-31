@@ -1,0 +1,913 @@
+{
+  "schemaVersion": 1,
+  "date": "2026-12-31",
+  "machine": "Apple M1 Ultra (20 cores, 20 workers, Metal GPU)",
+  "os": "macOS-26.5-arm64-arm-64bit-Mach-O",
+  "spock": {
+    "commit": "1710ed54a70a09144b76bde771146de40bd95e61",
+    "version": "0.21.0",
+    "sha256": "36e61023fdf0a8c6fcd2ca114fbc04fb139dcc6ace7abdc813db34354699095e"
+  },
+  "tools": {
+    "sTLA+": "1.46.0 (TLC 2026.12.16)",
+    "warpspec": "0.5.0 (master edf1b6d8)",
+    "manyan": "0.39.0 (main 8ae1dfa6, PGO)",
+    "everystate": "0.4.15 (main fa358130)",
+    "ttla": "0.19.0 (main 8229fc7)",
+    "TLC": "1.8.0 (rev 7695719)",
+    "Quint": "0.35.1 (Apalache 0.63.0, TLC backend)",
+    "java": "OpenJDK 27.0.1.1",
+    "node": "v26.13.0"
+  },
+  "settings": {
+    "spock": "check <file> --model <m> --workers 20 --no-cache --json --gpu",
+    "sTLA+": "stla -Xmx16g tlc -workers auto -lncheck final -cleanup",
+    "warpspec": "check --cpu --threads auto (Metal --gpu crashes MTLCompilerService on this host; see notes)",
+    "manyan": "-workers auto -jit -lncheck final",
+    "everystate": "-workers auto -lncheck final",
+    "ttla": "--gpu -workers auto -lncheck final (GPU declines all four specs, CPU JIT fallback)",
+    "TLC": "java -XX:+UseParallelGC -Xmx16g tlc2.TLC -workers 20 -lncheck final -cleanup",
+    "Quint": "verify --backend tlc --apalache-version=0.63.0 --tlc-config {workers:20,maxHeap:-Xmx16g} --verbosity 3"
+  },
+  "notes": [
+    "Strictly serial run: one tool at a time, no interleaved/concurrent tool runs; warmup + 3 samples per native checker, 2 per TLC/Quint; every sample verified exact generated/distinct state counts.",
+    "Host was loaded during the run (loadavg 13 at start, rising to 44 mid-run; unrelated grep/bin2_t38p1/Blender/Chrome). Medians are reported; TLC/Quint two-sample blocks and manyan two_phase_9 show spread and are pessimistic. A quiet rerun is needed before publishing these numbers.",
+    "warpspec 0.5.0 --gpu fails on this host: Metal compiler aborts with XPC_ERROR_CONNECTION_INTERRUPTED (AGX LLVM: unable to legalize volatile load monotonic s32 in agc.main). Reproducible on 0.4.0 and 0.5.0, all four specs and a 4-state spec; --gpu-report still says eligible. Timed on CPU.",
+    "ttla --gpu declines all four specs (extended domain inference needs live observation / liveness) and falls back to CPU JIT.",
+    "manyan -jit builds via cc; on short checks the compile overlaps the search, on two_phase_9 it made no gain (-jit 5.8-6.9s vs no -jit 6.0s)."
+  ],
+  "results": {
+    "two_phase_9": {
+      "spock": {
+        "generated": 123558402,
+        "distinct": 10340352,
+        "seconds": [
+          0.202816,
+          0.207521,
+          0.207564
+        ],
+        "rss_mib": [
+          25.9,
+          26.0,
+          25.4
+        ],
+        "load_before": [
+          13.35,
+          13.08,
+          13.08
+        ],
+        "load_after": [
+          13.08,
+          13.08,
+          13.08
+        ],
+        "note": "",
+        "median": 0.207521,
+        "min": 0.202816,
+        "max": 0.207564
+      },
+      "sTLA+": {
+        "generated": 123558402,
+        "distinct": 10340352,
+        "seconds": [
+          0.336874,
+          0.320032,
+          0.327021
+        ],
+        "rss_mib": [
+          414.3,
+          414.2,
+          413.9
+        ],
+        "load_before": [
+          13.08,
+          13.08,
+          13.08
+        ],
+        "load_after": [
+          13.08,
+          13.08,
+          13.08
+        ],
+        "note": "",
+        "median": 0.327021,
+        "min": 0.320032,
+        "max": 0.336874
+      },
+      "warpspec": {
+        "generated": 123558402,
+        "distinct": 10340352,
+        "seconds": [
+          1.094204,
+          1.113494,
+          1.022956
+        ],
+        "rss_mib": [
+          296.5,
+          295.4,
+          296.6
+        ],
+        "load_before": [
+          13.08,
+          13.08,
+          14.12
+        ],
+        "load_after": [
+          13.08,
+          14.12,
+          14.12
+        ],
+        "note": "",
+        "median": 1.094204,
+        "min": 1.022956,
+        "max": 1.113494
+      },
+      "manyan": {
+        "generated": 123558402,
+        "distinct": 10340352,
+        "seconds": [
+          5.977788,
+          6.893302,
+          6.921749
+        ],
+        "rss_mib": [
+          1670.1,
+          1668.2,
+          1667.5
+        ],
+        "load_before": [
+          16.11,
+          17.7,
+          19.65
+        ],
+        "load_after": [
+          17.7,
+          19.65,
+          20.78
+        ],
+        "note": "",
+        "median": 6.893302,
+        "min": 5.977788,
+        "max": 6.921749
+      },
+      "everystate": {
+        "generated": 123558402,
+        "distinct": 10340352,
+        "seconds": [
+          2.584497,
+          2.329538,
+          2.318897
+        ],
+        "rss_mib": [
+          1050.2,
+          1017.0,
+          1042.0
+        ],
+        "load_before": [
+          20.78,
+          22.96,
+          22.96
+        ],
+        "load_after": [
+          22.96,
+          22.96,
+          26.81
+        ],
+        "note": "",
+        "median": 2.329538,
+        "min": 2.318897,
+        "max": 2.584497
+      },
+      "ttla": {
+        "generated": 123558402,
+        "distinct": 10340352,
+        "seconds": [
+          0.518407,
+          0.527344,
+          0.51507
+        ],
+        "rss_mib": [
+          415.8,
+          415.7,
+          415.8
+        ],
+        "load_before": [
+          26.81,
+          26.81,
+          26.81
+        ],
+        "load_after": [
+          26.81,
+          26.81,
+          26.81
+        ],
+        "note": "GPU lowering declined (extended domain inference needs live observation). Using CPU.",
+        "median": 0.518407,
+        "min": 0.51507,
+        "max": 0.527344
+      },
+      "TLC": {
+        "generated": 123558402,
+        "distinct": 10340352,
+        "seconds": [
+          48.330828,
+          32.445793
+        ],
+        "rss_mib": [
+          6768.2,
+          6767.3
+        ],
+        "load_before": [
+          26.81,
+          32.3
+        ],
+        "load_after": [
+          32.3,
+          31.57
+        ],
+        "note": "",
+        "median": 40.388311,
+        "min": 32.445793,
+        "max": 48.330828
+      },
+      "Quint": {
+        "generated": 123558402,
+        "distinct": 10340352,
+        "seconds": [
+          74.594719,
+          66.303757
+        ],
+        "rss_mib": [
+          8810.2,
+          8475.3
+        ],
+        "load_before": [
+          31.57,
+          31.82
+        ],
+        "load_after": [
+          31.82,
+          31.4
+        ],
+        "note": "",
+        "median": 70.449238,
+        "min": 66.303757,
+        "max": 74.594719
+      }
+    },
+    "tcommit_14": {
+      "spock": {
+        "generated": 67076255,
+        "distinct": 4799352,
+        "seconds": [
+          0.110074,
+          0.10968,
+          0.107108
+        ],
+        "rss_mib": [
+          25.9,
+          26.5,
+          26.0
+        ],
+        "load_before": [
+          31.4,
+          31.4,
+          31.4
+        ],
+        "load_after": [
+          31.4,
+          31.4,
+          31.4
+        ],
+        "note": "",
+        "median": 0.10968,
+        "min": 0.107108,
+        "max": 0.110074
+      },
+      "sTLA+": {
+        "generated": 67076255,
+        "distinct": 4799352,
+        "seconds": [
+          0.25859,
+          0.268568,
+          0.25665
+        ],
+        "rss_mib": [
+          414.7,
+          414.1,
+          414.1
+        ],
+        "load_before": [
+          31.4,
+          31.4,
+          31.4
+        ],
+        "load_after": [
+          31.4,
+          31.4,
+          31.4
+        ],
+        "note": "",
+        "median": 0.25859,
+        "min": 0.25665,
+        "max": 0.268568
+      },
+      "warpspec": {
+        "generated": 67076255,
+        "distinct": 4799352,
+        "seconds": [
+          0.689079,
+          0.700705,
+          0.686252
+        ],
+        "rss_mib": [
+          166.8,
+          168.3,
+          167.8
+        ],
+        "load_before": [
+          31.4,
+          31.4,
+          31.4
+        ],
+        "load_after": [
+          31.4,
+          31.4,
+          31.21
+        ],
+        "note": "",
+        "median": 0.689079,
+        "min": 0.686252,
+        "max": 0.700705
+      },
+      "manyan": {
+        "generated": 67076255,
+        "distinct": 4799352,
+        "seconds": [
+          3.343439,
+          3.437705,
+          3.256599
+        ],
+        "rss_mib": [
+          944.8,
+          928.1,
+          940.5
+        ],
+        "load_before": [
+          31.21,
+          31.67,
+          32.82
+        ],
+        "load_after": [
+          31.67,
+          32.82,
+          32.82
+        ],
+        "note": "",
+        "median": 3.343439,
+        "min": 3.256599,
+        "max": 3.437705
+      },
+      "everystate": {
+        "generated": 67076255,
+        "distinct": 4799352,
+        "seconds": [
+          11.213031,
+          11.19409,
+          11.284098
+        ],
+        "rss_mib": [
+          2456.5,
+          2441.7,
+          2473.7
+        ],
+        "load_before": [
+          35.5,
+          37.51,
+          39.69
+        ],
+        "load_after": [
+          37.51,
+          39.69,
+          43.75
+        ],
+        "note": "",
+        "median": 11.213031,
+        "min": 11.19409,
+        "max": 11.284098
+      },
+      "ttla": {
+        "generated": 67076255,
+        "distinct": 4799352,
+        "seconds": [
+          0.288273,
+          0.297675,
+          0.288059
+        ],
+        "rss_mib": [
+          236.2,
+          236.4,
+          236.0
+        ],
+        "load_before": [
+          43.75,
+          43.75,
+          43.75
+        ],
+        "load_after": [
+          43.75,
+          43.75,
+          43.75
+        ],
+        "note": "GPU lowering declined (extended domain inference needs live observation). Using CPU.",
+        "median": 0.288273,
+        "min": 0.288059,
+        "max": 0.297675
+      },
+      "TLC": {
+        "generated": 67076255,
+        "distinct": 4799352,
+        "seconds": [
+          19.675593,
+          19.646233
+        ],
+        "rss_mib": [
+          6235.0,
+          6239.7
+        ],
+        "load_before": [
+          43.75,
+          41.45
+        ],
+        "load_after": [
+          41.45,
+          37.82
+        ],
+        "note": "",
+        "median": 19.660913,
+        "min": 19.646233,
+        "max": 19.675593
+      },
+      "Quint": {
+        "generated": 67076255,
+        "distinct": 4799352,
+        "seconds": [
+          22.862648,
+          23.408516
+        ],
+        "rss_mib": [
+          8853.6,
+          8421.5
+        ],
+        "load_before": [
+          37.82,
+          34.83
+        ],
+        "load_after": [
+          34.83,
+          31.68
+        ],
+        "note": "",
+        "median": 23.135582,
+        "min": 22.862648,
+        "max": 23.408516
+      }
+    },
+    "readers_writers_4": {
+      "spock": {
+        "generated": 7069237,
+        "distinct": 2192020,
+        "seconds": [
+          0.095115,
+          0.091876,
+          0.096149
+        ],
+        "rss_mib": [
+          27.0,
+          27.3,
+          26.9
+        ],
+        "load_before": [
+          31.68,
+          31.68,
+          31.68
+        ],
+        "load_after": [
+          31.68,
+          31.68,
+          31.68
+        ],
+        "note": "",
+        "median": 0.095115,
+        "min": 0.091876,
+        "max": 0.096149
+      },
+      "sTLA+": {
+        "generated": 7069237,
+        "distinct": 2192020,
+        "seconds": [
+          0.309961,
+          0.313804,
+          0.319889
+        ],
+        "rss_mib": [
+          123.9,
+          124.2,
+          124.2
+        ],
+        "load_before": [
+          31.68,
+          31.68,
+          31.68
+        ],
+        "load_after": [
+          31.68,
+          31.68,
+          30.98
+        ],
+        "note": "",
+        "median": 0.313804,
+        "min": 0.309961,
+        "max": 0.319889
+      },
+      "warpspec": {
+        "generated": 7069237,
+        "distinct": 2192020,
+        "seconds": [
+          0.986676,
+          1.014575,
+          0.993026
+        ],
+        "rss_mib": [
+          133.2,
+          130.1,
+          132.8
+        ],
+        "load_before": [
+          30.98,
+          30.98,
+          30.98
+        ],
+        "load_after": [
+          30.98,
+          30.98,
+          30.98
+        ],
+        "note": "",
+        "median": 0.993026,
+        "min": 0.986676,
+        "max": 1.014575
+      },
+      "manyan": {
+        "generated": 7069237,
+        "distinct": 2192020,
+        "seconds": [
+          1.4329,
+          1.449327,
+          1.44307
+        ],
+        "rss_mib": [
+          422.3,
+          414.2,
+          419.8
+        ],
+        "load_before": [
+          29.06,
+          29.06,
+          29.06
+        ],
+        "load_after": [
+          29.06,
+          29.06,
+          29.06
+        ],
+        "note": "",
+        "median": 1.44307,
+        "min": 1.4329,
+        "max": 1.449327
+      },
+      "everystate": {
+        "generated": 7069237,
+        "distinct": 2192020,
+        "seconds": [
+          1.083842,
+          1.090371,
+          1.092824
+        ],
+        "rss_mib": [
+          566.6,
+          571.0,
+          571.3
+        ],
+        "load_before": [
+          28.73,
+          28.73,
+          28.73
+        ],
+        "load_after": [
+          28.73,
+          28.73,
+          28.73
+        ],
+        "note": "",
+        "median": 1.090371,
+        "min": 1.083842,
+        "max": 1.092824
+      },
+      "ttla": {
+        "generated": 7069237,
+        "distinct": 2192020,
+        "seconds": [
+          0.143167,
+          0.143462,
+          0.143211
+        ],
+        "rss_mib": [
+          131.7,
+          132.4,
+          131.8
+        ],
+        "load_before": [
+          28.73,
+          28.73,
+          28.73
+        ],
+        "load_after": [
+          28.73,
+          28.73,
+          28.73
+        ],
+        "note": "GPU lowering declined (extended domain inference needs live observation). Using CPU.",
+        "median": 0.143211,
+        "min": 0.143167,
+        "max": 0.143462
+      },
+      "TLC": {
+        "generated": 7069237,
+        "distinct": 2192020,
+        "seconds": [
+          4.807208,
+          5.089015
+        ],
+        "rss_mib": [
+          4312.0,
+          4263.3
+        ],
+        "load_before": [
+          28.73,
+          27.15
+        ],
+        "load_after": [
+          27.15,
+          26.26
+        ],
+        "note": "",
+        "median": 4.948111,
+        "min": 4.807208,
+        "max": 5.089015
+      },
+      "Quint": {
+        "generated": 7069237,
+        "distinct": 2192020,
+        "seconds": [
+          15.009372,
+          15.002083
+        ],
+        "rss_mib": [
+          8529.7,
+          8523.8
+        ],
+        "load_before": [
+          26.26,
+          25.03
+        ],
+        "load_after": [
+          25.03,
+          26.19
+        ],
+        "note": "",
+        "median": 15.005728,
+        "min": 15.002083,
+        "max": 15.009372
+      }
+    },
+    "ewd426_7": {
+      "spock": {
+        "generated": 5176556,
+        "distinct": 823543,
+        "seconds": [
+          0.109213,
+          0.116563,
+          0.105392
+        ],
+        "rss_mib": [
+          154.6,
+          152.5,
+          152.0
+        ],
+        "load_before": [
+          26.19,
+          26.19,
+          26.19
+        ],
+        "load_after": [
+          26.19,
+          26.19,
+          26.19
+        ],
+        "note": "",
+        "median": 0.109213,
+        "min": 0.105392,
+        "max": 0.116563
+      },
+      "sTLA+": {
+        "generated": 5176556,
+        "distinct": 823543,
+        "seconds": [
+          0.215761,
+          0.200388,
+          0.200415
+        ],
+        "rss_mib": [
+          179.3,
+          179.1,
+          179.0
+        ],
+        "load_before": [
+          26.19,
+          26.19,
+          26.19
+        ],
+        "load_after": [
+          26.19,
+          26.19,
+          26.19
+        ],
+        "note": "",
+        "median": 0.200415,
+        "min": 0.200388,
+        "max": 0.215761
+      },
+      "warpspec": {
+        "generated": 5176556,
+        "distinct": 823543,
+        "seconds": [
+          0.975196,
+          0.964905,
+          0.969607
+        ],
+        "rss_mib": [
+          217.2,
+          221.8,
+          218.2
+        ],
+        "load_before": [
+          26.19,
+          26.19,
+          26.19
+        ],
+        "load_after": [
+          26.19,
+          26.19,
+          24.89
+        ],
+        "note": "",
+        "median": 0.969607,
+        "min": 0.964905,
+        "max": 0.975196
+      },
+      "manyan": {
+        "generated": 5176556,
+        "distinct": 823543,
+        "seconds": [
+          0.988476,
+          0.997386,
+          1.051129
+        ],
+        "rss_mib": [
+          569.3,
+          568.2,
+          568.7
+        ],
+        "load_before": [
+          24.89,
+          24.89,
+          24.89
+        ],
+        "load_after": [
+          24.89,
+          24.89,
+          25.06
+        ],
+        "note": "",
+        "median": 0.997386,
+        "min": 0.988476,
+        "max": 1.051129
+      },
+      "everystate": {
+        "generated": 5176556,
+        "distinct": 823543,
+        "seconds": [
+          0.692049,
+          0.659621,
+          0.649818
+        ],
+        "rss_mib": [
+          3219.7,
+          3218.2,
+          3220.6
+        ],
+        "load_before": [
+          25.06,
+          25.06,
+          25.06
+        ],
+        "load_after": [
+          25.06,
+          25.06,
+          25.06
+        ],
+        "note": "",
+        "median": 0.659621,
+        "min": 0.649818,
+        "max": 0.692049
+      },
+      "ttla": {
+        "generated": 5176556,
+        "distinct": 823543,
+        "seconds": [
+          0.580846,
+          0.561931,
+          0.590816
+        ],
+        "rss_mib": [
+          184.9,
+          184.0,
+          188.5
+        ],
+        "load_before": [
+          25.06,
+          25.06,
+          25.06
+        ],
+        "load_after": [
+          25.06,
+          25.06,
+          24.1
+        ],
+        "note": "GPU (--gpu): spec has liveness properties; using CPU.",
+        "median": 0.580846,
+        "min": 0.561931,
+        "max": 0.590816
+      },
+      "TLC": {
+        "generated": 5176556,
+        "distinct": 823543,
+        "seconds": [
+          14.698325,
+          14.702025
+        ],
+        "rss_mib": [
+          1708.0,
+          1691.9
+        ],
+        "load_before": [
+          24.1,
+          22.44
+        ],
+        "load_after": [
+          22.44,
+          21.79
+        ],
+        "note": "",
+        "median": 14.700175,
+        "min": 14.698325,
+        "max": 14.702025
+      },
+      "Quint": {
+        "generated": 5176556,
+        "distinct": 823543,
+        "seconds": [
+          24.273313,
+          22.666756
+        ],
+        "rss_mib": [
+          3422.8,
+          3484.4
+        ],
+        "load_before": [
+          21.79,
+          19.91
+        ],
+        "load_after": [
+          19.91,
+          18.95
+        ],
+        "note": "",
+        "median": 23.470035,
+        "min": 22.666756,
+        "max": 24.273313
+      }
+    }
+  }
+}

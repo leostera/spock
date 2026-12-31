@@ -1,0 +1,490 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-31T19:18:29.296Z",
+  "commit": "6b65f4aad6e2d050a0f91df5e818c0a9ab8501ac",
+  "dirty": false,
+  "dirtyPaths": [],
+  "spockSha256": "b882f1f0d383b02210719368e0fbd4181a683e95cad866de50bf0dbed3fa6a38",
+  "baseline": null,
+  "machine": {
+    "cpu": "Apple M1 Ultra",
+    "cores": 20,
+    "memoryBytes": 137438953472,
+    "os": "darwin 25.5.0 arm64"
+  },
+  "tools": {
+    "tlc": "2026.12.31.144741 (rev: 7695719)",
+    "java": "openjdk version \"27.0.1.1\" 2026-11-17",
+    "node": "v26.13.0"
+  },
+  "config": {
+    "examples": "/Users/leostera/Developer/github.com/tlaplus/Examples",
+    "spockBin": "/tmp/bench-verify/bin/spock-latest-6b65f4aa",
+    "baseline": null,
+    "java": "/opt/homebrew/opt/openjdk@27/bin/java",
+    "tlc": "/Users/leostera/.cache/spock/bench-tools/main-bin/tla2tools.jar",
+    "classPath": [
+      "/tmp/spock-bench-tlaps-shim"
+    ],
+    "models": [
+      "lamport_mutex",
+      "bakery",
+      "game_of_life",
+      "paxos_commit"
+    ],
+    "workers": [
+      12
+    ],
+    "repeats": 3,
+    "tlcRepeats": 1,
+    "tlcWarmup": false,
+    "engines": [
+      "spock",
+      "tlc"
+    ],
+    "deadlineSeconds": 900,
+    "name": "2026-12-31-latest-6b65f4aa"
+  },
+  "notes": [
+    "Each run is the whole command, timed with the wall clock around it: for spock, parsing, type checking, compiling and checking; for TLC, the JVM's start as well.",
+    "Each point starts with one unmeasured warm-up run, unless tlcWarmup is false for TLC.",
+    "TLC runs as spock_oracle runs it, with -workers set per point, and without the config's SYMMETRY for a pair whose port leaves symmetry out.",
+    "With several workers, TLC's depth is an estimate and its counts can differ; parity is judged on its 1-worker answer.",
+    "The machine is shared: each run records the load averages at its start.",
+    "The baseline engine is spock built from baseline.commit, run as spock is; the two take turns, run by run, after one warm-up run each."
+  ],
+  "points": [
+    {
+      "model": "three_procs",
+      "spock": "specs/lamport_mutex.spock",
+      "tla": "specifications/lamport_mutex/MCLamportMutex.tla",
+      "cfg": "specifications/lamport_mutex/MCLamportMutex.cfg",
+      "symmetry": true,
+      "engine": "spock",
+      "workers": 12,
+      "warmup": {
+        "wallSeconds": 0.36977475000000004,
+        "engineSeconds": 0.358888042,
+        "exitCode": 0,
+        "answer": {
+          "kind": "ok",
+          "name": null,
+          "distinct": 724274,
+          "generated": 2729079,
+          "depth": 61
+        },
+        "load": [
+          10.505859375,
+          11.16162109375,
+          11.3935546875
+        ]
+      },
+      "runs": [
+        {
+          "wallSeconds": 0.11832500000000004,
+          "engineSeconds": 0.106333959,
+          "exitCode": 0,
+          "answer": {
+            "kind": "ok",
+            "name": null,
+            "distinct": 724274,
+            "generated": 2729079,
+            "depth": 61
+          },
+          "load": [
+            10.46533203125,
+            11.14208984375,
+            11.38525390625
+          ]
+        },
+        {
+          "wallSeconds": 0.11896991700000012,
+          "engineSeconds": 0.106938791,
+          "exitCode": 0,
+          "answer": {
+            "kind": "ok",
+            "name": null,
+            "distinct": 724274,
+            "generated": 2729079,
+            "depth": 61
+          },
+          "load": [
+            10.46533203125,
+            11.14208984375,
+            11.38525390625
+          ]
+        },
+        {
+          "wallSeconds": 0.11990637500000002,
+          "engineSeconds": 0.108032958,
+          "exitCode": 0,
+          "answer": {
+            "kind": "ok",
+            "name": null,
+            "distinct": 724274,
+            "generated": 2729079,
+            "depth": 61
+          },
+          "load": [
+            10.46533203125,
+            11.14208984375,
+            11.38525390625
+          ]
+        }
+      ]
+    },
+    {
+      "model": "three_procs",
+      "spock": "specs/lamport_mutex.spock",
+      "tla": "specifications/lamport_mutex/MCLamportMutex.tla",
+      "cfg": "specifications/lamport_mutex/MCLamportMutex.cfg",
+      "symmetry": true,
+      "engine": "tlc",
+      "workers": 12,
+      "warmup": null,
+      "runs": [
+        {
+          "wallSeconds": 3.9263937500000003,
+          "engineSeconds": null,
+          "exitCode": 0,
+          "answer": {
+            "kind": "ok",
+            "name": null,
+            "distinct": 724274,
+            "generated": 2729079,
+            "depth": 61
+          },
+          "load": [
+            10.46533203125,
+            11.14208984375,
+            11.38525390625
+          ]
+        }
+      ]
+    },
+    {
+      "model": "two_procs",
+      "spock": "specs/bakery.spock",
+      "tla": "specifications/Bakery-Boulangerie/MCBakery.tla",
+      "cfg": "specifications/Bakery-Boulangerie/MCBakery.cfg",
+      "symmetry": true,
+      "engine": "spock",
+      "workers": 12,
+      "warmup": {
+        "wallSeconds": 0.22032295799999974,
+        "engineSeconds": 0.199241583,
+        "exitCode": 0,
+        "answer": {
+          "kind": "ok",
+          "name": null,
+          "distinct": 655200,
+          "generated": 3403584,
+          "depth": 1
+        },
+        "load": [
+          10.46533203125,
+          11.14208984375,
+          11.38525390625
+        ]
+      },
+      "runs": [
+        {
+          "wallSeconds": 0.22713695800000006,
+          "engineSeconds": 0.205064708,
+          "exitCode": 0,
+          "answer": {
+            "kind": "ok",
+            "name": null,
+            "distinct": 655200,
+            "generated": 3403584,
+            "depth": 1
+          },
+          "load": [
+            10.46533203125,
+            11.14208984375,
+            11.38525390625
+          ]
+        },
+        {
+          "wallSeconds": 0.22448070800000006,
+          "engineSeconds": 0.201682875,
+          "exitCode": 0,
+          "answer": {
+            "kind": "ok",
+            "name": null,
+            "distinct": 655200,
+            "generated": 3403584,
+            "depth": 1
+          },
+          "load": [
+            10.46533203125,
+            11.14208984375,
+            11.38525390625
+          ]
+        },
+        {
+          "wallSeconds": 0.23084362499999952,
+          "engineSeconds": 0.20849575,
+          "exitCode": 0,
+          "answer": {
+            "kind": "ok",
+            "name": null,
+            "distinct": 655200,
+            "generated": 3403584,
+            "depth": 1
+          },
+          "load": [
+            11.869140625,
+            11.421875,
+            11.482421875
+          ]
+        }
+      ]
+    },
+    {
+      "model": "two_procs",
+      "spock": "specs/bakery.spock",
+      "tla": "specifications/Bakery-Boulangerie/MCBakery.tla",
+      "cfg": "specifications/Bakery-Boulangerie/MCBakery.cfg",
+      "symmetry": true,
+      "engine": "tlc",
+      "workers": 12,
+      "warmup": null,
+      "runs": [
+        {
+          "wallSeconds": 5.3224804169999995,
+          "engineSeconds": null,
+          "exitCode": 0,
+          "answer": {
+            "kind": "ok",
+            "name": null,
+            "distinct": 655200,
+            "generated": 3403584,
+            "depth": 1
+          },
+          "load": [
+            11.869140625,
+            11.421875,
+            11.482421875
+          ]
+        }
+      ]
+    },
+    {
+      "model": "four_by_four",
+      "spock": "specs/game_of_life.spock",
+      "tla": "specifications/GameOfLife/GameOfLife.tla",
+      "cfg": "specifications/GameOfLife/GameOfLife.cfg",
+      "symmetry": true,
+      "engine": "spock",
+      "workers": 12,
+      "warmup": {
+        "wallSeconds": 0.07058158299999923,
+        "engineSeconds": 0.051979083,
+        "exitCode": 0,
+        "answer": {
+          "kind": "ok",
+          "name": null,
+          "distinct": 65536,
+          "generated": 131072,
+          "depth": 1
+        },
+        "load": [
+          12.35986328125,
+          11.53076171875,
+          11.5205078125
+        ]
+      },
+      "runs": [
+        {
+          "wallSeconds": 0.0696088749999999,
+          "engineSeconds": 0.051310583,
+          "exitCode": 0,
+          "answer": {
+            "kind": "ok",
+            "name": null,
+            "distinct": 65536,
+            "generated": 131072,
+            "depth": 1
+          },
+          "load": [
+            12.35986328125,
+            11.53076171875,
+            11.5205078125
+          ]
+        },
+        {
+          "wallSeconds": 0.06389566699999887,
+          "engineSeconds": 0.045685584,
+          "exitCode": 0,
+          "answer": {
+            "kind": "ok",
+            "name": null,
+            "distinct": 65536,
+            "generated": 131072,
+            "depth": 1
+          },
+          "load": [
+            12.35986328125,
+            11.53076171875,
+            11.5205078125
+          ]
+        },
+        {
+          "wallSeconds": 0.07058266700000058,
+          "engineSeconds": 0.051768,
+          "exitCode": 0,
+          "answer": {
+            "kind": "ok",
+            "name": null,
+            "distinct": 65536,
+            "generated": 131072,
+            "depth": 1
+          },
+          "load": [
+            12.35986328125,
+            11.53076171875,
+            11.5205078125
+          ]
+        }
+      ]
+    },
+    {
+      "model": "four_by_four",
+      "spock": "specs/game_of_life.spock",
+      "tla": "specifications/GameOfLife/GameOfLife.tla",
+      "cfg": "specifications/GameOfLife/GameOfLife.cfg",
+      "symmetry": true,
+      "engine": "tlc",
+      "workers": 12,
+      "warmup": null,
+      "runs": [
+        {
+          "wallSeconds": 2.742725375,
+          "engineSeconds": null,
+          "exitCode": 0,
+          "answer": {
+            "kind": "ok",
+            "name": null,
+            "distinct": 65536,
+            "generated": 131072,
+            "depth": 1
+          },
+          "load": [
+            12.35986328125,
+            11.53076171875,
+            11.5205078125
+          ]
+        }
+      ]
+    },
+    {
+      "model": "two_rms",
+      "spock": "specs/paxos_commit.spock",
+      "tla": "specifications/transaction_commit/PaxosCommit.tla",
+      "cfg": "specifications/transaction_commit/PaxosCommit.cfg",
+      "symmetry": true,
+      "engine": "spock",
+      "workers": 12,
+      "warmup": {
+        "wallSeconds": 0.4349291670000002,
+        "engineSeconds": 0.4215775,
+        "exitCode": 0,
+        "answer": {
+          "kind": "ok",
+          "name": null,
+          "distinct": 1321761,
+          "generated": 15242979,
+          "depth": 28
+        },
+        "load": [
+          12.35986328125,
+          11.53076171875,
+          11.5205078125
+        ]
+      },
+      "runs": [
+        {
+          "wallSeconds": 0.13537058400000024,
+          "engineSeconds": 0.120274417,
+          "exitCode": 0,
+          "answer": {
+            "kind": "ok",
+            "name": null,
+            "distinct": 1321761,
+            "generated": 15242979,
+            "depth": 28
+          },
+          "load": [
+            12.35986328125,
+            11.53076171875,
+            11.5205078125
+          ]
+        },
+        {
+          "wallSeconds": 0.1262212500000005,
+          "engineSeconds": 0.112639083,
+          "exitCode": 0,
+          "answer": {
+            "kind": "ok",
+            "name": null,
+            "distinct": 1321761,
+            "generated": 15242979,
+            "depth": 28
+          },
+          "load": [
+            12.35986328125,
+            11.53076171875,
+            11.5205078125
+          ]
+        },
+        {
+          "wallSeconds": 0.12427958300000137,
+          "engineSeconds": 0.111255417,
+          "exitCode": 0,
+          "answer": {
+            "kind": "ok",
+            "name": null,
+            "distinct": 1321761,
+            "generated": 15242979,
+            "depth": 28
+          },
+          "load": [
+            12.35986328125,
+            11.53076171875,
+            11.5205078125
+          ]
+        }
+      ]
+    },
+    {
+      "model": "two_rms",
+      "spock": "specs/paxos_commit.spock",
+      "tla": "specifications/transaction_commit/PaxosCommit.tla",
+      "cfg": "specifications/transaction_commit/PaxosCommit.cfg",
+      "symmetry": true,
+      "engine": "tlc",
+      "workers": 12,
+      "warmup": null,
+      "runs": [
+        {
+          "wallSeconds": 15.098897292,
+          "engineSeconds": null,
+          "exitCode": 0,
+          "answer": {
+            "kind": "ok",
+            "name": null,
+            "distinct": 1321761,
+            "generated": 16959159,
+            "depth": 28
+          },
+          "load": [
+            12.35986328125,
+            11.53076171875,
+            11.5205078125
+          ]
+        }
+      ]
+    }
+  ]
+}
