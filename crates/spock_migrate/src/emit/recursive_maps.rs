@@ -73,3 +73,119 @@ pub(super) fn specialize(module: &TlaModule, env: &TypeEnv) -> Option<TlaModule>
     }
     result
 }
+
+/// Sharing a single signature for Put(files, key, value) would equate
+/// the value types of otherwise independent state maps. Clone the helper
+/// definition so arguments retain their original evaluation order.
+pub(super) fn state_calls(module: &TlaModule, env: &TypeEnv) -> Option<TlaModule> {
+    use super::{free_idents, to_snake, visit_expr_children};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let maps: HashSet<_> = env
+        .vars
+        .iter()
+        .filter_map(|(v, t)| matches!(t, Ty::Map(..)).then_some(v.as_str()))
+        .collect();
+    if maps.len() < 2 || !env.cfg_overrides.is_empty() {
+        return None;
+    }
+    let helpers: HashMap<_, _> = module
+        .defs
+        .iter()
+        .filter_map(|d| {
+            let sig = env.ops.get(&d.name)?;
+            if d.is_recursive
+                || sig.is_action
+                || sig.is_step_prop
+                || sig.is_temporal
+                || sig.uses_state
+                || d.params.iter().any(|p| p.arity != 0)
+                || !matches!(sig.params.first(), Some((_, Ty::Map(..))))
+            {
+                return None;
+            }
+            Some((d.name.as_str(), d))
+        })
+        .collect();
+    if helpers.is_empty() {
+        return None;
+    }
+
+    fn calls(e: &Expr, maps: &HashSet<&str>, out: &mut BTreeMap<String, BTreeSet<String>>) {
+        if let ExprKind::Apply { callee, args } = &e.kind
+            && let ExprKind::Ident(op) = &callee.kind
+            && let Some(Expr { kind: ExprKind::Ident(n), .. }) = args.first()
+            && maps.contains(n.as_str())
+        {
+            out.entry(op.clone()).or_default().insert(n.clone());
+        }
+        visit_expr_children(e, &mut |c| calls(c, maps, out));
+    }
+
+    let mut used: HashSet<_> = module
+        .variables
+        .iter()
+        .cloned()
+        .chain(module.constants.iter().map(|c| c.name.clone()))
+        .collect();
+    for d in &module.defs {
+        used.insert(d.name.clone());
+        used.extend(d.params.iter().map(|p| p.name.clone()));
+        free_idents(&d.body, &mut used);
+    }
+    for a in &module.assumes {
+        free_idents(&a.expr, &mut used)
+    }
+    let mut used: HashSet<_> = used.iter().map(|n| to_snake(n)).collect();
+    let mut first = HashMap::new();
+    let mut aliases: HashMap<(String, String), String> = HashMap::new();
+    let mut copies = HashMap::<String, Vec<_>>::new();
+    let mut out = None;
+    for (i, caller) in module.defs.iter().enumerate() {
+        let mut sites = BTreeMap::new();
+        calls(&caller.body, &maps, &mut sites);
+        let mut replacements = HashMap::new();
+        for (name, vars) in sites {
+            let Some(&source) = helpers.get(name.as_str()) else { continue };
+            // Keep an unambiguous specialization per caller. Use the
+            // original definition for the first state map.
+            if vars.len() != 1 || caller.params.iter().any(|p| p.name == name) {
+                continue;
+            }
+            let var = vars.into_iter().next()?;
+            if *first.entry(name.clone()).or_insert_with(|| var.clone()) == var {
+                continue;
+            }
+            let alias = aliases.entry((name.clone(), var)).or_insert_with_key(|(name, var)| {
+                let mut copy = source.clone();
+                copy.name = format!("{name}For{var}");
+                let mut serial = 0;
+                while !used.insert(to_snake(&copy.name)) {
+                    serial += 1;
+                    copy.name = format!("{name}For{var}{serial}");
+                }
+                let key = copy.name.clone();
+                copies.entry(name.clone()).or_default().push(copy);
+                key
+            });
+            replacements.insert(name, Expr::new(ExprKind::Ident(alias.clone()), caller.span));
+        }
+        if !replacements.is_empty() {
+            out.get_or_insert_with(|| module.clone()).defs[i].body =
+                subst_expr(&caller.body, &replacements);
+        }
+    }
+    let mut out = out?;
+    // Introduce each new signature alongside its original definition.
+    // Otherwise an earlier caller can fix an empty map <<>> to Seq<Int>
+    // before the callee's function override supplies the map constraint.
+    out.defs = out
+        .defs
+        .into_iter()
+        .flat_map(|d| {
+            let copies = copies.remove(&d.name).unwrap_or_default();
+            std::iter::once(d).chain(copies)
+        })
+        .collect();
+    Some(out)
+}
