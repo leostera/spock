@@ -101,3 +101,35 @@ ASSUME "!++" # "!pp"
     assert_eq!(r.outcome, Outcome::Ok);
     assert!(r.unchecked.is_empty());
 }
+
+#[test]
+fn inactive_record_sets_do_not_force_field_types_in_closed_assumptions() {
+    let dir = std::env::temp_dir().join(format!("spock-records-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Cell.tla"),
+        "---- MODULE Cell ----\nCONSTANT C\nRecord == [a : 1, b : 2]\nVal == C\n====",
+    )
+    .unwrap();
+    let path = dir.join("Select.tla");
+    std::fs::write(path.with_extension("cfg"), "").unwrap();
+    for optimize in [true, false] {
+        let opts = MigrateOptions { optimize, ..Default::default() };
+        for expected in [10, 11] {
+            std::fs::write(&path, format!("---- MODULE Select ----\nI == INSTANCE Cell WITH C <- 9\nJ == INSTANCE Cell WITH C <- 10\nASSUME I!Val = 9\nASSUME J!Val = {expected}\n====")).unwrap();
+            let m = migrate_file(&path, None, &opts).unwrap();
+            assert!(m.typecheck_errors.is_empty() && m.diagnostics.is_empty(), "{}", m.code);
+            let p = spock_types::load("record.spock", &m.code, None).unwrap();
+            let r = check(&p, &Options { workers: 1, ..Options::exact() });
+            assert!(r.unchecked.is_empty());
+            if expected == 10 {
+                assert_eq!(r.outcome, Outcome::Ok);
+            } else {
+                assert!(
+                    matches!(&r.outcome, Outcome::AssumptionViolated { name } if name == "assumption_2")
+                );
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

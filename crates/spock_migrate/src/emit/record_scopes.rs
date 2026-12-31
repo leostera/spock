@@ -52,6 +52,40 @@ fn check(module: &TlaModule, cfg: &TlcConfig, opts: &EmitOptions) -> Option<Emit
     (out.typecheck_errors.is_empty() && out.diagnostics.is_empty()).then_some(out)
 }
 
+// Selecting an operand never demands the enclosing record set. Its
+// unreferenced aliases can otherwise create structs with guessed field
+// types in an assumption-only module.
+pub(super) fn assumption_records(
+    module: &TlaModule,
+    cfg: &TlcConfig,
+    opts: &EmitOptions,
+) -> Option<EmitOutput> {
+    if !module.variables.is_empty()
+        || module.assumes.is_empty()
+        || !cfg.constants.is_empty()
+        || cfg.specification.is_some()
+        || cfg.view.is_some()
+        || cfg.alias.is_some()
+        || cfg.symmetry.is_some()
+        || cfg.postcondition.is_some()
+        || !module.defs.iter().any(|d| matches!(d.body.kind, ExprKind::RecordSet(_)))
+    {
+        return None;
+    }
+    let spec = unpack_spec(module, cfg);
+    if spec.init_op.is_some() || spec.next_op.is_some() {
+        return None;
+    }
+    let mut needed = module.clone();
+    retain_used(&mut needed, cfg);
+    if needed.defs.len() == module.defs.len() {
+        return None;
+    }
+    let env = crate::infer::infer_module(&needed, cfg);
+    let retry = emit_layout(&needed, cfg, &env, opts, None);
+    (retry.typecheck_errors.is_empty() && retry.diagnostics.is_empty()).then_some(retry)
+}
+
 fn retain_used(module: &mut TlaModule, cfg: &TlcConfig) {
     let mut live: HashSet<_> = cfg
         .specification

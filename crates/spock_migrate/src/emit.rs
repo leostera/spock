@@ -240,6 +240,12 @@ pub(super) fn emit_configured(
     let selected = crate::configured_records::specialize(module, cfg);
     let env = crate::infer::infer_module(&selected, cfg);
     let output = emit_layout(&selected, cfg, &env, opts, Some(module));
+    if output.typecheck_errors.is_empty()
+        && !output.diagnostics.is_empty()
+        && let Some(clean) = record_scopes::assumption_records(module, cfg, opts)
+    {
+        return clean;
+    }
     if !output.typecheck_errors.is_empty()
         && let Some(fixed) = crate::configured_records::comparisons(&selected, cfg)
     {
