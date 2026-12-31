@@ -604,6 +604,10 @@ struct Solver {
     atom_args: HashMap<(String, usize), BTreeSet<String>>,
     /// Records inferred from literal expressions have no declared field domains.
     literal_structs: HashSet<String>,
+    /// Inferred optionality alone is insufficient: calls must actually supply a sentinel.
+    sentinel_params: HashSet<usize>,
+    /// A synthesized variant may predate the final type of an operator argument.
+    optional_variant_fields: HashSet<(String, String, String)>,
     /// An unchecked TypeOK can suggest a record layout but cannot impose integer bounds.
     unchecked_record_hint: bool,
     /// Named record sets that supply a hint, pending the configured dependency check.
@@ -635,6 +639,8 @@ impl Solver {
             string_args: HashMap::new(),
             atom_args: HashMap::new(),
             literal_structs: HashSet::new(),
+            optional_variant_fields: HashSet::new(),
+            sentinel_params: HashSet::new(),
             unchecked_record_hint: false,
             hinted_records: HashSet::new(),
             updated_fields: HashMap::new(),
@@ -1759,6 +1765,19 @@ fn infer_layout(
             widen_inferred_numbers(&mut final_ty, &env.aliases);
         }
         env.vars.insert(v, final_ty);
+    }
+
+    // A message shape inferred before the signature reset may have seen
+    // only a concrete destination. Retain a later sentinel in that variant
+    // alone. Explicit record domains are still checked as declared.
+    for (tag, label, field) in &solver.optional_variant_fields {
+        if inferred_tags.contains(tag)
+            && let Some(te) = env.tagged_enums.get_mut(tag)
+            && let Some(v) = te.variants.iter_mut().find(|v| &v.tla_tag == label)
+            && let Some((_, ty)) = v.fields.iter_mut().find(|(k, _)| k == field)
+        {
+            *ty = Ty::Option(Box::new(ty.clone()));
+        }
     }
 
     // A checked membership on x cannot constrain y just because their
@@ -5519,6 +5538,13 @@ fn infer_expr(
                         }
                         if let Some((params, ret)) = op_sigs.get(&eff_name) {
                             for (i, ((_, pt), at)) in params.iter().zip(&arg_tys).enumerate() {
+                                if let Ty::Var(id) = pt
+                                    && let ExprKind::Ident(name) = &args[i].kind
+                                    && env.sentinels.contains_key(name)
+                                    && !locals.contains_key(name)
+                                {
+                                    solver.sentinel_params.insert(*id);
+                                }
                                 if matches!(solver.resolve_head(at), Ty::Int) {
                                     solver
                                         .signed_args
@@ -6092,8 +6118,23 @@ fn infer_expr(
                 // supplies the element type for set expressions such as x \ y.
                 if solver.pass >= 2 {
                     for (key, expected) in &variant.fields {
-                        if let Some((_, actual)) = field_tys.iter().find(|(k, _)| k == key)
-                            && let Ty::Set(element) = solver.resolve(actual)
+                        let Some((_, actual)) = field_tys.iter().find(|(k, _)| k == key) else {
+                            continue;
+                        };
+                        let resolved = solver.resolve(actual);
+                        if let Ty::Var(id) = actual
+                            && solver.sentinel_params.contains(id)
+                            && let Ty::Option(base) = &resolved
+                            && matches!(**base, Ty::Atom(_))
+                            && **base == solver.resolve(expected)
+                        {
+                            solver.optional_variant_fields.insert((
+                                te.name.clone(),
+                                variant.tla_tag.clone(),
+                                key.clone(),
+                            ));
+                        }
+                        if let Ty::Set(element) = resolved
                             && matches!(*element, Ty::Var(_))
                             && let Ty::Set(hint) = solver.resolve(expected)
                             && matches!(*hint, Ty::Atom(_))
