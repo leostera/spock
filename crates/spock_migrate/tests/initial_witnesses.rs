@@ -23,3 +23,37 @@ Next == UNCHANGED x
         }
     }
 }
+
+#[test]
+fn disjuncts_follow_named_existential_initializers_until_the_state_is_complete() {
+    let source = r"---- MODULE Initializers ----
+EXTENDS Integers
+VARIABLE x
+First == \E n \in 0..2 : x = 2 * n
+Second == \E n \in 1..2 : x = 2 * n - 1
+Alias == First
+Init == INITIAL
+Next == UNCHANGED x
+====";
+    for (init, count) in [
+        (r"Alias \/ Second", 5),
+        (r"(\E n \in 0..1 : x = n) \/ Second", 3),
+        (r"x = 0 /\ (Alias \/ Second)", 1),
+    ] {
+        for optimize in [true, false] {
+            let out = migrate_str(
+                &source.replace("INITIAL", init),
+                Some("INIT Init NEXT Next"),
+                &MigrateOptions { optimize, ..Default::default() },
+            )
+            .unwrap();
+            assert!(out.typecheck_errors.is_empty(), "{:?}\n{}", out.typecheck_errors, out.code);
+            let p = spock_types::load("initializers.spock", &out.code, None).unwrap();
+            let report =
+                check(&p, &Options { workers: 1, max_distinct: Some(7), ..Options::exact() });
+            assert!(report.unchecked.is_empty());
+            assert_eq!(report.outcome, Outcome::Ok, "{}", out.code);
+            assert_eq!(report.distinct, count, "{}", out.code);
+        }
+    }
+}

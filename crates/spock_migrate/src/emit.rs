@@ -1352,9 +1352,9 @@ impl<'a> Emitter<'a> {
             {
                 skip.insert(d.name.clone());
             }
-            if d.name == "Alias" || d.name == "Symmetry" {
-                skip.insert(d.name.clone());
-            }
+            // Configuration-only Alias and Symmetry operators are handled
+            // above. Ordinary predicates can use either spelling, including
+            // after all initial fields have been bound.
             // Domains containing unbounded naturals are predicates, not
             // enumerable operator bodies. Membership checks inline them.
             if d.params.is_empty() && self.env.nat_override.is_none()
@@ -4509,7 +4509,7 @@ impl<'a> Emitter<'a> {
             // tests the disjunction as a short-circuiting predicate.
             if bound_fields.len() < self.var_set.len()
                 && matches!(c.kind, ExprKind::DisjList(_) | ExprKind::Infix(InfixOp::Or, _, _))
-                && self.init_expr_binds_var(&c)
+                && split_disjuncts(&c).into_iter().any(|arm| self.init_conjunction_binds_var(arm))
             {
                 let arms: Vec<String> = split_disjuncts(&c)
                     .into_iter()
@@ -4968,7 +4968,11 @@ impl<'a> Emitter<'a> {
             ExprKind::Infix(InfixOp::Eq | InfixOp::In, lhs, _) => {
                 matches!(&lhs.kind, ExprKind::Ident(v) if self.var_set.contains(v.as_str()))
             }
-            ExprKind::Let { body, .. } => self.init_expr_binds_var(body),
+            // An existential can generate initial assignments in its body.
+            // Its domain is always a read, as is a universal quantifier.
+            ExprKind::Let { body, .. } | ExprKind::Quant { kind: QuantKind::Exists, body, .. } => {
+                self.init_expr_binds_var(body)
+            }
             ExprKind::ConjList(xs) | ExprKind::DisjList(xs) => {
                 xs.iter().any(|x| self.init_expr_binds_var(x))
             }
