@@ -8471,7 +8471,9 @@ impl<'a> Emitter<'a> {
                         // In particular it can be the domain of an empty function.
                         let empty_literal =
                             matches!(&ld.body.kind, ExprKind::SetLit(xs) if xs.is_empty());
+                        let symbolic_product = self.integer_product(&ld.body, scope).is_some();
                         if state_alias
+                            || symbolic_product
                             || empty_literal
                             || depends_on_lazy
                             || (body_has_if && self.expr_may_choose(&ld.body, 0))
@@ -8481,7 +8483,10 @@ impl<'a> Emitter<'a> {
                             } else {
                                 subst_expr(&ld.body, &lazy_map)
                             };
-                            if !state_alias && !empty_literal && required.contains(ld.name.as_str())
+                            if !state_alias
+                                && !empty_literal
+                                && !symbolic_product
+                                && required.contains(ld.name.as_str())
                             {
                                 let mut binding = ld.clone();
                                 binding.body = subst_rhs;
@@ -10715,6 +10720,34 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    // A product with Int as a factor cannot be enumerated. Retain the
+    // product at its use site when each factor is a total integer domain.
+    fn integer_product<'b>(&self, expr: &'b Expr, scope: &Scope) -> Option<Vec<&'b Expr>> {
+        let ExprKind::Infix(InfixOp::CartProd | InfixOp::GroupedCartProd, a, b) = &expr.kind else {
+            return None;
+        };
+        let mut parts = Vec::new();
+        flatten_cart_prod(a, &mut parts);
+        flatten_cart_prod(b, &mut parts);
+        let integers =
+            |e: &Expr| matches!(e.kind, ExprKind::IntSet) && self.known_empty_set(e) == Some(false);
+        let finite = |set: &Expr| match &set.kind {
+            ExprKind::SetLit(items) => !items.is_empty() && items.iter().all(literal_number),
+            _ => crate::membership::literal_range_len(set).is_some(),
+        };
+        let total = |p: &&Expr| {
+            integers(p)
+                || finite(p)
+                || self.seq_domain(p, scope).is_some_and(integers)
+                || matches!(&p.kind, ExprKind::FuncSet { domain, codomain }
+                    if finite(domain) && finite(codomain))
+        };
+        if !parts.iter().any(|p| integers(p)) || !parts.iter().all(total) {
+            return None;
+        }
+        Some(parts)
+    }
+
     fn emit_infix(
         &mut self,
         op: &InfixOp,
@@ -10744,6 +10777,46 @@ impl<'a> Emitter<'a> {
                 .join(", ");
             let check = format!("(({value}) in {{{strings}}})");
             return if matches!(op, InfixOp::NotIn) { format!("!{check}") } else { check };
+        }
+        // Scalar entries selected by an integer key need not have one
+        // common map type. Reuse the fixed tuple layout on either side.
+        if matches!(op, InfixOp::Eq | InfixOp::Neq) {
+            for (function, tuple, reverse) in [(lhs, rhs, false), (rhs, lhs, true)] {
+                if let ExprKind::FuncLit { bounds, body } = &function.kind
+                    && matches!(tuple.kind, ExprKind::TupleLit(_))
+                    && let Some(ty) = self.domain_operand_ty(tuple, scope)
+                    && let Some(fixed) = self.fixed_function(bounds, body, &ty)
+                    && let ExprKind::TupleLit(entries) = &fixed.kind
+                    && entries.iter().all(|v| {
+                        literal_number(v) || matches!(v.kind, ExprKind::Bool(_) | ExprKind::Str(_))
+                    })
+                {
+                    let (a, b) = if reverse { (tuple, &fixed) } else { (&fixed, tuple) };
+                    return self.emit_infix(op, a, b, scope, expected);
+                }
+            }
+        }
+        // Each literal on both sides is total. Only then can component
+        // checks short circuit without hiding construction errors.
+        if matches!(op, InfixOp::In | InfixOp::NotIn)
+            && let ExprKind::TupleLit(items) = &lhs.kind
+            && let Some(factors) = self.integer_product(rhs, scope)
+            && items.len() == factors.len()
+            && items.iter().all(|item| {
+                literal_number(item)
+                    || matches!(&item.kind, ExprKind::TupleLit(xs) if xs.iter().all(literal_number))
+            })
+        {
+            let tests = items
+                .iter()
+                .zip(factors)
+                .map(|(item, factor)| {
+                    let test = self.emit_infix(&InfixOp::In, item, factor, scope, Some(&Ty::Bool));
+                    format!("({test})")
+                })
+                .collect::<Vec<_>>();
+            let neg = if matches!(op, InfixOp::NotIn) { "!" } else { "" };
+            return format!("{neg}({})", tests.join(" && "));
         }
         if let Some(comparison) = self.model_comparison(op, lhs, rhs, scope) {
             return comparison;
@@ -10816,7 +10889,8 @@ impl<'a> Emitter<'a> {
         if matches!(op, InfixOp::In | InfixOp::NotIn)
             && let ExprKind::TupleLit(items) = &lhs.kind
             && let Some(domain) = self.seq_domain(rhs, scope)
-            && self.known_empty_set(domain).is_some()
+            && (self.known_empty_set(domain).is_some()
+                || matches!(&domain.kind, ExprKind::SetFilter { bound, .. } if self.integer_filter(bound)))
         {
             let Some(first) = items.first() else {
                 return matches!(op, InfixOp::In).to_string();
@@ -17710,6 +17784,16 @@ fn is_comparison_expr(expr: &Expr) -> bool {
             _
         )
     )
+}
+
+fn literal_number(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Int(n) => i32::try_from(*n).is_ok(),
+        ExprKind::Prefix(PrefixOp::Neg, n) => {
+            matches!(n.kind, ExprKind::Int(v) if v >= 0 && i32::try_from(v).is_ok())
+        }
+        _ => false,
+    }
 }
 
 fn flatten_cart_prod<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
