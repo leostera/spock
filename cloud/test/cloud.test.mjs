@@ -910,13 +910,13 @@ describe("auth, admin panel, and remote MCP server", () => {
       { ...deps, scope: "user" },
     ).then((r) => r.json());
     const userToolNames = userList.result.tools.map((t) => t.name);
-    assert.equal(userToolNames.length, 14);
+    assert.equal(userToolNames.length, 13);
     for (const name of userToolNames) {
       assert.ok(name.startsWith("spock_cloud_"), `user tool ${name} must use spock_cloud_ prefix`);
     }
     assert.ok(userToolNames.includes("spock_cloud_repos_list"));
     assert.ok(userToolNames.includes("spock_cloud_repo_connect"));
-    assert.ok(userToolNames.includes("spock_cloud_repo_scan"));
+    assert.ok(!userToolNames.includes("spock_cloud_repo_scan"), "admin-only scan tool must be omitted from non-admin tools/list");
     assert.ok(userToolNames.includes("spock_cloud_finding_repro_prompt"));
     assert.ok(userToolNames.includes("spock_cloud_finding_acknowledge"));
 

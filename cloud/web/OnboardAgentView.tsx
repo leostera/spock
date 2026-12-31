@@ -112,7 +112,6 @@ const USER_TOOL_GROUPS: ReadonlyArray<{
   {
     title: "DST Campaigns",
     tools: [
-      { name: "spock_cloud_repo_scan", desc: "Start an autonomous background DST campaign" },
       { name: "spock_cloud_campaign_list", desc: "List active and recent DST campaigns" },
       { name: "spock_cloud_campaign_status", desc: "Inspect live campaign progress & findings count" },
       { name: "spock_cloud_campaign_logs", desc: "Read structured campaign activity logs" },
@@ -309,7 +308,7 @@ export function OnboardAgentView({
     prompt: {
       title: "Agent System Prompt / Workflow",
       subtitle: "Paste into AGENTS.md or CLAUDE.md so your agent knows how to use Spock Cloud.",
-      code: `You have access to Spock Cloud via the \`spock\` MCP server (${mcpUrl}).\n- Call \`spock_cloud_repos_list\` to inspect connected repositories.\n- Call \`spock_cloud_repo_scan\` to launch an autonomous deterministic simulation testing (DST) campaign.\n- Call \`spock_cloud_finding_list\` and \`spock_cloud_finding_get\` to inspect verified bugs and private advisories.\n- Call \`spock_cloud_finding_repro_prompt\` to get a signed git clone URL and exact reproduction commands.\n- Call \`spock_cloud_check\` or \`spock_cloud_prove\` to formally verify inline .spock specs.`,
+      code: `You have access to Spock Cloud via the \`spock\` MCP server (${mcpUrl}).\n- Call \`spock_cloud_repos_list\` to inspect connected repositories.\n- Campaign starts are admin-only; use \`spock_cloud_campaign_list\` / \`spock_cloud_campaign_status\` to inspect runs.\n- Call \`spock_cloud_finding_list\` and \`spock_cloud_finding_get\` to inspect verified bugs and private advisories.\n- Call \`spock_cloud_finding_repro_prompt\` to get a signed git clone URL and exact reproduction commands.\n- Call \`spock_cloud_check\` or \`spock_cloud_prove\` to formally verify inline .spock specs.`,
     },
   };
 

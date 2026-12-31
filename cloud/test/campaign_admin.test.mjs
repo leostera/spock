@@ -547,14 +547,25 @@ describe("operator/public REST and MCP admin gating for campaign starts", () => 
       return (await res.json()).result.tools.map((t) => t.name);
     };
     const nonAdminTools = await listTools(baseDeps);
-    assert.ok(nonAdminTools.includes("spock_cloud_repo_scan"));
+    assert.ok(!nonAdminTools.includes("spock_cloud_repo_scan"), "non-admin tools/list must omit repo_scan");
     assert.ok(!nonAdminTools.includes("spock_cloud_campaign_start"));
     assert.ok(!nonAdminTools.includes("spock_cloud_campaign_create"));
+    assert.ok(!nonAdminTools.includes("spock_cloud_finding_publish"));
+    assert.ok(nonAdminTools.includes("spock_cloud_repos_list"));
+    assert.ok(nonAdminTools.includes("spock_cloud_repo_connect"));
+    assert.ok(nonAdminTools.includes("spock_cloud_campaign_list"));
+    assert.ok(nonAdminTools.includes("spock_cloud_campaign_status"));
+    assert.ok(nonAdminTools.includes("spock_cloud_campaign_logs"));
+    assert.ok(nonAdminTools.includes("spock_cloud_campaign_stop"));
+    assert.ok(nonAdminTools.includes("spock_cloud_check"));
+    assert.ok(nonAdminTools.includes("spock_cloud_prove"));
 
     const adminDeps = { ...baseDeps, isAdmin: true };
     const adminTools = await listTools(adminDeps);
+    assert.ok(adminTools.includes("spock_cloud_repo_scan"));
     assert.ok(adminTools.includes("spock_cloud_campaign_start"));
     assert.ok(adminTools.includes("spock_cloud_campaign_create"));
+    assert.ok(adminTools.includes("spock_cloud_finding_publish"));
 
     const adminScan = await call(adminDeps, "spock_cloud_repo_scan", { repo: "acme/repo" });
     assert.notEqual(adminScan.result.isError, true);

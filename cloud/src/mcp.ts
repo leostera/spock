@@ -627,7 +627,6 @@ export const USER_SAFE_MCP_TOOL_NAMES = new Set<string>([
   "spock_cloud_status",
   "spock_cloud_repos_list",
   "spock_cloud_repo_connect",
-  "spock_cloud_repo_scan",
   "spock_cloud_finding_list",
   "spock_cloud_finding_get",
   "spock_cloud_finding_repro_prompt",
@@ -654,17 +653,19 @@ export function canonicalMcpToolName(name: string): string {
   return MCP_TOOL_ALIASES[name] ?? name;
 }
 
-function visibleMcpTools(scope: "user" | "operator", isAdminCaller = false) {
-  if (scope === "operator" || isAdminCaller) return MCP_TOOLS;
-  return MCP_TOOLS.filter((t) => USER_SAFE_MCP_TOOL_NAMES.has(t.name));
-}
-
 const ADMIN_ONLY_MCP_TOOLS: ReadonlyMap<string, string> = new Map([
   ["spock_cloud_campaign_create", "campaigns can only be started by admins"],
   ["spock_cloud_campaign_start", "campaigns can only be started by admins"],
   ["spock_cloud_repo_scan", "campaigns can only be started by admins"],
   ["spock_cloud_finding_publish", "publishing findings requires an admin"],
 ]);
+
+function visibleMcpTools(scope: "user" | "operator", isAdminCaller = false) {
+  if (scope === "operator" || isAdminCaller) return MCP_TOOLS;
+  return MCP_TOOLS.filter(
+    (t) => USER_SAFE_MCP_TOOL_NAMES.has(t.name) && !ADMIN_ONLY_MCP_TOOLS.has(t.name),
+  );
+}
 
 function repoAllowed(repo: string, allowedRepos?: ReadonlySet<string>): boolean {
   if (!allowedRepos) return true;

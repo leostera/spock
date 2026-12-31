@@ -90,6 +90,8 @@ tool result with the same message):
 - Public `/v1` non-admin callers: `POST /v1/campaigns` and `POST /v1/campaigns/:id/start`.
 - MCP tools `spock_cloud_repo_scan`, `spock_cloud_campaign_create`, and
   `spock_cloud_campaign_start` (including legacy aliases such as `spock_repo_scan`).
+  Non-admin `tools/list` omits these admin-only tools entirely (and publishing tools
+  too); calling a hidden tool by name still returns the server-side tool error.
 
 Decisions:
 
