@@ -1936,6 +1936,15 @@ fn infer_layout(
     // 12. Classify every operator (action / temporal / step_prop / uses_state) & finalize sigs.
     let classifications = classify_operators(module, &var_set);
     let configured = (cfg.init.is_some() && cfg.next.is_some()) || cfg.specification.is_some();
+    // ASSUME alone identifies a closed model only after every declared
+    // constant has a top-level binding. With incomplete configuration a
+    // helper can still be supplied as an override. Keep its diagnostics.
+    let closed_assumptions = module.variables.is_empty()
+        && !module.assumes.is_empty()
+        && module
+            .constants
+            .iter()
+            .all(|decl| cfg.constants.iter().any(|a| a.module.is_none() && a.name == decl.name));
     // Compute dependencies only when needed for record hints or polymorphic signatures.
     let referenced = std::cell::LazyCell::new(|| {
         let mut names = HashSet::new();
@@ -2165,10 +2174,8 @@ fn infer_layout(
         // With explicit roots, emission drops unreferenced definitions.
         // Preserve diagnostics for every referenced helper, even in dead
         // branches. Inlined polymorphic calls are checked at their uses.
-        // In a state-free model, ASSUME clauses are the only roots.
-        // A selector can use a single operand of an otherwise ill-typed
-        // definition. Its unselected operands are never evaluated or emitted.
-        let roots_known = configured || (module.variables.is_empty() && !module.assumes.is_empty());
+        // An assumption selector demands only its selected operand.
+        let roots_known = configured || closed_assumptions;
         if !signature_diags.is_empty()
             && !is_meta_op
             && !env.polymorphic_ops.contains(&def.name)

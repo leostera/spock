@@ -148,3 +148,25 @@ Still == n = 0
         }
     }
 }
+
+#[test]
+fn an_assumption_does_not_make_an_unbound_configuration_complete() {
+    let module = parse_tla(
+        r"---- MODULE Closed ----
+CONSTANT Limit
+Unselected == {}
+ASSUME Limit = 1
+====",
+    )
+    .unwrap();
+    let missing = parse_cfg("").unwrap();
+    let bound = parse_cfg("CONSTANT Limit = 1\n").unwrap();
+    let warns = |cfg| {
+        infer_module(&module, cfg)
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("return of Unselected"))
+    };
+    assert!(warns(&missing));
+    assert!(!warns(&bound));
+}
