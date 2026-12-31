@@ -230,13 +230,17 @@ fn explore_both_sides(
     graph_opts: &GraphOptions,
     effective_workers: usize,
 ) -> Result<ExploredSides, SideExploreError> {
-    if effective_workers <= 1 {
+    let sequential = || -> Result<ExploredSides, SideExploreError> {
         let a = explore_graph(prog_a, graph_opts).map_err(SideExploreError::SideA)?;
         let b = explore_graph(prog_b, graph_opts).map_err(SideExploreError::SideB)?;
-        return Ok(ExploredSides { a, b });
+        Ok(ExploredSides { a, b })
+    };
+
+    if effective_workers <= 1 {
+        return sequential();
     }
 
-    let (res_a, res_b) = std::thread::scope(|s| {
+    std::thread::scope(|s| {
         let spawned = std::thread::Builder::new()
             .name("spock-diff-b".into())
             .spawn_scoped(s, || explore_graph(prog_b, graph_opts));
@@ -246,23 +250,14 @@ fn explore_both_sides(
                 let res_b = handle_b.join().unwrap_or_else(|_| {
                     Err("the engine panicked during graph exploration".to_owned())
                 });
-                (res_a, res_b)
+                // Enforce deterministic A-first error precedence regardless of thread completion order.
+                let a = res_a.map_err(SideExploreError::SideA)?;
+                let b = res_b.map_err(SideExploreError::SideB)?;
+                Ok(ExploredSides { a, b })
             }
-            Err(_) => {
-                let res_a = explore_graph(prog_a, graph_opts);
-                let res_b = match &res_a {
-                    Ok(_) => explore_graph(prog_b, graph_opts),
-                    Err(_) => Err(String::new()),
-                };
-                (res_a, res_b)
-            }
+            Err(_) => sequential(),
         }
-    });
-
-    // Enforce deterministic A-first error precedence regardless of thread completion order.
-    let a = res_a.map_err(SideExploreError::SideA)?;
-    let b = res_b.map_err(SideExploreError::SideB)?;
-    Ok(ExploredSides { a, b })
+    })
 }
 
 type EvaluatedProperties = BTreeMap<String, (String, PropertyStatus)>;
