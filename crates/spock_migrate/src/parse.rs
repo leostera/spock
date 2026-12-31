@@ -268,6 +268,7 @@ pub(crate) fn resolve_source(
     if modules.let_imports.is_empty() && modules.get(&root)?.instances.is_empty() {
         let mut module = merge_extended_modules(modules.graph(&root)?);
         inline_higher_order_ops(&mut module);
+        nested::specialize(&mut module, cfg);
         hoist_recursive_functions(&mut module, false);
         return Ok(module);
     }
@@ -275,6 +276,7 @@ pub(crate) fn resolve_source(
 }
 
 mod collections;
+mod nested;
 pub(crate) use collections::collection_owner;
 
 impl ModuleLoader {
@@ -412,6 +414,7 @@ impl ModuleLoader {
 
     fn expanded(&self, root: &str, cfg: &mut crate::cfg::TlcConfig) -> Result<TlaModule, String> {
         let mut merged = merge_extended_modules(self.graph(root)?);
+        nested::specialize(&mut merged, cfg);
         expand_aliased_instances_rec(&mut merged, self, &mut HashSet::new())?;
         crate::cfg_checks::apply_instance_overrides(&mut merged, cfg, &self.modules)?;
         Ok(merged)
