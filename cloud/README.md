@@ -109,6 +109,14 @@ Decisions:
   admin-only controls keep an explanatory tooltip) and an informational banner explains
   that campaigns can only be started by admins yet. Direct navigation to `/campaigns/new`
   shows the banner and disables the Start button.
+- **GitHub publishing is admin-only too**: publishing a finding to GitHub as an issue/PR
+  or private GHSA draft, and manual PR shepherd follow-up polls, are gated to admins
+  (`{ "error": "publishing findings requires an admin" }`, HTTP `403` or MCP tool error).
+  This covers `POST /api/findings/:id/publish`, `POST /api/findings/:id/shepherd/poll`,
+  `POST /v1/findings/:id/publish`, `POST /v1/findings/:id/shepherd/poll`, and MCP
+  `spock_cloud_finding_publish` (including legacy aliases). Non-admins can still read
+  findings and their details; server-side PR shepherd steps triggered by GitHub webhooks
+  or by an admin's publish action remain automatic and are not user-triggerable.
 
 ## Checks
 

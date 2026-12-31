@@ -6776,6 +6776,9 @@ app.post("/v1/repos/vet", handleVetRepo);
 app.post("/api/repos/vet", handleVetRepo);
 
 async function handlePublishFinding(c: AppContext) {
+  if (!isAdmin(c.get("identity"), c.env)) {
+    return c.json({ error: "publishing findings requires an admin" }, 403);
+  }
   const id = c.req.param("id") ?? "";
   let body: {
     mode?: "auto" | "pr" | "ghsa";
@@ -6881,6 +6884,9 @@ async function handleGetFindingShepherd(c: AppContext) {
 }
 
 async function handlePollFindingShepherd(c: AppContext) {
+  if (!isAdmin(c.get("identity"), c.env)) {
+    return c.json({ error: "publishing findings requires an admin" }, 403);
+  }
   const id = c.req.param("id") ?? "";
   const finding = await c.get("storage").getFinding(id);
   if (!finding) return c.json({ error: "finding not found" }, 404);
@@ -7827,9 +7833,15 @@ portalApi.post("/findings", withPortalAdmin(handleCreateFinding));
 portalApi.post("/findings/batch-process", withPortalAdmin(handleBatchProcessFindings));
 portalApi.post("/findings/:id/verify", withPortalAdmin(handleVerifyFinding));
 portalApi.post("/findings/:id/triage", withPortalAdmin(handleSecurityTriageFinding));
-portalApi.post("/findings/:id/publish", withPortalAdmin(handlePublishFinding));
+portalApi.post(
+  "/findings/:id/publish",
+  withPortalAdmin(handlePublishFinding, "publishing findings requires an admin"),
+);
 portalApi.get("/findings/:id/shepherd", withPortalAdmin(handleGetFindingShepherd));
-portalApi.post("/findings/:id/shepherd/poll", withPortalAdmin(handlePollFindingShepherd));
+portalApi.post(
+  "/findings/:id/shepherd/poll",
+  withPortalAdmin(handlePollFindingShepherd, "publishing findings requires an admin"),
+);
 portalApi.patch("/findings/:id", withPortalAdmin(handlePatchFinding));
 portalApi.get("/admin/users", withPortalAdmin(handleListAdminUsers));
 portalApi.put("/admin/users/:id/tier", withPortalAdmin(handleUpdateUserTier));
@@ -8126,6 +8138,13 @@ publicApp.all("/v1/*", async (c) => {
     (pathname === "/v1/campaigns" || /^\/v1\/campaigns\/[^/]+\/start$/.test(pathname))
   ) {
     return c.json({ error: "campaigns can only be started by admins" }, 403);
+  }
+  if (
+    method === "POST" &&
+    (/^\/v1\/findings\/[^/]+\/publish$/.test(pathname) ||
+      /^\/v1\/findings\/[^/]+\/shepherd\/poll$/.test(pathname))
+  ) {
+    return c.json({ error: "publishing findings requires an admin" }, 403);
   }
 
   // Default deny for everything else (including /v1/auth/login, /v1/findings/:id/{publish,verify,triage},

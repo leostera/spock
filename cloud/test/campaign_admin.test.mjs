@@ -650,3 +650,185 @@ describe("operator/public REST and MCP admin gating for campaign starts", () => 
     });
   });
 });
+
+describe("admin gating for GitHub publishing and PR shepherd actions", () => {
+  it("blocks non-admin publish/shepherd-poll on portal, public /v1 and MCP, and allows admins", async () => {
+    await withWorkerModule(async (mod) => {
+      const { tables, storage } = makeStorageTables();
+      const shepherdCalls = [];
+      const env = {
+        __tables: tables,
+        SPOCK_PUBLIC_PORTAL: "1",
+        PR_SHEPHERD: {
+          getByName(name) {
+            return {
+              async fetch(url, init) {
+                shepherdCalls.push({ name, url: String(url), body: init?.body ? JSON.parse(init.body) : null });
+                return Response.json({ ok: true, state: { status: "fixing" } });
+              },
+            };
+          },
+        },
+      };
+
+      const findingId = "finding-publish-gate";
+      await storage.createFinding({
+        id: findingId,
+        repo: "acme/repo",
+        baseSha: "a".repeat(40),
+        bugSlug: "publish-gate",
+        title: "Publish gate test",
+        severity: "high",
+        ecosystem: "rust",
+        visibility: "public",
+        status: "verified",
+        dedupKey: "dk-publish-gate",
+        reproCmd: "cargo test --test repro",
+        reproFiles: ["tests/repro.rs"],
+        fixFiles: ["src/lib.rs"],
+        r2Prefix: `findings/${findingId}`,
+        hasBundle: false,
+        user: "github:maintainer",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      await storage.updateFinding(findingId, { githubPrNumber: 42 });
+
+      const nonAdminSid = "sess-non-admin-publish-gate";
+      await putSession(storage, nonAdminSid, {
+        id: "s-nonadmin-pub",
+        githubUserId: 501,
+        login: "maintainer",
+        name: "Maintainer",
+        maintainedRepos: [
+          { repo: "acme/repo", org: "acme", name: "repo", ecosystem: "rust", role: "admin", installationId: 1, private: false, pvrEnabled: false, hasSecurityMd: false, defaultBranch: "main" },
+        ],
+      });
+      const adminSid = "sess-admin-publish-gate";
+      await putSession(storage, adminSid, {
+        id: "s-admin-pub",
+        githubUserId: 999,
+        login: "rootadmin",
+        name: "Root",
+        maintainedRepos: [
+          { repo: "acme/repo", org: "acme", name: "repo", ecosystem: "rust", role: "admin", installationId: 1, private: false, pvrEnabled: false, hasSecurityMd: false, defaultBranch: "main" },
+        ],
+      });
+      await storage.setUserTier(999, "admin", "bootstrap");
+
+      const portalPost = (path, sid, body) =>
+        mod.publicApp.fetch(
+          new Request(`https://spock.cloud${path}`, {
+            method: "POST",
+            headers: {
+              cookie: `spock_gh_session=${sid}`,
+              origin: "https://spock.cloud",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify(body ?? {}),
+          }),
+          env,
+          fakeExecCtx,
+        );
+
+      for (const path of [
+        `/api/findings/${findingId}/publish`,
+        `/api/findings/${findingId}/shepherd/poll`,
+      ]) {
+        const res = await portalPost(path, nonAdminSid, {});
+        assert.equal(res.status, 403, `non-admin portal ${path} must be 403`);
+        assert.deepEqual(await res.json(), { error: "publishing findings requires an admin" });
+      }
+      assert.equal(shepherdCalls.length, 0, "non-admin must never trigger PR shepherd");
+
+      const adminPublishDryRun = await portalPost(`/api/findings/${findingId}/publish`, adminSid, {
+        dry_run: true,
+      });
+      assert.equal(adminPublishDryRun.status, 200, "admin publish dry-run passes the admin gate");
+      assert.ok((await adminPublishDryRun.json()).eligibility);
+
+      const adminPoll = await portalPost(`/api/findings/${findingId}/shepherd/poll`, adminSid, {});
+      assert.equal(adminPoll.status, 200, "admin can trigger shepherd poll");
+      assert.equal(shepherdCalls.length, 1);
+      assert.equal(shepherdCalls[0].body?.reason, "manual");
+
+      // Public /v1 non-admin device token gets the clear publishing error.
+      const userTok = "spock_publish_gate_user_token";
+      await putDeviceToken(storage, userTok, {
+        user: "maintainer",
+        githubUserId: 501,
+        scope: "user",
+        allowedRepos: ["acme/repo"],
+      });
+      for (const path of [
+        `/v1/findings/${findingId}/publish`,
+        `/v1/findings/${findingId}/shepherd/poll`,
+      ]) {
+        const res = await mod.publicApp.fetch(
+          new Request(`https://spock.cloud${path}`, {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${userTok}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ dry_run: true }),
+          }),
+          env,
+          fakeExecCtx,
+        );
+        assert.equal(res.status, 403, `non-admin public ${path} must be 403`);
+        assert.deepEqual(await res.json(), { error: "publishing findings requires an admin" });
+      }
+
+      // MCP: non-admin gets tool error; admin reaches deps.publishFinding.
+      const mcpCall = async (deps, name, args) => {
+        const res = await handleMcpRequest(
+          new Request("https://spock.cloud/mcp", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 3,
+              method: "tools/call",
+              params: { name, arguments: args },
+            }),
+          }),
+          deps,
+        );
+        return res.json();
+      };
+      let publishCalls = 0;
+      const baseDeps = {
+        storage,
+        version: "0.21.0",
+        runtimes: [],
+        user: "maintainer",
+        scope: "user",
+        allowedRepos: new Set(["acme/repo"]),
+        publishFinding: async (id) => {
+          publishCalls += 1;
+          return { finding_id: id, published: { route: "public_pr" } };
+        },
+        runInlineCommand: async () => ({
+          jobId: "j",
+          response: { exit_code: 0, stdout: "", stderr: "", elapsed_ms: 1, runner_id: "r" },
+        }),
+      };
+      const denied = await mcpCall(baseDeps, "spock_cloud_finding_publish", { finding_id: findingId });
+      assert.equal(denied.result.isError, true);
+      assert.equal(
+        JSON.parse(denied.result.content[0].text).error,
+        "publishing findings requires an admin",
+      );
+      assert.equal(publishCalls, 0);
+
+      const allowed = await mcpCall(
+        { ...baseDeps, isAdmin: true },
+        "spock_cloud_finding_publish",
+        { finding_id: findingId },
+      );
+      assert.notEqual(allowed.result.isError, true);
+      assert.equal(publishCalls, 1);
+    });
+  });
+});
