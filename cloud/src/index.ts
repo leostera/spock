@@ -65,7 +65,11 @@ import {
   replyToPrFeedback,
   verifyGithubWebhookSignature,
 } from "./github_app.ts";
-import { evaluatePublishEligibility, publishFindingToGithub } from "./github_publisher.ts";
+import {
+  evaluateIssuePublishEligibility,
+  evaluatePublishEligibility,
+  publishFindingToGithub,
+} from "./github_publisher.ts";
 import { PrShepherdCore, type PrShepherdState } from "./pr_shepherd.ts";
 import { SPOCK_GITHUB_APP_ID, vetPublicGithubRepo } from "./repo_vetting.ts";
 import { runClefSecurityTriage } from "./security_triage.ts";
@@ -4031,30 +4035,16 @@ async function handlePublicMcpRequest(c: AppContext): Promise<Response> {
     submitFinding: (input) => submitFindingService(c.env, storage, identity, publish, input),
     verifyFinding: (id, opts) => verifyFindingService(c.env, storage, publish, id, opts ?? {}),
     publishFinding: async (id, opts) => {
-      const detail = await getFindingDetailService(c.env, storage, id);
-      if (!detail) throw new Error(`finding not found: ${id}`);
-      const { token, isAppInstalled } = await resolveGithubTokenForRepo(c.env, detail.finding.repo);
-      const result = await publishFindingToGithub({
-        token,
-        finding: detail.finding,
-        reproPatch: detail.repro_patch,
-        fixPatch: detail.fix_patch,
-        reportMd: detail.report_md,
-        baseBranch: "main",
-        mode: "auto",
-        openIssueFirst: isAppInstalled,
-        draftPr: opts?.draft !== false,
+      const out = await publishFindingService(c.env, storage, publish, id, {
+        ...(opts?.mode ? { mode: opts.mode } : {}),
+        draft: opts?.draft !== false,
       });
-      const updated = await storage.updateFinding(id, {
-        ...(result.prUrl ? { status: "pr_opened", prUrl: result.prUrl } : {}),
-        ...(result.issueUrl ? { githubIssueUrl: result.issueUrl } : {}),
-        ...(result.prNumber ? { githubPrNumber: result.prNumber } : {}),
-        ...(result.ghsaId ? { ghsaId: result.ghsaId } : {}),
-        ...(result.ghsaUrl ? { ghsaUrl: result.ghsaUrl } : {}),
-        disclosureState: result.route === "private_advisory" ? "ghsa_draft" : "pr_opened",
-      });
-      if (updated) publish({ type: "finding:updated", finding: updated });
-      return { finding: updated ?? detail.finding, result } as unknown as Record<string, unknown>;
+      return {
+        finding: out.finding,
+        result: out.published,
+        eligibility: out.eligibility,
+        issue_eligibility: out.issue_eligibility,
+      } as unknown as Record<string, unknown>;
     },
     runFindingSecurityTriage: async (id) => {
       const out = await runFindingSecurityTriageService(c.env, storage, publish, id);
@@ -5622,6 +5612,125 @@ async function getFindingDetailService(
   };
 }
 
+
+function publishHttpStatus(err: unknown): number {
+  if (err instanceof HttpStatusError) return err.status;
+  const status = (err as { status?: number })?.status;
+  if (typeof status === "number" && status >= 400 && status < 600) return status;
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/not connected|connect it first/i.test(msg)) return 409;
+  if (/No GitHub token available|GITHUB_APP_PRIVATE_KEY/i.test(msg)) return 503;
+  if (/finding not found/i.test(msg)) return 404;
+  if (/rate.?limit|retry-after/i.test(msg)) return 429;
+  return 400;
+}
+
+/**
+ * Shared finding -> GitHub publish service used by REST, portal MCP and operator MCP.
+ * Enforces admin-independent invariants: finding exists, repo is connected, fail-closed
+ * security gate, idempotent issue/PR creation, and persists links on the finding.
+ */
+async function publishFindingService(
+  env: Env,
+  storage: SpockStorage,
+  publish: (event: CloudEvent) => void,
+  id: string,
+  opts: {
+    mode?: "auto" | "issue" | "pr" | "ghsa";
+    draft?: boolean;
+    openIssueFirst?: boolean;
+    baseBranch?: string;
+    portalClaimUrl?: string;
+    dryRun?: boolean;
+  } = {},
+): Promise<{
+  finding: FindingRecord;
+  published: Awaited<ReturnType<typeof publishFindingToGithub>> | null;
+  eligibility: ReturnType<typeof evaluatePublishEligibility>;
+  issue_eligibility: ReturnType<typeof evaluateIssuePublishEligibility>;
+}> {
+  const detail = await getFindingDetailService(env, storage, id);
+  if (!detail) throw new HttpStatusError(404, `finding not found: ${id}`);
+  const eligibility = evaluatePublishEligibility(
+    detail.finding,
+    detail.repro_patch,
+    detail.fix_patch,
+    detail.report_md,
+  );
+  const issueEligibility = evaluateIssuePublishEligibility(
+    detail.finding,
+    detail.repro_patch,
+    detail.fix_patch,
+    detail.report_md,
+  );
+  if (opts.dryRun) {
+    return {
+      finding: detail.finding,
+      published: null,
+      eligibility,
+      issue_eligibility: issueEligibility,
+    };
+  }
+
+  const connected = await storage.getConnectedRepo(detail.finding.repo);
+  if (!connected?.connected) {
+    throw new HttpStatusError(
+      409,
+      `repository ${detail.finding.repo} is not connected; connect it first before publishing findings`,
+    );
+  }
+
+  let currentFinding = detail.finding;
+  const { token, isAppInstalled } = await resolveGithubTokenForRepo(
+    env,
+    detail.finding.repo,
+    connected.installationId,
+  );
+  const mode: "auto" | "issue" | "pr" | "ghsa" =
+    opts.mode === "issue" || opts.mode === "pr" || opts.mode === "ghsa" ? opts.mode : "auto";
+  const result = await publishFindingToGithub({
+    token,
+    finding: currentFinding,
+    reproPatch: detail.repro_patch,
+    fixPatch: detail.fix_patch,
+    reportMd: detail.report_md,
+    baseBranch: opts.baseBranch?.trim() || "main",
+    mode,
+    openIssueFirst: opts.openIssueFirst ?? isAppInstalled,
+    draftPr: opts.draft !== false,
+    portalClaimUrl: opts.portalClaimUrl,
+    dedupSearch: true,
+    onIssueCreated: async (issue) => {
+      const saved = await storage.updateFinding(id, { githubIssueUrl: issue.url });
+      if (saved) {
+        currentFinding = saved;
+        publish({ type: "finding:updated", finding: saved });
+      }
+    },
+  });
+
+  const updated = await storage.updateFinding(id, {
+    ...(result.prUrl ? { status: "pr_opened", prUrl: result.prUrl } : {}),
+    ...(result.issueUrl ? { githubIssueUrl: result.issueUrl } : {}),
+    ...(result.prNumber ? { githubPrNumber: result.prNumber } : {}),
+    ...(result.ghsaId ? { ghsaId: result.ghsaId } : {}),
+    ...(result.ghsaUrl ? { ghsaUrl: result.ghsaUrl } : {}),
+    disclosureState:
+      result.route === "private_advisory"
+        ? "ghsa_draft"
+        : result.route === "public_issue"
+          ? "issue_opened"
+          : "pr_opened",
+  });
+  if (updated) publish({ type: "finding:updated", finding: updated });
+  return {
+    finding: updated ?? currentFinding,
+    published: result,
+    eligibility,
+    issue_eligibility: issueEligibility,
+  };
+}
+
 const GITHUB_SHA_RE = /^[0-9a-fA-F]{7,40}$/;
 
 async function refreshR2ArtifactTtlIfNeeded(
@@ -6005,6 +6114,27 @@ async function runFindingSecurityTriageService(
       ...(mergedTags.length > 0 ? { tags: mergedTags } : {}),
     })) ?? f;
   publish({ type: "finding:updated", finding: updated });
+  if (
+    updated.status === "verified" &&
+    !updated.prUrl &&
+    !updated.githubIssueUrl &&
+    !triage.error &&
+    !triage.isSecurityConcern &&
+    triage.disclosurePath === "public_pr"
+  ) {
+    try {
+      const connected = await storage.getConnectedRepo(updated.repo);
+      if (connected?.connected && connected.allowAutoPr) {
+        const out = await publishFindingService(env, storage, publish, updated.id, {
+          mode: "auto",
+          draft: connected.prAsDraft !== false,
+        });
+        return { finding: out.finding, security_triage: triage };
+      }
+    } catch {
+      // Auto-publish is best-effort; manual publish remains available with the real error.
+    }
+  }
   return { finding: updated, security_triage: triage };
 }
 
@@ -6925,7 +7055,7 @@ async function handlePublishFinding(c: AppContext) {
   }
   const id = c.req.param("id") ?? "";
   let body: {
-    mode?: "auto" | "pr" | "ghsa";
+    mode?: "auto" | "issue" | "pr" | "ghsa";
     open_issue_first?: boolean;
     draft?: boolean;
     base_branch?: string;
@@ -6937,45 +7067,26 @@ async function handlePublishFinding(c: AppContext) {
   } catch {
     // optional body
   }
-  const storage = c.get("storage");
-  const detail = await getFindingDetailService(c.env, storage, id);
-  if (!detail) return c.json({ error: "finding not found" }, 404);
-
-  const elig = evaluatePublishEligibility(
-    detail.finding,
-    detail.repro_patch,
-    detail.fix_patch,
-    detail.report_md,
-  );
-  if (body.dry_run) {
-    return c.json({ finding_id: id, eligibility: elig });
-  }
-
   try {
-    const { token, isAppInstalled } = await resolveGithubTokenForRepo(c.env, detail.finding.repo);
-    const mode = body.mode === "pr" || body.mode === "ghsa" ? body.mode : "auto";
-    const result = await publishFindingToGithub({
-      token,
-      finding: detail.finding,
-      reproPatch: detail.repro_patch,
-      fixPatch: detail.fix_patch,
-      reportMd: detail.report_md,
-      baseBranch: body.base_branch?.trim() || "main",
-      mode,
-      openIssueFirst: body.open_issue_first ?? isAppInstalled,
-      draftPr: body.draft !== false,
-      portalClaimUrl: body.portal_claim_url,
+    const out = await publishFindingService(c.env, c.get("storage"), c.get("publish"), id, {
+      ...(body.mode === "issue" || body.mode === "pr" || body.mode === "ghsa"
+        ? { mode: body.mode }
+        : {}),
+      draft: body.draft !== false,
+      ...(body.open_issue_first !== undefined ? { openIssueFirst: body.open_issue_first } : {}),
+      ...(body.base_branch?.trim() ? { baseBranch: body.base_branch.trim() } : {}),
+      ...(body.portal_claim_url ? { portalClaimUrl: body.portal_claim_url } : {}),
+      dryRun: body.dry_run === true,
     });
-
-    const updated = await storage.updateFinding(id, {
-      ...(result.prUrl ? { status: "pr_opened", prUrl: result.prUrl } : {}),
-      ...(result.issueUrl ? { githubIssueUrl: result.issueUrl } : {}),
-      ...(result.prNumber ? { githubPrNumber: result.prNumber } : {}),
-      ...(result.ghsaId ? { ghsaId: result.ghsaId } : {}),
-      ...(result.ghsaUrl ? { ghsaUrl: result.ghsaUrl } : {}),
-      disclosureState: result.route === "private_advisory" ? "ghsa_draft" : "pr_opened",
-    });
-    if (updated) c.get("publish")({ type: "finding:updated", finding: updated });
+    if (body.dry_run) {
+      return c.json({
+        finding_id: id,
+        eligibility: out.eligibility,
+        issue_eligibility: out.issue_eligibility,
+      });
+    }
+    const result = out.published!;
+    const finding = out.finding;
 
     // Start automated PR bot-feedback loop (PrShepherd DO) immediately after opening a PR.
     if (
@@ -6983,9 +7094,10 @@ async function handlePublishFinding(c: AppContext) {
       result.prNumber &&
       result.branchName &&
       result.headSha &&
+      !result.reusedExisting &&
       c.env.PR_SHEPHERD
     ) {
-      const stub = c.env.PR_SHEPHERD.getByName(shepherdDoName(detail.finding.repo, result.prNumber));
+      const stub = c.env.PR_SHEPHERD.getByName(shepherdDoName(finding.repo, result.prNumber));
       c.executionCtx.waitUntil(
         stub
           .fetch("http://shepherd/start", {
@@ -6993,7 +7105,7 @@ async function handlePublishFinding(c: AppContext) {
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
               findingId: id,
-              repo: detail.finding.repo,
+              repo: finding.repo,
               prNumber: result.prNumber,
               branchName: result.branchName,
               headSha: result.headSha,
@@ -7003,11 +7115,16 @@ async function handlePublishFinding(c: AppContext) {
       );
     }
 
-    return c.json({ finding: updated ?? detail.finding, published: result, eligibility: elig });
+    return c.json({
+      finding,
+      published: result,
+      eligibility: out.eligibility,
+      issue_eligibility: out.issue_eligibility,
+    });
   } catch (err) {
     return c.json(
-      { error: err instanceof Error ? err.message : String(err), eligibility: elig },
-      400,
+      { error: err instanceof Error ? err.message : String(err) },
+      publishHttpStatus(err) as 400,
     );
   }
 }
@@ -7195,30 +7312,16 @@ app.all("/mcp", async (c) => {
       return { finding: updated ?? existing };
     },
     publishFinding: async (id, opts) => {
-      const detail = await getFindingDetailService(c.env, storage, id);
-      if (!detail) throw new Error(`finding not found: ${id}`);
-      const { token, isAppInstalled } = await resolveGithubTokenForRepo(c.env, detail.finding.repo);
-      const result = await publishFindingToGithub({
-        token,
-        finding: detail.finding,
-        reproPatch: detail.repro_patch,
-        fixPatch: detail.fix_patch,
-        reportMd: detail.report_md,
-        baseBranch: "main",
-        mode: "auto",
-        openIssueFirst: isAppInstalled,
-        draftPr: opts?.draft !== false,
+      const out = await publishFindingService(c.env, storage, publish, id, {
+        ...(opts?.mode ? { mode: opts.mode } : {}),
+        draft: opts?.draft !== false,
       });
-      const updated = await storage.updateFinding(id, {
-        ...(result.prUrl ? { status: "pr_opened", prUrl: result.prUrl } : {}),
-        ...(result.issueUrl ? { githubIssueUrl: result.issueUrl } : {}),
-        ...(result.prNumber ? { githubPrNumber: result.prNumber } : {}),
-        ...(result.ghsaId ? { ghsaId: result.ghsaId } : {}),
-        ...(result.ghsaUrl ? { ghsaUrl: result.ghsaUrl } : {}),
-        disclosureState: result.route === "private_advisory" ? "ghsa_draft" : "pr_opened",
-      });
-      if (updated) publish({ type: "finding:updated", finding: updated });
-      return { finding: updated ?? detail.finding, result } as unknown as Record<string, unknown>;
+      return {
+        finding: out.finding,
+        result: out.published,
+        eligibility: out.eligibility,
+        issue_eligibility: out.issue_eligibility,
+      } as unknown as Record<string, unknown>;
     },
     uploadArtifact: (input) =>
       storeArtifactBytes(c.env, storage, {

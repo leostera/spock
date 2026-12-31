@@ -120,6 +120,66 @@ Decisions:
   findings and their details; server-side PR shepherd steps triggered by GitHub webhooks
   or by an admin's publish action remain automatic and are not user-triggerable.
 
+
+## v1 flow: connect repo -> campaign -> findings -> GitHub issues / PRs
+
+The end-to-end v1 product flow is:
+
+1. **Connect a repository** (GitHub OAuth portal or `spock_cloud_repo_connect`) with a
+   schedule (`on_push | on_release | nightly | manual`) and auto-PR preference.
+2. **An admin runs a campaign** (`spock_cloud_campaign_create` / portal "New Campaign")
+   on that connected repository.
+3. Campaign findings are submitted with a standalone repro test and minimal fix patch,
+   mechanically verified in the verifier sandbox, and triaged by Clef-2 security triage.
+4. **Findings are published to GitHub** on the target repository, either manually
+   (admin only) or automatically when the connected repo has **Auto-open Fix PRs**
+   (`allowAutoPr`) enabled and triage routes the finding to `public_pr`.
+
+Publishing requires:
+
+- The finding is `verified` (or `review` with a `verifiedAt` timestamp), has a non-empty
+  `repro_cmd`, and its repo is **connected** in Spock Cloud.
+- Clef-2 security triage ran without error. Security findings (`private_advisory`) are
+  **fail-closed** to Private GHSA drafts and can never be published as a public issue or PR.
+- The `spock-for-github` GitHub App (App ID `6240955` by default) is installed on the
+  target repository and the Worker has `GITHUB_APP_PRIVATE_KEY` configured
+  (`GITHUB_APP_ID` overrides the default app ID). `GITHUB_FALLBACK_TOKEN` is an optional
+  local/dev fallback when the App is not installed.
+- The caller is an **admin** (`isAdmin(identity, env)`): `POST /api/findings/:id/publish`,
+  `POST /v1/findings/:id/publish`, `POST /api/findings/:id/shepherd/poll`,
+  `POST /v1/findings/:id/shepherd/poll`, and MCP `spock_cloud_finding_publish` return
+  `403` / MCP tool error for non-admins. UI publish buttons are shown on verified public
+  findings; the server enforces the admin check either way.
+
+Publish modes (`POST .../findings/:id/publish` body `{ "mode": ... }`, or MCP
+`spock_cloud_finding_publish` `mode`):
+
+- `issue` - opens one GitHub Issue with the report, evidence (repo, base SHA, finding id,
+  dedup key, severity, repro/fix file lists), repro command, and a hidden dedup marker
+  (`<!-- spock-cloud:dedup:<dedupKey> -->`). Stored as `githubIssueUrl` /
+  `disclosureState: "issue_opened"`.
+- `pr` - optionally opens the linked Issue first (`open_issue_first`, default true when
+  the GitHub App is installed), then pushes an exact 2-commit branch (`test: reproduce ...`
+  and minimal `fix: ...`) off the finding's `base_sha` and opens a Draft PR via the GitHub
+  App installation token. Stored as `prUrl` / `githubPrNumber` / `status: "pr_opened"`;
+  the PR shepherd Durable Object is started automatically.
+- `auto` (default) - `pr` when the fail-closed gate allows a public PR, otherwise a
+  Private GHSA Draft for security findings.
+- `ghsa` - Private GHSA Draft only.
+
+Idempotency and errors:
+
+- Stored `githubIssueUrl` / `prUrl` / `ghsaUrl` are reused on retry without calling
+  GitHub again; `status: "pr_opened"` findings can be re-published safely.
+- Issues are deduplicated by the hidden dedup marker (searched across repo issues before
+  creation) and the issue URL is persisted as soon as the issue is created, before PR
+  creation, so a failed PR step never causes a duplicate issue on retry.
+- A `422` "branch already exists" / "PR already exists" response is handled by returning
+  the existing PR for that branch; GitHub label `422`s retry without labels.
+- Missing GitHub App credentials return `503` with the required
+  `GITHUB_APP_PRIVATE_KEY` guidance; unconnected repos return `409`; GitHub `404`/`429`
+  status and `retry-after` are propagated.
+
 ## Checks
 
 Run from `cloud/`:

@@ -404,20 +404,82 @@ export async function createGithubIssue(
   fetchImpl?: typeof fetch,
 ): Promise<{ number: number; htmlUrl: string }> {
   assertValidGithubRepo(repo);
-  const out = await ghFetch<{ number: number; html_url: string }>(
-    `https://api.github.com/repos/${repo}/issues`,
-    token,
-    {
-      method: "POST",
-      fetchImpl,
-      body: {
-        title: payload.title,
-        body: payload.body,
-        ...(payload.labels && payload.labels.length > 0 ? { labels: payload.labels } : {}),
-      },
-    },
+  const makeBody = (withLabels: boolean) => ({
+    title: payload.title,
+    body: payload.body,
+    ...(withLabels && payload.labels && payload.labels.length > 0 ? { labels: payload.labels } : {}),
+  });
+  try {
+    const out = await ghFetch<{ number: number; html_url: string }>(
+      `https://api.github.com/repos/${repo}/issues`,
+      token,
+      { method: "POST", fetchImpl, body: makeBody(true) },
+    );
+    return { number: out.number, htmlUrl: out.html_url };
+  } catch (err) {
+    // GitHub can reject labels that do not exist on the repo yet with 422; retry without labels.
+    const status = (err as { status?: number }).status;
+    if (payload.labels && payload.labels.length > 0 && status === 422 && /label/i.test(String((err as Error).message))) {
+      const out = await ghFetch<{ number: number; html_url: string }>(
+        `https://api.github.com/repos/${repo}/issues`,
+        token,
+        { method: "POST", fetchImpl, body: makeBody(false) },
+      );
+      return { number: out.number, htmlUrl: out.html_url };
+    }
+    throw err;
+  }
+}
+
+/** Find an existing issue in `repo` carrying the Spock dedup marker (idempotent retries). */
+export async function findExistingIssueByDedupKey(
+  token: string,
+  repo: string,
+  dedupKey: string,
+  fetchImpl?: typeof fetch,
+): Promise<{ number: number; htmlUrl: string } | null> {
+  assertValidGithubRepo(repo);
+  if (!dedupKey.trim()) return null;
+  const marker = `<!-- spock-cloud:dedup:${dedupKey} -->`;
+  const issues = await ghFetchAllPages<{
+    number: number;
+    html_url: string;
+    body?: string | null;
+    pull_request?: unknown;
+  }>(`https://api.github.com/repos/${repo}/issues?state=all&per_page=100`, token, {
+    fetchImpl,
+    maxPages: 5,
+  });
+  const hit = issues.find(
+    (i) => !i.pull_request && typeof i.body === "string" && i.body.includes(marker),
   );
-  return { number: out.number, htmlUrl: out.html_url };
+  return hit ? { number: hit.number, htmlUrl: hit.html_url } : null;
+}
+
+/** Find an existing PR (prefer open) whose head branch is `branchName` in `repo`. */
+export async function findExistingPullRequestForBranch(
+  token: string,
+  repo: string,
+  branchName: string,
+  fetchImpl?: typeof fetch,
+): Promise<{ prNumber: number; prUrl: string; headSha: string } | null> {
+  assertValidGithubRepo(repo);
+  const [owner] = repo.split("/");
+  const head = `${owner}:${branchName}`;
+  const prs = await ghFetch<
+    Array<{ number: number; html_url: string; state?: string; head?: { sha?: string } }>
+  >(
+    `https://api.github.com/repos/${repo}/pulls?state=all&head=${encodeURIComponent(head)}&per_page=10`,
+    token,
+    { fetchImpl },
+  );
+  if (!Array.isArray(prs) || prs.length === 0) return null;
+  const pr = prs.find((p) => p.state === "open") ?? prs[0];
+  return {
+    prNumber: pr.number,
+    prUrl: pr.html_url,
+    headSha: typeof pr.head?.sha === "string" ? pr.head.sha : "",
+  };
 }
 
 /** Apply a single-file unified diff patch cleanly to `originalText` (empty string for new files). */
@@ -828,31 +890,75 @@ export async function createTwoCommitBranchAndPr(
     opts.fetchImpl,
   );
 
-  await ghFetch(
-    `https://api.github.com/repos/${repo}/git/refs`,
-    token,
-    {
-      method: "POST",
-      fetchImpl: opts.fetchImpl,
-      body: { ref: `refs/heads/${opts.branchName}`, sha: c2.commitSha },
-    },
-  );
-
-  const pr = await ghFetch<{ number: number; html_url: string }>(
-    `https://api.github.com/repos/${repo}/pulls`,
-    token,
-    {
-      method: "POST",
-      fetchImpl: opts.fetchImpl,
-      body: {
-        title: opts.title,
-        head: opts.branchName,
-        base: opts.baseBranch,
-        body: opts.prBody,
-        draft: opts.draft !== false,
+  try {
+    await ghFetch(
+      `https://api.github.com/repos/${repo}/git/refs`,
+      token,
+      {
+        method: "POST",
+        fetchImpl: opts.fetchImpl,
+        body: { ref: `refs/heads/${opts.branchName}`, sha: c2.commitSha },
       },
-    },
-  );
+    );
+  } catch (err) {
+    // Idempotent retry: branch already exists (422) -> reuse its existing PR when present.
+    if ((err as { status?: number }).status === 422) {
+      const existing = await findExistingPullRequestForBranch(
+        token,
+        repo,
+        opts.branchName,
+        opts.fetchImpl,
+      );
+      if (existing) {
+        return {
+          ...existing,
+          commit1Sha: existing.headSha,
+          commit2Sha: existing.headSha,
+        };
+      }
+      throw new Error(
+        `branch ${opts.branchName} already exists in ${repo} but no pull request was found: ${(err as Error).message}`,
+      );
+    }
+    throw err;
+  }
+
+  let pr: { number: number; html_url: string };
+  try {
+    pr = await ghFetch<{ number: number; html_url: string }>(
+      `https://api.github.com/repos/${repo}/pulls`,
+      token,
+      {
+        method: "POST",
+        fetchImpl: opts.fetchImpl,
+        body: {
+          title: opts.title,
+          head: opts.branchName,
+          base: opts.baseBranch,
+          body: opts.prBody,
+          draft: opts.draft !== false,
+        },
+      },
+    );
+  } catch (err) {
+    // Idempotent retry: a PR for this head branch already exists (422).
+    if ((err as { status?: number }).status === 422) {
+      const existing = await findExistingPullRequestForBranch(
+        token,
+        repo,
+        opts.branchName,
+        opts.fetchImpl,
+      );
+      if (existing) {
+        return {
+          ...existing,
+          commit1Sha: c1.commitSha,
+          commit2Sha: c2.commitSha,
+        };
+      }
+    }
+    throw err;
+  }
 
   return {
     prNumber: pr.number,

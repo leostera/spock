@@ -395,13 +395,11 @@ export function FindingsTab({
     }
   }
 
-  async function publishToGithub(finding: FindingRecord) {
+  async function publishToGithub(finding: FindingRecord, mode: "issue" | "pr" | "ghsa") {
     setPublishBusy(true);
     setActionError(null);
     setPromptNotice(null);
     try {
-      const mode =
-        finding.securityTriage?.disclosurePath === "public_pr" ? "pr" : "ghsa";
       const res = await fetch(`/api/findings/${encodeURIComponent(finding.id)}/publish`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -409,7 +407,14 @@ export function FindingsTab({
       });
       const json = (await res.json()) as {
         finding?: FindingRecord;
-        published?: { route?: string; prUrl?: string; ghsaId?: string; ghsaUrl?: string };
+        published?: {
+          route?: string;
+          issueUrl?: string;
+          issueNumber?: number;
+          prUrl?: string;
+          ghsaId?: string;
+          ghsaUrl?: string;
+        };
         error?: string;
       };
       if (!res.ok || !json.finding) throw new Error(json.error ?? `HTTP ${res.status}`);
@@ -422,7 +427,9 @@ export function FindingsTab({
           ? `Created Private GHSA Draft ${json.published.ghsaId}`
           : json.published?.prUrl
             ? `Opened Draft PR: ${json.published.prUrl}`
-            : "Published to GitHub.",
+            : json.published?.issueUrl
+              ? `Published GitHub Issue: ${json.published.issueUrl}`
+              : "Published to GitHub.",
       );
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -624,6 +631,7 @@ export function FindingsTab({
   const active = detail?.finding ?? selected;
   const safeGhsaUrl = safeHttpsUrl(active?.ghsaUrl, GITHUB_HOSTS);
   const safePrUrl = safeHttpsUrl(active?.prUrl, GITHUB_HOSTS);
+  const safeIssueUrl = safeHttpsUrl(active?.githubIssueUrl, GITHUB_HOSTS);
   const reproStats = useMemo(() => diffStats(detail?.repro_patch ?? ""), [detail?.repro_patch]);
   const fixStats = useMemo(() => diffStats(detail?.fix_patch ?? ""), [detail?.fix_patch]);
   const totalAdd = reproStats.additions + fixStats.additions;
@@ -907,28 +915,63 @@ export function FindingsTab({
                 )}
                 {(active.status === "verified" || active.status === "review") &&
                   active.visibility === "public" &&
+                  active.securityTriage?.disclosurePath === "public_pr" &&
+                  !active.securityTriage?.error &&
+                  !active.githubIssueUrl &&
+                  !active.ghsaId && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={publishBusy || busy}
+                      icon={<BugIcon size={13} />}
+                      onClick={() => void publishToGithub(active, "issue")}
+                    >
+                      {publishBusy ? "Publishing…" : "Publish Issue"}
+                    </Button>
+                  )}
+                {(active.status === "verified" || active.status === "review") &&
+                  active.visibility === "public" &&
+                  active.securityTriage?.disclosurePath === "public_pr" &&
+                  !active.securityTriage?.error &&
                   !active.prUrl &&
                   !active.ghsaId && (
                     <Button
                       size="sm"
                       variant="secondary"
                       disabled={publishBusy || busy}
-                      icon={
-                        active.securityTriage?.disclosurePath === "public_pr" ? (
-                          <GitMergeIcon size={13} />
-                        ) : (
-                          <ShieldWarningIcon size={13} />
-                        )
-                      }
-                      onClick={() => void publishToGithub(active)}
+                      icon={<GitMergeIcon size={13} />}
+                      onClick={() => void publishToGithub(active, "pr")}
                     >
-                      {publishBusy
-                        ? "Publishing…"
-                        : active.securityTriage?.disclosurePath === "public_pr"
-                          ? "Open Draft PR"
-                          : "Create Private GHSA"}
+                      {publishBusy ? "Publishing…" : "Open Draft PR"}
                     </Button>
                   )}
+                {(active.status === "verified" || active.status === "review") &&
+                  active.visibility === "public" &&
+                  (active.securityTriage?.disclosurePath !== "public_pr" ||
+                    Boolean(active.securityTriage?.error)) &&
+                  !active.prUrl &&
+                  !active.ghsaId && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={publishBusy || busy}
+                      icon={<ShieldWarningIcon size={13} />}
+                      onClick={() => void publishToGithub(active, "ghsa")}
+                    >
+                      {publishBusy ? "Publishing…" : "Create Private GHSA"}
+                    </Button>
+                  )}
+                {safeIssueUrl && (
+                  <a
+                    href={safeIssueUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded border border-sky-200 dark:border-sky-800/60 bg-sky-50 dark:bg-sky-950/30 text-[11px] font-mono text-sky-700 dark:text-sky-300 hover:underline"
+                  >
+                    <BugIcon size={12} />
+                    <span>Issue #{active.githubIssueUrl?.match(/\/issues\/(\d+)/)?.[1] ?? ""}</span>
+                  </a>
+                )}
                 {safeGhsaUrl && (
                   <a
                     href={safeGhsaUrl}

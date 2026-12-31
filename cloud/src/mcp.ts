@@ -84,7 +84,7 @@ export interface McpHandlerDeps {
   ) => Promise<Record<string, unknown>>;
   readonly getFindingReproPrompt?: (id: string) => Promise<Record<string, unknown> | null>;
   readonly acknowledgeFinding?: (id: string) => Promise<Record<string, unknown> | null>;
-  readonly publishFinding?: (id: string, opts?: { draft?: boolean }) => Promise<Record<string, unknown>>;
+  readonly publishFinding?: (id: string, opts?: { draft?: boolean; mode?: "auto" | "issue" | "pr" | "ghsa" }) => Promise<Record<string, unknown>>;
   readonly runInlineCommand: (
     kind: "check" | "prove",
     input: {
@@ -578,12 +578,13 @@ export const MCP_TOOLS = [
   {
     name: "spock_cloud_finding_publish",
     description:
-      "Fail-closed GitHub publisher: routes security findings strictly to Private GHSA Drafts and verified correctness bugs to 2-commit Draft PRs.",
+      "Fail-closed GitHub publisher for verified findings: mode=issue opens a GitHub Issue, mode=pr opens a linked Issue + 2-commit Draft PR, mode=auto opens a PR (or Private GHSA Draft for security findings), mode=ghsa opens a Private GHSA Draft. Idempotent on retry.",
     inputSchema: {
       type: "object",
       properties: {
         finding_id: { type: "string" },
         draft: { type: "boolean", default: true },
+        mode: { type: "string", enum: ["auto", "issue", "pr", "ghsa"], default: "auto" },
       },
       required: ["finding_id"],
       additionalProperties: false,
@@ -965,8 +966,13 @@ export async function handleMcpRequest(request: Request, deps: McpHandlerDeps): 
         if (!deps.publishFinding) {
           return rpcOk(id, toolText({ error: "GitHub publishing is not configured" }, true));
         }
+        const mode =
+          args.mode === "issue" || args.mode === "pr" || args.mode === "ghsa"
+            ? args.mode
+            : "auto";
         const out = await deps.publishFinding(fid, {
           draft: typeof args.draft === "boolean" ? args.draft : true,
+          mode,
         });
         return rpcOk(id, toolText(out));
       }
