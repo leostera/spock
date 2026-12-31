@@ -789,3 +789,60 @@ fn scale_bisimulation_and_quotient_simulation_exceed_legacy_ceilings() {
     assert_eq!(check_completed_simulation_quotient(&quots.qa, &quots.qb, true), Some(false));
     assert_eq!(check_completed_simulation_quotient(&quots.qb, &quots.qa, true), Some(true));
 }
+
+#[test]
+fn unlabeled_non_bisim_analysis_refuses_to_build_quotients() {
+    let live = make_graph(1, vec![vec![0]]);
+    let dead = make_graph(1, vec![vec![]]);
+    let analysis = match analyze_bisimulation(&live, &dead, None) {
+        BisimOutcome::NotBisimilar(a) => a,
+        other => panic!("expected NotBisimilar on unlabeled live vs dead, got {other:?}"),
+    };
+    assert!(analysis.build_quotients().is_none());
+    let witness = analysis
+        .synthesize_hml_witness(&[])
+        .expect("unlabeled analysis still synthesizes deadlock HML witness");
+    assert!(verify_hml_distinguisher(&live, &dead, None, None, &HmlFormula::Deadlock).is_some());
+    assert_eq!(witness.side, "a");
+    assert_eq!(witness.formula, "<> true");
+}
+
+#[test]
+fn single_quotient_fallback_and_empty_initial_early_exit() {
+    // `try_from_raw` rejects short label slices cleanly without panicking.
+    let g = make_graph(1, vec![vec![1], vec![]]);
+    assert!(QuotientGraph::try_from_raw(&g, &[0]).is_none());
+    let q = QuotientGraph::try_from_raw(&g, &[0, 1]).expect("valid raw quotient");
+    assert_eq!(q.state_count(), 2);
+
+    // Empty-initial simulation answers match the formal contract immediately.
+    let empty = make_graph(0, vec![]);
+    assert_eq!(check_completed_simulation(&empty, &g, &[], &[0, 1], false), Some(true));
+    assert_eq!(check_completed_simulation(&g, &empty, &[0, 1], &[], false), Some(false));
+    assert_eq!(check_completed_simulation(&empty, &empty, &[], &[], false), Some(true));
+
+    // Empty initial state set in `diff_spock_strs` exits cleanly via the empty-initial path.
+    let has_init = "\
+struct State { x: 0..=1 }
+impl State {
+    action init() -> State { State { x: 0 } }
+    action next(self) -> State { State { x: 0 } }
+}
+model m { init = State::init; next = State::next; }
+";
+    let no_init = "\
+struct State { x: 0..=1 }
+impl State {
+    action init() -> State { require false; State { x: 0 } }
+    action next(self) -> State { State { x: 0 } }
+}
+model m { init = State::init; next = State::next; }
+";
+    let opts = spock_diff::DiffOptions::default();
+    let reports_ab = spock_diff::diff_spock_strs(no_init, has_init, &opts);
+    assert_eq!(reports_ab.len(), 1);
+    assert_eq!(reports_ab[0].verdict, spock_diff::Verdict::RefinesAB);
+    let reports_ba = spock_diff::diff_spock_strs(has_init, no_init, &opts);
+    assert_eq!(reports_ba.len(), 1);
+    assert_eq!(reports_ba[0].verdict, spock_diff::Verdict::RefinesBA);
+}

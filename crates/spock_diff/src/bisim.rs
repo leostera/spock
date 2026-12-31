@@ -2196,3 +2196,59 @@ pub fn check_completed_simulation(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn make_test_graph(initial_count: usize, succs: Vec<Vec<u32>>) -> ExploredGraph {
+        let n = succs.len();
+        let deadlocks = succs.iter().filter(|s| s.is_empty()).count() as u64;
+        ExploredGraph {
+            states: vec![Vec::new(); n],
+            initial_count,
+            state_depth: Vec::new(),
+            parent: Vec::new(),
+            succs,
+            depth: 1,
+            complete_depth: 1,
+            generated: 0,
+            deadlocks,
+            deadlock_states: Vec::new(),
+            truncated: false,
+            truncation_reason: None,
+            stopped_reason: None,
+            assumptions_failed: Vec::new(),
+            invariant_violations: BTreeMap::new(),
+            type_violations: BTreeMap::new(),
+            step_property_violations: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn three_way_split_preserves_block_ids_and_split_tree_parents() {
+        // P_0 = {0, 1, 2} (live), P_1 = {3} (dead).
+        // Step 1 picks B = {3}, S' = {0, 1, 2}:
+        //   0 -> {0}    (D \ pre(B))               => c1 = 1
+        //   1 -> {0, 3} (D ∩ pre(B) ∩ pre(S'))     => c2 = 1
+        //   2 -> {3}    ((D ∩ pre(B)) \ pre(S'))   => c3 = 1
+        let a = make_test_graph(1, vec![vec![0], vec![0, 3], vec![3], vec![]]);
+        let b = make_test_graph(0, vec![]);
+        let view = DisjointUnionView::new(&a, &b, None, None);
+        let out = paige_tarjan_refine(&view);
+
+        assert_eq!(out.num_blocks, 4);
+        assert_eq!(out.block_of, vec![0, 2, 3, 1]);
+        assert_eq!(out.split_tree.block_leaf, vec![3, 1, 4, 5]);
+
+        let nodes = &out.split_tree.nodes;
+        assert_eq!(nodes.len(), 6);
+        assert_eq!((nodes[0].parent, nodes[0].pos_child, nodes[0].neg_child), (NONE, 2, 3));
+        assert_eq!((nodes[1].parent, nodes[1].pos_child, nodes[1].neg_child), (NONE, NONE, NONE));
+        assert_eq!((nodes[2].parent, nodes[2].pos_child, nodes[2].neg_child), (0, 4, 5));
+        assert_eq!(nodes[3].parent, 0);
+        assert_eq!(nodes[4].parent, 2);
+        assert_eq!(nodes[5].parent, 2);
+    }
+}
