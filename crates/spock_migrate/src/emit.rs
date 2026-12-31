@@ -11,6 +11,7 @@ mod record_scopes;
 mod record_variants;
 mod recursive_maps;
 mod singleton_maps;
+mod variant_state;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -271,6 +272,13 @@ pub(super) fn emit_configured(
             let Some(tables) = specialize(&selected, cfg) else { continue };
             let env = crate::infer::infer_module(&tables, cfg);
             let retry = emit_layout(&tables, cfg, &env, opts, None);
+            if retry.typecheck_errors.is_empty() && retry.diagnostics.is_empty() {
+                return retry;
+            }
+        }
+        if let Some(rows) = variant_state::specialize(&selected, cfg) {
+            let env = crate::infer::infer_with_string_enums(&rows, cfg, false);
+            let retry = emit_layout(&rows, cfg, &env, opts, None);
             if retry.typecheck_errors.is_empty() && retry.diagnostics.is_empty() {
                 return retry;
             }
