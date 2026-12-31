@@ -19,7 +19,7 @@ const args = Object.fromEntries(process.argv.slice(2).reduce((a, x, i, all) => (
 const pwPath = process.env.PLAYWRIGHT_CORE || createRequire(join(process.cwd(), "noop.js")).resolve("playwright-core");
 const pwm = await import(pathToFileURL(pwPath).href);
 const pw = pwm.default ?? pwm;
-const URL0 = args.url || "https://spock.leostera.dev/try";
+const URL0 = args.url || "https://spocklang.dev/try";
 const out = args.out || "try_links.jsonl";
 const b64u = (buf) => Buffer.from(buf).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const packD = (text) => "d" + b64u(deflateRawSync(Buffer.from(text, "utf8"), { level: 9 }));

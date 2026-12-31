@@ -7,8 +7,8 @@ checks every way it can run, shows the shortest path to each bug, and tells you 
 step where your real code stops matching. Every answer is exact and machine-readable, so
 you, your CI or your coding agent can fix, rerun and see it get closer.
 
-[Try it in your browser](https://spock.leostera.dev/try) · [Install](#install) ·
-[Examples](examples/README.md) · [Book (draft)](https://spock.leostera.dev/book)
+[Try it in your browser](https://spocklang.dev/try) · [Install](#install) ·
+[Examples](examples/README.md) · [Book (draft)](https://spocklang.dev/book)
 
 ## Design and code check each other
 
@@ -183,7 +183,7 @@ lists a `linux-gnu.tar.gz` archive for your x64 or arm64 system, request it
 with `SPOCK_CUDA=1`. Run this from a Spock checkout to try the included example.
 
 ```sh
-curl -fsSL https://spock.leostera.dev/install.sh | SPOCK_CUDA=1 sh
+curl -fsSL https://spocklang.dev/install.sh | SPOCK_CUDA=1 sh
 "$HOME/.local/bin/spock" check specs/tcommit.spock --gpu --no-cache
 ```
 
@@ -257,7 +257,7 @@ kernels. A liveness violation triggers CPU replay to produce a concrete trace.
   ([RFD0023](docs/rfds/RFD0023-language-server.md)) for the compiler's diagnostics, hover,
   inlay types, formatting, symbols and go to definition; it does not model-check, and
   highlighting works without it.
-- [The book (draft)](https://spock.leostera.dev/book) teaches spock from the first spec.
+- [The book (draft)](https://spocklang.dev/book) teaches spock from the first spec.
 - [The examples](examples/README.md) each ask one question about a system.
 - [The language guide](docs/rfds/RFD0001-spock-language.md#guide-level-explanation) covers
   types, actions, properties, fairness and models. `spock skill` has a TLA+ translation table.
@@ -277,8 +277,8 @@ kernels. A liveness violation triggers CPU replay to produce a concrete trace.
 ## Papers
 
 - [*Spock: Statically Typed Temporal Logic of Actions with Native Compilation, Automatic
-  Proofs, and Trace Conformance*](https://spock.leostera.dev/paper.pdf) ([source](paper/spock.tex))
-- [*Typed Temporal Logic of Actions*](https://spock.leostera.dev/typed-tla.pdf)
+  Proofs, and Trace Conformance*](https://spocklang.dev/paper.pdf) ([source](paper/spock.tex))
+- [*Typed Temporal Logic of Actions*](https://spocklang.dev/typed-tla.pdf)
   ([source](paper/typed-tla.tex))
 
 To cite either, use [`CITATION.cff`](CITATION.cff) or GitHub's **Cite this repository**.

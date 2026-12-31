@@ -141,7 +141,7 @@ function renderHtml(p: {
   </div>
 
   <div class="bottom">
-    <span>spock.leostera.dev/changelog/${esc(p.slug)}</span>
+    <span>spocklang.dev/changelog/${esc(p.slug)}</span>
     <span class="kicker">Changelog</span>
   </div>
 </div>

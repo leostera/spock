@@ -189,7 +189,7 @@ export function OnboardAgentView({
         : operator;
 
   const origin =
-    typeof window !== "undefined" ? window.location.origin : "https://spock-cloud.leostera.dev";
+    typeof window !== "undefined" ? window.location.origin : "https://cloud.spocklang.dev";
   const mcpUrl = `${origin}/mcp`;
   const tokenPlaceholder = freshToken ?? "<YOUR_SPOCK_MCP_TOKEN>";
 

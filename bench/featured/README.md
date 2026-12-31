@@ -1,6 +1,6 @@
 # Four workloads across seven model checkers
 
-The homepage and the first group on [/benchmarks](https://spock.leostera.dev/benchmarks#checkers)
+The homepage and the first group on [/benchmarks](https://spocklang.dev/benchmarks#checkers)
 use the same four workloads. Run one of them from the repository root with Python 3 and
 Spock 0.21.0 on your PATH.
 

@@ -11,7 +11,7 @@ export function learnPage(): string {
   return pageShell({
     active: 'learn',
     title: 'Learn — spock',
-    ogUrl: 'https://spock.leostera.dev/learn',
+    ogUrl: 'https://spocklang.dev/learn',
     description:
       'Learn Spock: try the browser playground, onboard your coding agent, and compare Spock with TLA+, Quint, and LemmaScript.',
     body: [

@@ -1,5 +1,5 @@
 /**
- * Zero-dependency, single-pass O(n) syntax highlighter for all code samples on spock.leostera.dev.
+ * Zero-dependency, single-pass O(n) syntax highlighter for all code samples on spocklang.dev.
  *
  * Emits semantic `<span class="...">` tokens with strict HTML escaping and zero inline styles
  * (strict-CSP safe). Styled across dark code frames, light/dark comparison cards, The Little

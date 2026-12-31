@@ -14,7 +14,7 @@ const pwm = await import(pathToFileURL(pwPath).href);
 const pw = pwm.default ?? pwm;
 const b64u = (buf) => Buffer.from(buf).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const spec = (tag) => `// ${tag}\nstruct State { x: 0..=3 }\nimpl State {\n    action init() -> State { State { x: 0 } }\n    action step(self) -> State { require self.x < 3; Self { x: self.x + 1 } }\n    fn inv(self) -> Bool { self.x < 3 }\n}\nmodel m { init = State::init; next = State::step; invariants = [State::inv]; }\n`;
-const URL0 = process.env.TRY_URL || "https://spock.leostera.dev/try";
+const URL0 = process.env.TRY_URL || "https://spocklang.dev/try";
 const FILE = process.env.FILE || "a_rather_long_file_name_for_a_phone_screen.spock";
 const link = `${URL0}#file=${FILE}&spec=d${b64u(deflateRawSync(Buffer.from(spec("theirs"))))}`;
 for (const [name, dev] of [["webkit", "iPhone 15"], ["chromium", "Pixel 7"], ["webkit", "iPhone SE"]]) {

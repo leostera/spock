@@ -843,5 +843,5 @@ For complete migration walkthroughs (including `spock migrate`), see
   has the grammar and every rule.
 - [Trace validation](https://github.com/leostera/spock/blob/main/docs/rfds/RFD0008-trace-validation.md)
   says how `spock trace` matches a run.
-- [The browser playground](https://spock.leostera.dev/try) runs spock locally in
+- [The browser playground](https://spocklang.dev/try) runs spock locally in
   WebAssembly for quick spec experiments and sharing links.

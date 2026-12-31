@@ -10,7 +10,7 @@ export const V0_14: ReleasePost = {
   title: 'Editor LSP, auto-formatting, checked Nat, and unified project suites',
   summary:
     'Brings compiler-backed editor support (spock lsp, spock fmt, Tree-sitter), checked natural numbers (Nat), a clear exists/any split, unified spock check suites, spock generate, and trace examples in 10 languages.',
-  ogImage: 'https://spock.leostera.dev/og/v0.14.png',
+  ogImage: 'https://spocklang.dev/og/v0.14.png',
   intro: [
     'Spock 0.14.0 makes writing and maintaining `.spock` specs feel like working in a modern programming language: real-time editor diagnostics, canonical formatting, one-command project checking, and starter trace-checking examples in ten languages.',
   ],

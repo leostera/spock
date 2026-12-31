@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Master live operational telemetry recorder for EVERY benchmark row on `spock.leostera.dev/benchmarks`:
+ * Master live operational telemetry recorder for EVERY benchmark row on `spocklang.dev/benchmarks`:
  *   - All 16 Model Checker Matrix rows (Spock 1w/4w/8w/12w/GPU + ALL installed adversaries:
  *     warpspec, everystate, manyan, ttla, TLC)
  *   - All 5 Unbounded Inductive Proof rows (cold vs cached live RSS + CPU %)

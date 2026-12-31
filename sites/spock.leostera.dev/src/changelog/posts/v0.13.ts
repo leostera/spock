@@ -10,7 +10,7 @@ export const V0_13: ReleasePost = {
   title: 'Past, bounded, branching & probabilistic properties, machine integers, and Lean 4 proofs',
   summary:
     'Ask recovery, deadline, history, and probabilistic delivery questions in the same spec, model exact u8..u64/i8..i64 overflow behavior, and rely on a 12,087-line Lean 4 formalization of Typed TLA.',
-  ogImage: 'https://spock.leostera.dev/og/v0.13.png',
+  ogImage: 'https://spocklang.dev/og/v0.13.png',
   intro: [
     'Spock 0.13.0 expands the kinds of questions you can ask about a system without reaching for extra tools or hand-coded ghost variables — while mechanizing Typed TLA’s core semantics in Lean 4.',
   ],

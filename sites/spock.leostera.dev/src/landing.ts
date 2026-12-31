@@ -1,5 +1,5 @@
 /**
- * The spock.leostera.dev landing page — focused split-hero with animated benchmark chart,
+ * The spocklang.dev landing page — focused split-hero with animated benchmark chart,
  * official ecosystem strip, and the end-to-end verification loop.
  */
 import { esc } from './html.ts';
@@ -292,7 +292,7 @@ export function landing(): string {
       'Spock is the formal specification and verification toolchain for agents and humans — model check on CPU or GPU, prove invariants for any N, and verify real code inside Vitest, Tear, cargo test, and Tokio Turmoil.',
     ogDescription:
       'One typed .spock spec checks your design on CPU and GPU, proves invariants for any N, and holds your implementation to the spec inside Vitest, Tear, cargo test, and Tokio Turmoil.',
-    ogUrl: 'https://spock.leostera.dev/',
+    ogUrl: 'https://spocklang.dev/',
     wrapMain: false,
     body: `<section class="hero">
   <div class="container hero-grid">

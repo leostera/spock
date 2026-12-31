@@ -1,5 +1,5 @@
 /**
- * Shared layout shell and reusable UI components for spock.leostera.dev.
+ * Shared layout shell and reusable UI components for spocklang.dev.
  *
  * Single source of truth for:
  *  - page chrome (<head>, sticky topbar, primary nav, footer, toast)

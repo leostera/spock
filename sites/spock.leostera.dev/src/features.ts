@@ -418,7 +418,7 @@ export function featuresPage(): string {
   return pageShell({
     active: 'features',
     title: 'Features & Logics — spock',
-    ogUrl: 'https://spock.leostera.dev/features',
+    ogUrl: 'https://spocklang.dev/features',
     description:
       'How Spock works, feature by feature — typed actions, LTL liveness, assume–guarantee (-+->), temporal hiding (\\EE/\\AA), past time, step deadlines, branching recoverability, qualitative probability, inductive proofs, GPU search, and live trace conformance.',
     body: [

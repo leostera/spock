@@ -5,7 +5,7 @@
 import installGuide from '../../../docs/install.md?raw';
 import { EXAMPLES_CATALOGUE, EXAMPLES_VERSION, FEATURE_EXAMPLES, exampleSource } from './preview.ts';
 
-export const ORIGIN = 'https://spock.leostera.dev';
+export const ORIGIN = 'https://spocklang.dev';
 
 export const INSTALL_GUIDE_PATH = '/install.md';
 /** The user-facing guide for upgrading existing specs across Spock releases. */

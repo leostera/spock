@@ -10,7 +10,7 @@
 //   P2-BA: method chains (`.push(0)` x 180, `self.same()` x 170, `.update(0, 1)` x 250) ran out of
 //   WebKit 27.2's stack in a used Worker while the limit refused them only from 509 (77cdc5b).
 //
-// usage: node try_used.mjs --pkg DIR [--url https://spock.leostera.dev/try]
+// usage: node try_used.mjs --pkg DIR [--url https://spocklang.dev/try]
 //          [--browsers webkit,chromium,firefox] [--shapes a,b] [--out DIR]
 // DIR has spock.js and spock_wasm_bg.wasm (the web build: `crates/spock_wasm/build.sh`, or the
 // site's try/pkg). Needs playwright-core, from the working directory or at PLAYWRIGHT_CORE.
@@ -100,7 +100,7 @@ const me = fileURLToPath(import.meta.url);
 const child = spawnSync("sh", ["-c", `ulimit -s 65520 2>/dev/null || ulimit -s unlimited 2>/dev/null; exec "${process.execPath}" --stack-size=50000 "${me}" --pkg "${resolve(args.pkg)}" --compute-limits ${shapes.join(",")}`], { encoding: "utf8", maxBuffer: 1 << 20 });
 if (child.status !== 0) { console.error("computing the limits failed:", child.stderr.slice(-600)); process.exit(2); }
 const limits = JSON.parse(child.stdout.trim().split("\n").pop());
-const url = args.url || "https://spock.leostera.dev/try";
+const url = args.url || "https://spocklang.dev/try";
 const out = args.out || mkdtempSync(join(tmpdir(), "try_used-"));
 mkdirSync(out, { recursive: true });
 const pwPath = process.env.PLAYWRIGHT_CORE || createRequire(join(process.cwd(), "noop.js")).resolve("playwright-core");

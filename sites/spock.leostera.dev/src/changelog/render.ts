@@ -1,7 +1,7 @@
 /**
  * HTML renderer for `/changelog` (index) and `/changelog/:slug` (clean editorial release posts).
  * Uses shared layout/components from `../ui.ts` so column width, typography, header, and footer
- * match the rest of spock.leostera.dev identically.
+ * match the rest of spocklang.dev identically.
  */
 import { esc } from '../html.ts';
 import {
@@ -81,7 +81,7 @@ export function changelogIndex(posts: readonly ReleasePost[]): string {
   return pageShell({
     active: 'changelog',
     title: 'Changelog — spock',
-    ogUrl: 'https://spock.leostera.dev/changelog',
+    ogUrl: 'https://spocklang.dev/changelog',
     description: 'Release announcements for Spock.',
     body: [
       pageHero({
@@ -134,7 +134,7 @@ export function changelogPost(
     title: `${post.title} — spock`,
     ogTitle: post.title,
     ogType: 'article',
-    ogUrl: `https://spock.leostera.dev/changelog/${post.slug}`,
+    ogUrl: `https://spocklang.dev/changelog/${post.slug}`,
     ogImage: post.ogImage,
     description: post.summary,
     extraScripts: hasViz ? ['/changelog-viz.js'] : undefined,
@@ -161,7 +161,7 @@ export function changelogNotFound(pathname: string): string {
   return pageShell({
     active: 'changelog',
     title: 'Release not found — spock',
-    ogUrl: `https://spock.leostera.dev${pathname}`,
+    ogUrl: `https://spocklang.dev${pathname}`,
     description: 'That Spock release post does not exist.',
     body: pageHero({
       id: 'not-found-title',

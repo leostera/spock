@@ -31,7 +31,7 @@
 // One JSON line per case in OUT/results.jsonl. A page that crashes ends its process's remaining
 // groups with a FAILED line, so run one group and browser per process where a page may crash.
 //
-// usage: node try_sweep.mjs [--url https://spock.leostera.dev/try] [--browsers chromium,webkit,firefox]
+// usage: node try_sweep.mjs [--url https://spocklang.dev/try] [--browsers chromium,webkit,firefox]
 //          [--tests perf,examples,...] [--native spock] [--out DIR] [--bombs 1] [--cases a,b]
 //          [--depths 65000,300000] [--limit N] [--wide 20x20000] [--p2ay 1]
 // Needs playwright-core (`npm i playwright-core`, then `npx playwright-core install webkit firefox
@@ -51,7 +51,7 @@ const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) =>
 const pwPath = process.env.PLAYWRIGHT_CORE || createRequire(join(process.cwd(), "noop.js")).resolve("playwright-core");
 const pw = await import(pathToFileURL(pwPath).href);
 const { chromium, webkit, firefox, devices } = pw.default ?? pw;
-const URL0 = args.url || "https://spock.leostera.dev/try";
+const URL0 = args.url || "https://spocklang.dev/try";
 const ORIGIN = new URL(URL0).origin;
 const browsers = (args.browsers || "chromium,webkit,firefox").split(",");
 const tests = new Set((args.tests || "examples,hashes,inject,cancel,loading,drafts,use,trap,bigtrace,hashrun,share,mobile,perf").split(","));

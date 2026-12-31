@@ -1,5 +1,5 @@
 /**
- * The spock website at spock.leostera.dev: the page, the playground at /try, the Markdown guides
+ * The spock website at spocklang.dev: the page, the playground at /try, the Markdown guides
  * at /install.md and sibling /*.md routes, and the mark, logos, install script, styles and
  * spock's wasm build from static assets.
  */

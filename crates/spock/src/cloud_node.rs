@@ -1440,7 +1440,7 @@ mod tests {
 
     fn sample_opts(docker_sandbox: bool) -> JoinNodeOptions {
         JoinNodeOptions {
-            endpoint: "https://spock-cloud.leostera.dev".into(),
+            endpoint: "https://cloud.spocklang.dev".into(),
             token: "spock_test".into(),
             node_id: "mac-studio".into(),
             name: "Mac Studio #1".into(),
@@ -1475,7 +1475,7 @@ mod tests {
     fn ws_node_url_includes_encoded_query_params() {
         let opts = sample_opts(true);
         let url = ws_node_url(&opts).unwrap();
-        assert!(url.starts_with("wss://spock-cloud.leostera.dev/ws/node?"));
+        assert!(url.starts_with("wss://cloud.spocklang.dev/ws/node?"));
         assert!(url.contains("node_id=mac-studio"));
         assert!(url.contains("name=Mac%20Studio%20%231"));
         assert!(url.contains(&format!("os={}", std::env::consts::OS)));

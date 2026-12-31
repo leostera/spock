@@ -44,14 +44,14 @@ export const V0_21: ReleasePost = {
   title: 'Who broke the contract?',
   summary:
     'How many one-credit coffees can you buy with two credits? Try a broken payment, find the call your model missed, and prove the fix.',
-  ogImage: 'https://spock.leostera.dev/og/v0.21.png',
+  ogImage: 'https://spocklang.dev/og/v0.21.png',
   intro: [
     'You’ve got two credits on your coffee card. A coffee costs one credit. How many coffees can you buy?',
     'With the payment code below, **as many as you like**. The café hands you a coffee and your balance stays at two. Your “balance never goes negative” check passes every time.',
     'Spock 0.21.0 lets you say exactly what a payment should do. When something goes wrong, you can tell who broke the contract. Did the caller ask for something it shouldn’t have? Or did the function give back the wrong answer?',
     'Already on Spock 0.19 or later? Run `spock upgrade`. For a fresh install, use the command below.',
   ],
-  installCmd: 'curl -fsSL https://spock.leostera.dev/install.sh | sh',
+  installCmd: 'curl -fsSL https://spocklang.dev/install.sh | sh',
   sections: [
     {
       id: 'debit',

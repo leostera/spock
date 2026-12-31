@@ -3,10 +3,10 @@
 # on the real page before it ships: the page's HTML, CSS, fonts and modules (what it and its
 # Worker import, followed one level) from BASE, and PKG (wasm-bindgen --target web output with
 # js/spock.js, as crates/spock_wasm/build.sh makes it) as /try/pkg.
-# usage: mirror.sh PKG DIR [BASE=https://spock.leostera.dev] [COMMIT]
+# usage: mirror.sh PKG DIR [BASE=https://spocklang.dev] [COMMIT]
 #        node mirror_server.mjs DIR 8772; node try_sweep.mjs --url http://127.0.0.1:8772/try ...
 set -eu
-PKG=$1; DIR=$2; BASE=${3:-https://spock.leostera.dev}; COMMIT=${4:-local}
+PKG=$1; DIR=$2; BASE=${3:-https://spocklang.dev}; COMMIT=${4:-local}
 rm -rf "$DIR" && mkdir -p "$DIR/try/pkg"
 fetch() { mkdir -p "$DIR/$(dirname "$1")"; curl -sfL "$BASE/$1" -o "$DIR/$1" || echo "mirror.sh: no $BASE/$1" >&2; }
 curl -sfL "$BASE/try" -o "$DIR/try/index.html"

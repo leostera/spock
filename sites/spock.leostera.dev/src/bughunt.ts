@@ -246,8 +246,8 @@ export function bughuntPage(openId?: string): string {
     active: 'bughunt',
     title: openBug ? `${openBug.repo} · Bug Hunt — spock` : `${headlineNum} Bugs Found & Fixed — spock`,
     ogUrl: effectiveOpen
-      ? `https://spock.leostera.dev/bughunt/${effectiveOpen}`
-      : 'https://spock.leostera.dev/bughunt',
+      ? `https://spocklang.dev/bughunt/${effectiveOpen}`
+      : 'https://spocklang.dev/bughunt',
     description: `${c.totalBugs} verified open-source bugs found and surgically fixed across ${c.totalRepos} repositories (${c.criticalCount} critical, ${c.highCount} high) using Spock deterministic simulation testing.`,
     body,
   });

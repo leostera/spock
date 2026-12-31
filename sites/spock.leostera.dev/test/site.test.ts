@@ -9,7 +9,7 @@ import { GUIDE_PATHS, SIBLING_GUIDES } from '../src/guides.ts';
 import { handle } from '../src/worker.ts';
 import { paint } from '../src/sessions.ts';
 
-describe('spock.leostera.dev worker', () => {
+describe('spocklang.dev worker', () => {
   test('book and playground color exists without matching identifier prefixes', () => {
     expect(paint('exists n: 0..=2 { n == 1 }', 'editor')).toContain('<span class="k">exists</span>');
     const source = readFileSync(resolve(import.meta.dir, '../public/try/play.js'), 'utf8');
@@ -19,8 +19,28 @@ describe('spock.leostera.dev worker', () => {
     expect('exists'.match(keywords)).toEqual(['exists']);
     expect('exists_in_name'.match(keywords)).toBeNull();
   });
+  test('public page metadata uses the canonical origin even on www', async () => {
+    for (const path of [
+      '/',
+      '/try',
+      '/learn',
+      '/compare',
+      '/research',
+      '/features',
+      '/benchmarks',
+      '/changelog',
+      '/changelog/v0.21',
+    ]) {
+      const res = handle(new Request(`https://www.spocklang.dev${path}`));
+      expect(res?.status).toBe(200);
+      const html = await res!.text();
+      expect(html).toContain(`<meta property="og:url" content="https://spocklang.dev${path}">`);
+      expect(html).not.toContain('https://spock.leostera.dev');
+    }
+  });
+
   test('serves landing page HTML with strict CSP', async () => {
-    const res = handle(new Request('https://spock.leostera.dev/'));
+    const res = handle(new Request('https://spocklang.dev/'));
     expect(res).not.toBeNull();
     expect(res!.status).toBe(200);
     expect(res!.headers.get('content-type')).toContain('text/html');
@@ -44,14 +64,14 @@ describe('spock.leostera.dev worker', () => {
     expect(html).toContain('data-bench-replay');
     expect(html).toContain('href="/book"');
     expect(html).toContain('href="/install.md">install.md</a>');
-    expect(html).toContain('data-copy="Fetch and follow the instructions at https://spock.leostera.dev/install.md to set up spock in this project."');
+    expect(html).toContain('data-copy="Fetch and follow the instructions at https://spocklang.dev/install.md to set up spock in this project."');
     expect(html).not.toContain('/llms.txt');
     expect(html).toContain('/paper.pdf');
     expect(html).toContain('/typed-tla.pdf');
   });
 
   test('serves the install guide as Markdown with npm-first commands and progressive-disclosure links', async () => {
-    const res = handle(new Request('https://spock.leostera.dev/install.md'));
+    const res = handle(new Request('https://spocklang.dev/install.md'));
     expect(res).not.toBeNull();
     expect(res!.status).toBe(200);
     expect(res!.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
@@ -90,7 +110,7 @@ describe('spock.leostera.dev worker', () => {
   });
 
   test('serves every Markdown guide with 200, empty HEAD, 405 POST, and sibling links from install.md', async () => {
-    const origin = 'https://spock.leostera.dev';
+    const origin = 'https://spocklang.dev';
     expect(GUIDE_PATHS).toEqual([
       '/install.md',
       '/syntax.md',
@@ -124,7 +144,7 @@ describe('spock.leostera.dev worker', () => {
   });
 
   test('bug_hunting.md preserves consent boundaries, the 7-step loop, proof limits, and trace instrumentation', async () => {
-    const guide = await handle(new Request('https://spock.leostera.dev/bug_hunting.md'))!.text();
+    const guide = await handle(new Request('https://spocklang.dev/bug_hunting.md'))!.text();
     expect(guide).toMatch(/wait for the answer/i);
     expect(guide).toMatch(/setup only/i);
     expect(guide).toMatch(/opt-in does not authorize production access/i);
@@ -156,7 +176,7 @@ describe('spock.leostera.dev worker', () => {
   });
 
   test('syntax.md covers core language features and authoring tooling', async () => {
-    const guide = await handle(new Request('https://spock.leostera.dev/syntax.md'))!.text();
+    const guide = await handle(new Request('https://spocklang.dev/syntax.md'))!.text();
     for (const token of ['Nat', 'exists', 'spock fmt', 'spock.toml', 'spock lsp']) {
       expect(guide).toContain(token);
     }
@@ -169,13 +189,13 @@ describe('spock.leostera.dev worker', () => {
   });
 
   test('migrate_from_tla.md and migrate_from_quint.md cover bidirectional spock migrate workflows', async () => {
-    const tla = await handle(new Request('https://spock.leostera.dev/migrate_from_tla.md'))!.text();
+    const tla = await handle(new Request('https://spocklang.dev/migrate_from_tla.md'))!.text();
     expect(tla).toContain('spock migrate');
     expect(tla).toContain('--to tla');
     expect(tla).toContain('TypeOK');
     expect(tla).toMatch(/parity|TLC/i);
 
-    const quint = await handle(new Request('https://spock.leostera.dev/migrate_from_quint.md'))!.text();
+    const quint = await handle(new Request('https://spocklang.dev/migrate_from_quint.md'))!.text();
     expect(quint).toContain('spock migrate');
     expect(quint).toContain('--to quint');
     expect(quint).toContain('Quint');
@@ -183,7 +203,7 @@ describe('spock.leostera.dev worker', () => {
   });
 
   test('migration.md preserves the 0.13->0.14 and 0.16->0.17 migration facts', async () => {
-    const guide = await handle(new Request('https://spock.leostera.dev/migration.md'))!.text();
+    const guide = await handle(new Request('https://spocklang.dev/migration.md'))!.text();
     expect(guide).toContain('# Moving from 0.16.0 to 0.17.0');
     expect(guide).toContain('fn(...) { ... }');
     const v14 = guide.indexOf('# Moving from 0.13.0 to 0.14.0');
@@ -225,7 +245,7 @@ describe('spock.leostera.dev worker', () => {
   });
 
   test('old setup prompts redirect to the read-only install guide', async () => {
-    const origin = 'https://spock.leostera.dev';
+    const origin = 'https://spocklang.dev';
     for (const method of ['GET', 'HEAD']) {
       const moved = handle(new Request(origin + '/llms.txt', { method }))!;
       expect(moved.status).toBe(308);
@@ -244,7 +264,7 @@ describe('spock.leostera.dev worker', () => {
   });
 
   test('serves the playground at /try, which may compile wasm and start a worker', async () => {
-    const res = handle(new Request('https://spock.leostera.dev/try'));
+    const res = handle(new Request('https://spocklang.dev/try'));
     expect(res!.status).toBe(200);
     const csp = res!.headers.get('content-security-policy')!;
     expect(csp).toContain("script-src 'self' 'wasm-unsafe-eval'");
@@ -259,13 +279,13 @@ describe('spock.leostera.dev worker', () => {
     // The examples' JSON can't close its script element early.
     const json = /<script type="application\/json" id="examples">([^]*?)<\/script>/.exec(html)![1]!;
     expect(JSON.parse(json)).toEqual(EXAMPLES);
-    expect(handle(new Request('https://spock.leostera.dev/try/'))!.status).toBe(301);
-    expect(handle(new Request('https://spock.leostera.dev/try/play.js'))).toBeNull();
-    expect(handle(new Request('https://spock.leostera.dev/try', { method: 'POST' }))!.status).toBe(405);
+    expect(handle(new Request('https://spocklang.dev/try/'))!.status).toBe(301);
+    expect(handle(new Request('https://spocklang.dev/try/play.js'))).toBeNull();
+    expect(handle(new Request('https://spocklang.dev/try', { method: 'POST' }))!.status).toBe(405);
   });
 
   test('the landing page links to learn, features, research, benchmarks, changelog, book, and playground', async () => {
-    const html = await handle(new Request('https://spock.leostera.dev/'))!.text();
+    const html = await handle(new Request('https://spocklang.dev/'))!.text();
     expect(html).toContain('href="/learn"');
     expect(html).toContain('href="/features"');
     expect(html).toContain('href="/research"');
@@ -276,7 +296,7 @@ describe('spock.leostera.dev worker', () => {
   });
 
   test('serves /changelog index and /changelog/:slug release blog posts with strict CSP', async () => {
-    const idx = handle(new Request('https://spock.leostera.dev/changelog'));
+    const idx = handle(new Request('https://spocklang.dev/changelog'));
     expect(idx?.status).toBe(200);
     expect(idx?.headers.get('content-security-policy')).toContain("default-src 'none'");
     const idxHtml = await idx!.text();
@@ -284,24 +304,24 @@ describe('spock.leostera.dev worker', () => {
     for (const slug of ['v0.21', 'v0.20', 'v0.19', 'v0.18', 'v0.17', 'v0.16', 'v0.15', 'v0.14', 'v0.13']) {
       expect(idxHtml).toContain(`id="${slug}"`);
       expect(idxHtml).toContain(`href="/changelog/${slug}"`);
-      const postRes = handle(new Request(`https://spock.leostera.dev/changelog/${slug}`));
+      const postRes = handle(new Request(`https://spocklang.dev/changelog/${slug}`));
       expect(postRes?.status).toBe(200);
       expect(postRes?.headers.get('content-security-policy')).toContain("default-src 'none'");
       const postHtml = await postRes!.text();
       expect(postHtml).toContain('<h1 id="post-title">');
       expect(postHtml).not.toContain('← All releases');
-      expect(handle(new Request(`https://spock.leostera.dev/changelog/${slug}/`))?.status).toBe(301);
-      expect(handle(new Request(`https://spock.leostera.dev/changelog/${slug}.0`))?.status).toBe(301);
+      expect(handle(new Request(`https://spocklang.dev/changelog/${slug}/`))?.status).toBe(301);
+      expect(handle(new Request(`https://spocklang.dev/changelog/${slug}.0`))?.status).toBe(301);
     }
 
-    const v21Html = await handle(new Request('https://spock.leostera.dev/changelog/v0.21'))!.text();
+    const v21Html = await handle(new Request('https://spocklang.dev/changelog/v0.21'))!.text();
     expect(v21Html).toContain('<h1 id="post-title">Who broke the contract?</h1>');
-    expect(v21Html).toContain('https://spock.leostera.dev/og/v0.21.png');
+    expect(v21Html).toContain('https://spocklang.dev/og/v0.21.png');
     expect(v21Html).toContain('compare/v0.20.0...v0.21.0');
     expect(v21Html).toContain('debit(2, 1)');
     expect(v21Html).not.toContain('\u0000SLOT');
 
-    const v20Html = await handle(new Request('https://spock.leostera.dev/changelog/v0.20'))!.text();
+    const v20Html = await handle(new Request('https://spocklang.dev/changelog/v0.20'))!.text();
     expect(v20Html).toContain('<h1 id="post-title">What if both sides break their promises?</h1>');
     expect(idxHtml).toContain('Catch the moment your client and server both break their promises');
     expect(v20Html).not.toContain('\u0000SLOT');
@@ -332,7 +352,7 @@ describe('spock.leostera.dev worker', () => {
       'TypeOK',
     ]) expect(v20Html).toContain(needle);
 
-    const v19Html = await handle(new Request('https://spock.leostera.dev/changelog/v0.19'))!.text();
+    const v19Html = await handle(new Request('https://spocklang.dev/changelog/v0.19'))!.text();
     for (const needle of [
       'CDCL(T)',
       'proof certificates',
@@ -350,7 +370,7 @@ describe('spock.leostera.dev worker', () => {
     expect(v19Html.toLowerCase()).not.toContain('spock cloud');
     expect(v19Html.toLowerCase()).not.toContain('p2p mesh');
 
-    const v16Html = await handle(new Request('https://spock.leostera.dev/changelog/v0.16'))!.text();
+    const v16Html = await handle(new Request('https://spocklang.dev/changelog/v0.16'))!.text();
     expect(v16Html).toContain(
       '<h1 id="post-title">Faster Metal search, automatic state reduction, and better spec composition</h1>',
     );
@@ -377,14 +397,14 @@ describe('spock.leostera.dev worker', () => {
       '--exact',
     ]) expect(v16Html).toContain(needle);
 
-    expect(handle(new Request('https://spock.leostera.dev/changelog/'))?.status).toBe(301);
-    expect(handle(new Request('https://spock.leostera.dev/changelog', { method: 'POST' }))?.status).toBe(405);
-    expect(handle(new Request('https://spock.leostera.dev/changelog/v0.16', { method: 'POST' }))?.status).toBe(405);
-    expect(handle(new Request('https://spock.leostera.dev/changelog/v9.99'))?.status).toBe(404);
+    expect(handle(new Request('https://spocklang.dev/changelog/'))?.status).toBe(301);
+    expect(handle(new Request('https://spocklang.dev/changelog', { method: 'POST' }))?.status).toBe(405);
+    expect(handle(new Request('https://spocklang.dev/changelog/v0.16', { method: 'POST' }))?.status).toBe(405);
+    expect(handle(new Request('https://spocklang.dev/changelog/v9.99'))?.status).toBe(404);
   });
 
   test('serves /learn hub with strict CSP, playground, guide, and /compare links', async () => {
-    const res = handle(new Request('https://spock.leostera.dev/learn'));
+    const res = handle(new Request('https://spocklang.dev/learn'));
     expect(res?.status).toBe(200);
     expect(res?.headers.get('content-security-policy')).toContain("default-src 'none'");
     const html = await res!.text();
@@ -402,12 +422,12 @@ describe('spock.leostera.dev worker', () => {
     expect(html).toContain('href="/compare/tla"');
     expect(html).toContain('href="/compare/quint"');
     expect(html).toContain('href="/compare/lemmascript"');
-    expect(handle(new Request('https://spock.leostera.dev/learn/'))?.status).toBe(301);
-    expect(handle(new Request('https://spock.leostera.dev/learn', { method: 'POST' }))?.status).toBe(405);
+    expect(handle(new Request('https://spocklang.dev/learn/'))?.status).toBe(301);
+    expect(handle(new Request('https://spocklang.dev/learn', { method: 'POST' }))?.status).toBe(405);
   });
 
   test('serves /benchmarks with strict CSP and unified rubric x engine matrix', async () => {
-    const res = handle(new Request('https://spock.leostera.dev/benchmarks'));
+    const res = handle(new Request('https://spocklang.dev/benchmarks'));
     expect(res?.status).toBe(200);
     expect(res?.headers.get('content-security-policy')).toContain("default-src 'none'");
     const html = await res!.text();
@@ -421,18 +441,18 @@ describe('spock.leostera.dev worker', () => {
     expect(html).not.toContain('Back to spock');
     expect(html).toContain('umatrix-row');
     expect(html).toContain('158 Real-Specs Arena');
-    const deep = handle(new Request('https://spock.leostera.dev/benchmarks/arena-158-auto'));
+    const deep = handle(new Request('https://spocklang.dev/benchmarks/arena-158-auto'));
     expect(deep?.status).toBe(200);
     expect(await deep!.text()).toContain('aria-expanded="true"');
-    expect(handle(new Request('https://spock.leostera.dev/benchmarks/'))?.status).toBe(301);
-    expect(handle(new Request('https://spock.leostera.dev/benchmarks', { method: 'POST' }))?.status).toBe(405);
+    expect(handle(new Request('https://spocklang.dev/benchmarks/'))?.status).toBe(301);
+    expect(handle(new Request('https://spocklang.dev/benchmarks', { method: 'POST' }))?.status).toBe(405);
   });
 
   test('skips /bughunt route and enforces identical shared topbar across every page including /try and /book', async () => {
-    expect(handle(new Request('https://spock.leostera.dev/bughunt'))).toBeNull();
+    expect(handle(new Request('https://spocklang.dev/bughunt'))).toBeNull();
     const routes = ['/', '/try', '/learn', '/features', '/benchmarks', '/research', '/changelog', '/compare', '/book'];
     for (const route of routes) {
-      const res = handle(new Request(`https://spock.leostera.dev${route}`));
+      const res = handle(new Request(`https://spocklang.dev${route}`));
       expect(res?.status).toBe(200);
       const html = await res!.text();
       expect(html).toContain('<header class="topbar">');
@@ -453,18 +473,18 @@ describe('spock.leostera.dev worker', () => {
       ['/compare/quint', 'Spock vs Quint'],
       ['/compare/lemmascript', 'Spock vs LemmaScript'],
     ] as const) {
-      const res = handle(new Request(`https://spock.leostera.dev${route}`));
+      const res = handle(new Request(`https://spocklang.dev${route}`));
       expect(res?.status).toBe(200);
       expect(res?.headers.get('content-security-policy')).toContain("default-src 'none'");
       const html = await res!.text();
       expect(html).toContain(needle);
-      expect(handle(new Request(`https://spock.leostera.dev${route}/`))?.status).toBe(301);
-      expect(handle(new Request(`https://spock.leostera.dev${route}`, { method: 'POST' }))?.status).toBe(405);
+      expect(handle(new Request(`https://spocklang.dev${route}/`))?.status).toBe(301);
+      expect(handle(new Request(`https://spocklang.dev${route}`, { method: 'POST' }))?.status).toBe(405);
     }
-    expect(handle(new Request('https://spock.leostera.dev/compare/tlaplus'))?.status).toBe(301);
-    expect(handle(new Request('https://spock.leostera.dev/compare/tlc'))?.status).toBe(301);
+    expect(handle(new Request('https://spocklang.dev/compare/tlaplus'))?.status).toBe(301);
+    expect(handle(new Request('https://spocklang.dev/compare/tlc'))?.status).toBe(301);
 
-    const tlaHtml = await handle(new Request('https://spock.leostera.dev/compare/tla'))!.text();
+    const tlaHtml = await handle(new Request('https://spocklang.dev/compare/tla'))!.text();
     for (const needle of [
       'guarantees',
       '-+-&gt;',
@@ -478,14 +498,14 @@ describe('spock.leostera.dev worker', () => {
       'TemporalOps.lean',
     ]) expect(tlaHtml).toContain(needle);
 
-    const quintHtml = await handle(new Request('https://spock.leostera.dev/compare/quint'))!.text();
+    const quintHtml = await handle(new Request('https://spocklang.dev/compare/quint'))!.text();
     for (const needle of ['guarantees', 'exists_var', 'forall_var', '74 theorems', 'TemporalOps.lean']) {
       expect(quintHtml).toContain(needle);
     }
   });
 
   test('serves /research with strict CSP, companion papers, BibTeX, and Lean 4 index', async () => {
-    const res = handle(new Request('https://spock.leostera.dev/research'));
+    const res = handle(new Request('https://spocklang.dev/research'));
     expect(res?.status).toBe(200);
     expect(res?.headers.get('content-security-policy')).toContain("default-src 'none'");
     const html = await res!.text();
@@ -497,12 +517,12 @@ describe('spock.leostera.dev worker', () => {
     expect(html).toContain('COI.lean');
     expect(html).toContain('POR.lean');
     expect(html).toContain('Probability.lean');
-    expect(handle(new Request('https://spock.leostera.dev/research/'))?.status).toBe(301);
-    expect(handle(new Request('https://spock.leostera.dev/research', { method: 'POST' }))?.status).toBe(405);
+    expect(handle(new Request('https://spocklang.dev/research/'))?.status).toBe(301);
+    expect(handle(new Request('https://spocklang.dev/research', { method: 'POST' }))?.status).toBe(405);
   });
 
   test('serves /features with strict CSP and all Spock logics and engines', async () => {
-    const res = handle(new Request('https://spock.leostera.dev/features'));
+    const res = handle(new Request('https://spocklang.dev/features'));
     expect(res?.status).toBe(200);
     expect(res?.headers.get('content-security-policy')).toContain("default-src 'none'");
     const html = await res!.text();
@@ -533,12 +553,12 @@ describe('spock.leostera.dev worker', () => {
     expect(html).toContain('<span class="feat-num">01</span>');
     expect(html).toContain('<span class="feat-num">10</span>');
     expect(html).toContain('<span class="feat-num">11</span>');
-    expect(handle(new Request('https://spock.leostera.dev/features/'))?.status).toBe(301);
-    expect(handle(new Request('https://spock.leostera.dev/features', { method: 'POST' }))?.status).toBe(405);
+    expect(handle(new Request('https://spocklang.dev/features/'))?.status).toBe(301);
+    expect(handle(new Request('https://spocklang.dev/features', { method: 'POST' }))?.status).toBe(405);
   });
 
   test('release example links lead to source files and book chapters, not playground inputs', async () => {
-    const origin = 'https://spock.leostera.dev';
+    const origin = 'https://spocklang.dev';
     const repo = 'https://github.com/leostera/spock';
     const html = await handle(new Request(`${origin}/features`))!.text();
     const guide = await handle(new Request(`${origin}/install.md`))!.text();
@@ -575,7 +595,7 @@ describe('spock.leostera.dev worker', () => {
   test('all pages share consistent shell, prose column width, strict CSP, and defined CSS tokens', async () => {
     const pages = ['/', '/learn', '/features', '/research', '/benchmarks', '/benchmarks/arena-158-auto', '/compare', '/changelog', '/changelog/v0.21', '/changelog/v0.20', '/changelog/v0.19', '/changelog/v0.18', '/changelog/v0.17', '/changelog/v0.16'];
     for (const path of pages) {
-      const res = handle(new Request(`https://spock.leostera.dev${path}`));
+      const res = handle(new Request(`https://spocklang.dev${path}`));
       expect(res?.status).toBe(200);
       expect(res?.headers.get('content-security-policy')).toContain("default-src 'none'");
       const html = await res!.text();
@@ -586,7 +606,7 @@ describe('spock.leostera.dev worker', () => {
       expect(html).not.toMatch(/ style=/);
     }
     for (const prosePath of ['/research', '/changelog', '/changelog/v0.21', '/changelog/v0.20', '/changelog/v0.19', '/changelog/v0.18', '/changelog/v0.17', '/changelog/v0.16']) {
-      const html = await handle(new Request(`https://spock.leostera.dev${prosePath}`))!.text();
+      const html = await handle(new Request(`https://spocklang.dev${prosePath}`))!.text();
       expect(html).toContain('class="container col-prose"');
     }
     const css = readFileSync(resolve(import.meta.dir, '../public/site.css'), 'utf8');
@@ -596,10 +616,10 @@ describe('spock.leostera.dev worker', () => {
   });
 
   test('rejects POST with 405 and delegates static assets to ASSETS', () => {
-    const post = handle(new Request('https://spock.leostera.dev/', { method: 'POST' }));
+    const post = handle(new Request('https://spocklang.dev/', { method: 'POST' }));
     expect(post?.status).toBe(405);
-    expect(handle(new Request('https://spock.leostera.dev/site.css'))).toBeNull();
-    expect(handle(new Request('https://spock.leostera.dev/install.sh'))).toBeNull();
+    expect(handle(new Request('https://spocklang.dev/site.css'))).toBeNull();
+    expect(handle(new Request('https://spocklang.dev/install.sh'))).toBeNull();
   });
 
   test('install.sh checks SHA256SUMS.txt and targets leostera/spock', () => {
@@ -623,7 +643,7 @@ describe('spock.leostera.dev worker', () => {
       ['/book/2-forks-in-the-road', ['<span class="k">action</span>', '<span class="k">require</span>', '<span class="t">DeskLamp</span>', '<span class="n">0</span>']],
     ];
     for (const [path, needles] of cases) {
-      const res = handle(new Request(`https://spock.leostera.dev${path}`));
+      const res = handle(new Request(`https://spocklang.dev${path}`));
       expect(res?.status).toBe(200);
       const html = await res!.text();
       for (const needle of needles) {
@@ -633,8 +653,8 @@ describe('spock.leostera.dev worker', () => {
   });
 
   test('the homepage and checker table show one best time per tool and model', async () => {
-    const html = await handle(new Request('https://spock.leostera.dev/'))!.text();
-    const details = await handle(new Request('https://spock.leostera.dev/benchmarks'))!.text();
+    const html = await handle(new Request('https://spocklang.dev/'))!.text();
+    const details = await handle(new Request('https://spocklang.dev/benchmarks'))!.text();
     expect(html).toContain('Best time per tool');
     expect(details).toContain('Apple M1 Ultra');
     expect(details).toContain('<th>sTLA+</th>');
@@ -712,7 +732,7 @@ describe('spock.leostera.dev worker', () => {
   });
 
   test('landing hero benchmark replay runs 1:1 for 4s then time-warps remaining work into 2s', async () => {
-    const html = await handle(new Request('https://spock.leostera.dev/'))!.text();
+    const html = await handle(new Request('https://spocklang.dev/'))!.text();
     expect(html).toContain('data-bench-warp');
     const js = readFileSync(resolve(import.meta.dir, '../public/site.js'), 'utf8');
     const fnMatch = js.match(/const HERO_REALTIME_SECS[\s\S]*?function benchSimState[\s\S]*?\n\}/);

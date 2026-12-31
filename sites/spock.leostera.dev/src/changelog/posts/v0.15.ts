@@ -10,7 +10,7 @@ export const V0_15: ReleasePost = {
   title: 'Fixing the npm wrapper fork loop and complete release archives',
   summary:
     'A focused maintenance release that fixes recursive self-invocation in the npm spock-cli wrapper, switches vitest-spock to path-only binary lookup, and ensures every platform archive is published intact.',
-  ogImage: 'https://spock.leostera.dev/og/v0.15.png',
+  ogImage: 'https://spocklang.dev/og/v0.15.png',
   intro: [
     'Spock 0.15.0 is a packaging and reliability release with no language or CLI behavior changes. It fixes a nasty process-spawning loop when running Spock through npm and makes sure every platform gets complete prebuilt archives on GitHub.',
   ],

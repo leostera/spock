@@ -1,5 +1,5 @@
 /**
- * Shared AlloyKit-inspired page layout & UI components for spock.leostera.dev.
+ * Shared AlloyKit-inspired page layout & UI components for spocklang.dev.
  *
  * Every page imports these primitives (plus `pageShell`, `topbar`, `siteFooter` from `./ui.ts`)
  * so container widths, vertical rhythm, page headers, pill toolbars, stat strips, and tables

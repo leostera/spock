@@ -12,7 +12,7 @@ const args = Object.fromEntries(process.argv.slice(2).reduce((a, x, i, all) => (
 const pwPath = process.env.PLAYWRIGHT_CORE || createRequire(join(process.cwd(), "noop.js")).resolve("playwright-core");
 const pwm = await import(pathToFileURL(pwPath).href);
 const pw = pwm.default ?? pwm;
-const URL0 = args.url || "https://spock.leostera.dev/try";
+const URL0 = args.url || "https://spocklang.dev/try";
 const b64u = (buf) => Buffer.from(buf).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const spec = (tag) => `// ${tag}\nstruct State { x: 0..=3 }\nimpl State {\n    action init() -> State { State { x: 0 } }\n    action step(self) -> State { require self.x < 3; Self { x: self.x + 1 } }\n    fn inv(self) -> Bool { self.x < 3 }\n}\nmodel m { init = State::init; next = State::step; invariants = [State::inv]; }\n`;
 const link = (tag) => `${URL0}#file=spec.spock&spec=d${b64u(deflateRawSync(Buffer.from(spec(tag)), { level: 9 }))}`;

@@ -10,13 +10,13 @@ export const V0_20: ReleasePost = {
   title: 'What if both sides break their promises?',
   summary:
     'Catch the moment your client and server both break their promises — and check that your implementation follows its design.',
-  ogImage: 'https://spock.leostera.dev/og/v0.20.png',
+  ogImage: 'https://spocklang.dev/og/v0.20.png',
   intro: [
     'A client promises to send valid requests, as long as the server replies correctly. The server promises to reply correctly, as long as the client sends valid requests. That sounds reasonable — until both break their promises at once, and each gets to blame the other.',
     'Spock 0.20.0 helps you check these relationships directly. You can catch contracts that fail together, check that a detailed implementation follows a simpler design, and keep the extra variables needed for that proof out of your implementation’s state. Let’s start with the smallest example of the blame game.',
     'Already on 0.19.0? Run `spock upgrade`. For a fresh install:',
   ],
-  installCmd: 'curl -fsSL https://spock.leostera.dev/install.sh | sh',
+  installCmd: 'curl -fsSL https://spocklang.dev/install.sh | sh',
   sections: [
     {
       id: 'guarantees',
@@ -290,7 +290,7 @@ $ spock migrate Promises.tla Promises.cfg -o promises_roundtrip.spock`,
 $ spock upgrade
 
 # Shell installer
-$ curl -fsSL https://spock.leostera.dev/install.sh | sh
+$ curl -fsSL https://spocklang.dev/install.sh | sh
 
 # Cargo
 $ cargo install --locked spock-cli --version 0.20.0

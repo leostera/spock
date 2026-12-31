@@ -8,7 +8,7 @@ authors:
     email: leandro@ostera.io
     affiliation: Cloudflare
 repository-code: "https://github.com/leostera/spock"
-url: "https://spock.leostera.dev"
+url: "https://spocklang.dev"
 license: MIT
 version: "0.21.0"
 date-released: "2026-12-28"
@@ -30,7 +30,7 @@ preferred-citation:
       affiliation: Cloudflare
   year: 2026
   month: 12
-  url: "https://spock.leostera.dev/paper.pdf"
+  url: "https://spocklang.dev/paper.pdf"
 references:
   - type: report
     title: "Typed Temporal Logic of Actions"
@@ -41,4 +41,4 @@ references:
         affiliation: Cloudflare
     year: 2026
     month: 12
-    url: "https://spock.leostera.dev/typed-tla.pdf"
+    url: "https://spocklang.dev/typed-tla.pdf"

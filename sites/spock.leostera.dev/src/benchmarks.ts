@@ -903,8 +903,8 @@ export function benchmarksPage(openSlug?: string): string {
     active: 'benchmarks',
     title: effectiveOpen ? `Benchmarks · ${effectiveOpen} — spock` : 'Benchmarks — spock',
     ogUrl: effectiveOpen
-      ? `https://spock.leostera.dev/benchmarks/${effectiveOpen}`
-      : 'https://spock.leostera.dev/benchmarks',
+      ? `https://spocklang.dev/benchmarks/${effectiveOpen}`
+      : 'https://spocklang.dev/benchmarks',
     description:
       `Model checking benchmarks for Spock v${MATRIX.version}, sTLA+, warpspec, manyan, everystate, TLC and Quint, plus earlier Metal GPU and 158-spec arena results.`,
     body,

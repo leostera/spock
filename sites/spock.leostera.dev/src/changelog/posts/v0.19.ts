@@ -10,13 +10,13 @@ export const V0_19: ReleasePost = {
   title: 'Model-checking Actors',
   summary:
     'Spock 0.19.0 brings first-class actor syntax for distributed protocols — with configurable mailbox semantics and declarative network faults — alongside a built-in pure-Rust SMT solver (zero external Z3 install), Apple Silicon Metal GPU liveness checking, 33% lower CPU memory backed by 46 Lean 4 proofs, two-way TLA+/Quint export, atomic spock upgrade, and stricter trace validation.',
-  ogImage: 'https://spock.leostera.dev/og/v0.19.png',
+  ogImage: 'https://spocklang.dev/og/v0.19.png',
   intro: [
     'When you model a distributed protocol in a state-machine language, half the file is usually plumbing: a per-process map for every role, a hand-rolled message bag, and a sprawling `next` dispatcher before you even get to the algorithm. Spock 0.19.0 makes actors a first-class part of the language — letting you write `actor`, `receive`, `send`, and `send_all` directly, then swap transport semantics and network faults (`drop`, `duplicate`, `reorder`, `crash`) per `model` without rewriting your protocol.',
     'The rest of 0.19.0 makes every verification workflow self-contained and sharper: **`spock prove`** and **`spock check --symbolic`** now run on a built-in pure-Rust SMT solver with zero external `z3` install, Apple Silicon GPUs check full **LTL liveness and fairness**, tighter type-directed packing cuts peak RAM by **33%** on Slush while opt-in **`--auto-symmetry`** collapses symmetric state spaces — every optimization formally proved sound in **46 Lean 4 theorems** (`0 sorry`). Rounding out the release are two-way `.spock` ↔ TLA+/Quint export, SHA-256 verified **`spock upgrade`**, stricter trace validation gates and witness generation, in-process **`runtime = bunkerd`**, zero-dependency C/C++/Zig SDKs, an interactive MCP REPL, and multi-file `TraceSession` support in `spock_wasm`.',
     'If you already have Spock installed, you can upgrade to 0.19.0 with:',
   ],
-  installCmd: 'curl -fsSL https://spock.leostera.dev/install.sh | sh',
+  installCmd: 'curl -fsSL https://spocklang.dev/install.sh | sh',
   sections: [
     {
       id: 'actors',
@@ -224,7 +224,7 @@ $ spock trace gen spec/ledger.spock --goal State::settled --inputs-only`,
           kind: 'code',
           lang: 'terminal',
           code: `# Shell installer
-$ curl -fsSL https://spock.leostera.dev/install.sh | sh
+$ curl -fsSL https://spocklang.dev/install.sh | sh
 
 # Once on 0.19.0+, upgrade directly from the CLI
 $ spock upgrade

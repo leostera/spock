@@ -35,8 +35,8 @@ pub struct CloudArgs {
 enum CloudCommand {
     /// Sign in to Spock Cloud in your browser (device-code flow) and save a scoped CLI token.
     Login {
-        /// Spock Cloud base URL (defaults to `https://spock-cloud.leostera.dev` or saved endpoint).
-        #[arg(default_value = "https://spock-cloud.leostera.dev")]
+        /// Spock Cloud base URL (defaults to `https://cloud.spocklang.dev` or saved endpoint).
+        #[arg(default_value = "https://cloud.spocklang.dev")]
         url: String,
         /// Custom device label shown in Settings -> Personal Tokens.
         #[arg(long, value_name = "NAME")]
@@ -1222,7 +1222,7 @@ fn run_join(
         None => saved
             .as_ref()
             .map(|c| c.endpoint.clone())
-            .unwrap_or_else(|| "https://spock-cloud.leostera.dev".to_owned()),
+            .unwrap_or_else(|| "https://cloud.spocklang.dev".to_owned()),
     };
     let bearer = token
         .or_else(|| std::env::var("SPOCK_CLOUD_TOKEN").ok().filter(|s| !s.trim().is_empty()))
@@ -4015,6 +4015,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cloud_login_defaults_to_spocklang_and_accepts_legacy_endpoint() {
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct CloudCli {
+            #[command(flatten)]
+            args: CloudArgs,
+        }
+
+        let cli = CloudCli::try_parse_from(["cloud", "login"]).unwrap();
+        let CloudCommand::Login { url, .. } = cli.args.command else {
+            panic!("expected cloud login");
+        };
+        assert_eq!(url, "https://cloud.spocklang.dev");
+        assert_eq!(normalize_endpoint(&url).unwrap(), url);
+
+        let legacy = "https://spock-cloud.leostera.dev";
+        let cli = CloudCli::try_parse_from(["cloud", "login", legacy]).unwrap();
+        let CloudCommand::Login { url, .. } = cli.args.command else {
+            panic!("expected cloud login");
+        };
+        assert_eq!(normalize_endpoint(&url).unwrap(), legacy);
+    }
+
+    #[test]
     fn bundle_tar_filters_secrets_and_is_deterministic() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path();
@@ -4105,6 +4130,13 @@ mod tests {
 
     #[test]
     fn verification_url_validation_enforces_exact_origin_and_blocks_injection() {
+        assert!(
+            validate_verification_url(
+                "https://cloud.spocklang.dev/cli/login?code=ABCD-1234",
+                "https://cloud.spocklang.dev",
+            )
+            .is_ok()
+        );
         assert!(
             validate_verification_url(
                 "https://spock-cloud.leostera.dev/cli/login?code=ABCD-1234",

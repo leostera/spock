@@ -21,13 +21,13 @@ npx spock-cli@latest check spec.spock
 Or install the standalone prebuilt binary (verifies SHA-256 against the release's `SHA256SUMS.txt` and installs to `~/.local/bin`; re-running upgrades):
 
 ```sh
-curl -fsSL https://spock.leostera.dev/install.sh | sh
+curl -fsSL https://spocklang.dev/install.sh | sh
 ```
 
 For NVIDIA GPUs on Linux x64 or arm64 (requires glibc, the NVIDIA driver, and `clang++` with NVPTX support; the default Linux installer and npm package ship static musl CPU builds):
 
 ```sh
-curl -fsSL https://spock.leostera.dev/install.sh | SPOCK_CUDA=1 sh
+curl -fsSL https://spocklang.dev/install.sh | SPOCK_CUDA=1 sh
 "$HOME/.local/bin/spock" check spec/protocol.spock --gpu --no-cache
 ```
 
@@ -134,4 +134,4 @@ If the user wants setup only, stop after confirming installation and explaining 
 - [daemon.md](daemon.md) — Running and maintaining the local `spock daemon`
 - [bug_hunting.md](bug_hunting.md) — Spec-driven bug-hunting playbook (`mode = dst`, `mode = drive`, traces, and proofs)
 - [migration.md](migration.md) — Upgrading existing Spock specs across language releases
-- [Examples](https://github.com/leostera/spock/tree/main/examples) · [Book (draft)](https://spock.leostera.dev/book) · [Browser Playground](https://spock.leostera.dev/try)
+- [Examples](https://github.com/leostera/spock/tree/main/examples) · [Book (draft)](https://spocklang.dev/book) · [Browser Playground](https://spocklang.dev/try)

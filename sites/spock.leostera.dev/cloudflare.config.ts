@@ -3,7 +3,7 @@ import { bindings, defineConfig } from 'cf/config';
 import * as entrypoint from './src/worker.ts' with { type: 'cf-worker' };
 
 /**
- * The spock website, served only on spock.leostera.dev: the page, the playground at /try, the
+ * The spock website, served only on spocklang.dev: the page, the playground at /try, the
  * Markdown guides at /install.md and sibling /*.md routes, and the rest from static assets.
  */
 export default defineConfig(({ mode }) => {
@@ -32,7 +32,7 @@ export default defineConfig(({ mode }) => {
           '/book/*',
         ],
       },
-      domains: local ? [] : ['spock.leostera.dev'],
+      domains: local ? [] : ['spocklang.dev', 'www.spocklang.dev'],
       workersDev: false,
       previewUrls: false,
       env: {

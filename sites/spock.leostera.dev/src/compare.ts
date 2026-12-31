@@ -22,8 +22,8 @@ function shell(opts: {
 
   const url =
     opts.slug === 'index'
-      ? 'https://spock.leostera.dev/compare'
-      : `https://spock.leostera.dev/compare/${opts.slug}`;
+      ? 'https://spocklang.dev/compare'
+      : `https://spocklang.dev/compare/${opts.slug}`;
   return pageShell({
     active: 'learn',
     title: `${opts.title} — spock`,

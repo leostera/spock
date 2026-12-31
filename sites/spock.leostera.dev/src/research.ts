@@ -36,7 +36,7 @@ export const RESEARCH_PAPERS: readonly ResearchPaper[] = [
   institution = {Cloudflare},
   year        = {2026},
   month       = dec,
-  url         = {https://spock.leostera.dev/typed-tla.pdf}
+  url         = {https://spocklang.dev/typed-tla.pdf}
 }`,
   },
   {
@@ -57,7 +57,7 @@ export const RESEARCH_PAPERS: readonly ResearchPaper[] = [
   institution = {Cloudflare},
   year        = {2026},
   month       = dec,
-  url         = {https://spock.leostera.dev/paper.pdf}
+  url         = {https://spocklang.dev/paper.pdf}
 }`,
   },
 ];
@@ -198,7 +198,7 @@ export function researchPage(): string {
   return pageShell({
     active: 'research',
     title: 'Research — spock',
-    ogUrl: 'https://spock.leostera.dev/research',
+    ogUrl: 'https://spocklang.dev/research',
     description:
       'Technical reports, companion papers, BibTeX citations, and Lean 4 formal proofs behind spock and Typed TLA.',
     body: [

@@ -56,7 +56,7 @@ export function NodesView({
   const [error, setError] = useState<string | null>(null);
 
   const origin =
-    typeof window !== "undefined" ? window.location.origin : "https://spock-cloud.leostera.dev";
+    typeof window !== "undefined" ? window.location.origin : "https://cloud.spocklang.dev";
 
   const loadNodes = useCallback(async () => {
     try {

@@ -39,7 +39,7 @@ export function playground(): string {
 <meta property="og:title" content="spock playground">
 <meta property="og:description" content="Model check a spock spec in your browser.">
 <meta property="og:type" content="website">
-<meta property="og:url" content="https://spock.leostera.dev/try">
+<meta property="og:url" content="https://spocklang.dev/try">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="preload" href="/fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/site.css">

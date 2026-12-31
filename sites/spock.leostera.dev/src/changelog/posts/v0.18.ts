@@ -10,13 +10,13 @@ export const V0_18: ReleasePost = {
   title: 'Closing the loop on formal verification with agents',
   summary:
     'Spock 0.18.0 lets you and your coding agents close the verification loop end to end: test real production code deterministically (spock test), drive checks and proofs over spock mcp and a warm spock daemon, catch spec bugs early (spock lint), migrate TLA+ and Quint specs (spock migrate), check 158 real specs faster than any exact TLA+ checker, and explore safely without OOMing your laptop.',
-  ogImage: 'https://spock.leostera.dev/og/v0.18.png',
+  ogImage: 'https://spocklang.dev/og/v0.18.png',
   intro: [
     'Formal specs are usually disconnected from the code you ship: a model passes in isolation, and then you — or your coding agent — are left hoping the implementation actually matches it. This release closes that loop. You can now check a design in milliseconds, catch modeling mistakes early, test your real production code against the spec under injected faults, and let coding agents drive every step directly.',
     'Everything in 0.18 is built to keep that loop tight enough to use on every change: deterministic simulation testing (`spock test`), a 16-tool MCP server backed by a warm local daemon (`spock mcp` + `spock daemon`), spec linting (`spock lint`), automatic TLA+ and Quint migration (`spock migrate`), **#1 exact-state speed** across all 158 real-world specs of the TLA+ Arena (**21.33 s** multi-core / **89.23 s** single-core), and automatic host OOM protection so an unbounded model never freezes your machine.',
     'If you already have Spock installed, you can upgrade to 0.18.0 with:',
   ],
-  installCmd: 'curl -fsSL https://spock.leostera.dev/install.sh | sh',
+  installCmd: 'curl -fsSL https://spocklang.dev/install.sh | sh',
   sections: [
     {
       id: 'wasi-dst',
@@ -199,7 +199,7 @@ $ spock check two_phase.spock --exact`,
           kind: 'code',
           lang: 'terminal',
           code: `# Shell installer
-$ curl -fsSL https://spock.leostera.dev/install.sh | sh
+$ curl -fsSL https://spocklang.dev/install.sh | sh
 
 # Cargo
 $ cargo install --locked spock-cli --version 0.18.0

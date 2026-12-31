@@ -202,7 +202,7 @@ export function bookCover(): string {
 
   <footer class="colophon">
     <p><a href="/book/${CHAPTERS[0]!.slug}">Go to Chapter 1 →</a></p>
-    <p class="quiet-controls"><a href="/">spock.leostera.dev</a></p>
+    <p class="quiet-controls"><a href="/">spocklang.dev</a></p>
   </footer>
 </article>`;
 

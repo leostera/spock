@@ -27,7 +27,7 @@ const shapes = {
   seq_concat: (n) => wrap(`([0]${" ++ [1]".repeat(n)}).len() > 0`),
 };
 const browser = await pw[only].launch({ headless: true });
-console.log(`== ${only} ${browser.version()} (cold: a fresh page for every cell) ${process.env.TRY_URL || "https://spock.leostera.dev/try"}`);
+console.log(`== ${only} ${browser.version()} (cold: a fresh page for every cell) ${process.env.TRY_URL || "https://spocklang.dev/try"}`);
 const pick = process.argv[4] ? process.argv[4].split(",") : Object.keys(shapes);
 for (const [name, make] of Object.entries(shapes).filter(([k]) => pick.includes(k))) {
   const cells = [];
@@ -35,7 +35,7 @@ for (const [name, make] of Object.entries(shapes).filter(([k]) => pick.includes(
     const context = await browser.newContext();
     const page = await context.newPage();
     page.on("dialog", (d) => d.accept());
-    await page.goto(process.env.TRY_URL || "https://spock.leostera.dev/try");
+    await page.goto(process.env.TRY_URL || "https://spocklang.dev/try");
     await page.waitForFunction(() => /Ready/.test(document.getElementById("status").textContent), null, { timeout: 30000 });
     await page.evaluate((t) => { const s = document.getElementById("source"); s.value = t; s.dispatchEvent(new Event("input")); }, make(n));
     await page.waitForTimeout(300);

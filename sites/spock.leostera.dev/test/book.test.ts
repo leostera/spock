@@ -57,7 +57,7 @@ describe('The Little Checker — structure and routing', () => {
   });
 
   test('landing page links to /book', async () => {
-    const res = handle(new Request('https://spock.leostera.dev/'));
+    const res = handle(new Request('https://spocklang.dev/'));
     expect(res?.status).toBe(200);
     const html = await res!.text();
     expect(html).toContain('href="/book"');
@@ -65,7 +65,7 @@ describe('The Little Checker — structure and routing', () => {
   });
 
   test('GET /book serves the cover, Preface for humans + agents, and all 12 chapters with strict CSP', async () => {
-    const res = handle(new Request('https://spock.leostera.dev/book'));
+    const res = handle(new Request('https://spocklang.dev/book'));
     expect(res).not.toBeNull();
     expect(res!.status).toBe(200);
     expect(res!.headers.get('content-type')).toContain('text/html');
@@ -92,7 +92,7 @@ describe('The Little Checker — structure and routing', () => {
 
   test('GET /book/:slug serves every chapter cleanly as readable Socratic Q&A', async () => {
     for (const ch of CHAPTERS) {
-      const res = handle(new Request(`https://spock.leostera.dev/book/${ch.slug}`));
+      const res = handle(new Request(`https://spocklang.dev/book/${ch.slug}`));
       expect(res?.status).toBe(200);
       const html = await res!.text();
       expect(html).toContain(`<h1 class="chapter-title">${ch.number}. ${ch.title}</h1>`);
@@ -111,24 +111,24 @@ describe('The Little Checker — structure and routing', () => {
       }
     }
 
-    const slashRedirect = handle(new Request('https://spock.leostera.dev/book/'));
+    const slashRedirect = handle(new Request('https://spocklang.dev/book/'));
     expect(slashRedirect?.status).toBe(301);
     expect(slashRedirect?.headers.get('location')).toBe('/book');
 
     const chSlashRedirect = handle(
-      new Request(`https://spock.leostera.dev/book/${CHAPTERS[0]!.slug}/`),
+      new Request(`https://spocklang.dev/book/${CHAPTERS[0]!.slug}/`),
     );
     expect(chSlashRedirect?.status).toBe(301);
     expect(chSlashRedirect?.headers.get('location')).toBe(`/book/${CHAPTERS[0]!.slug}`);
 
-    const missing = handle(new Request('https://spock.leostera.dev/book/no-such-chapter'));
+    const missing = handle(new Request('https://spocklang.dev/book/no-such-chapter'));
     expect(missing?.status).toBe(404);
 
-    const post = handle(new Request('https://spock.leostera.dev/book', { method: 'POST' }));
+    const post = handle(new Request('https://spocklang.dev/book', { method: 'POST' }));
     expect(post?.status).toBe(405);
 
-    expect(handle(new Request('https://spock.leostera.dev/book.css'))).toBeNull();
-    expect(handle(new Request('https://spock.leostera.dev/book.js'))).toBeNull();
+    expect(handle(new Request('https://spocklang.dev/book.css'))).toBeNull();
+    expect(handle(new Request('https://spocklang.dev/book.js'))).toBeNull();
   });
 });
 
