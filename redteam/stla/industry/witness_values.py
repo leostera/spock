@@ -11,10 +11,10 @@ import re
 
 if __package__:
     from .pluscal_frames import DEFAULT, frames
-    from .witness_constants import _module_body, atom_unions, conditional_fields, configuration_text, domain_only_member, message_shapes, named_literal
+    from .witness_constants import _module_body, atom_unions, conditional_fields, configuration_text, domain_only_member, literal_overrides, message_shapes, named_literal
 else:
     from pluscal_frames import DEFAULT, frames
-    from witness_constants import _module_body, atom_unions, conditional_fields, configuration_text, domain_only_member, message_shapes, named_literal
+    from witness_constants import _module_body, atom_unions, conditional_fields, configuration_text, domain_only_member, literal_overrides, message_shapes, named_literal
 
 
 IDENT = r"[A-Za-z_][A-Za-z_0-9]*"
@@ -389,9 +389,17 @@ class Schema:
         members[encoded] = '"' + literal + '"'
         return members
 
+    def unverified_overrides(self):
+        # Closed tuples and scalars cannot contribute any bare model value.
+        # Verify their source, config and emitted binding before accepting
+        # the independent atom domains or a sentinel identity.
+        return "<-" in self.config and not literal_overrides(
+            self.config, self.source, self.code, self.labels, self.extension
+        )
+
     def combined_atoms(self, name, model, declared, domain):
         """Validate a generated domain shared by scalar and set constants."""
-        if not self.snake or "<-" in self.config:
+        if not self.snake or self.unverified_overrides():
             raise Unsupported
         sources = {}
         for item in re.finditer(
@@ -492,7 +500,7 @@ class Schema:
 
     def require_identity(self, atom):
         cfg = self.config
-        if "<-" in cfg or atom in ("TRUE", "FALSE"):
+        if self.unverified_overrides() or atom in ("TRUE", "FALSE"):
             raise Unsupported
         binding = re.search(
             rf"^[ \t]*(?:CONSTANTS?[ \t]+)?({atom})[ \t]*=[ \t]*{atom}[ \t]*$", cfg, re.MULTILINE
@@ -515,7 +523,7 @@ class Schema:
         # No decoding of arbitrary None values: demand a single named
         # sentinel and a bare self-binding. Records and quoted enum
         # labels are disjoint from bare atoms by construction.
-        if inner[0] not in ("atom", "record", "enum", "Int") or self.migration.count("sentinel name:") != 1:
+        if inner[0] not in ("atom", "record", "enum", "Int", "String") or self.migration.count("sentinel name:") != 1:
             raise Unsupported
         label = re.search(
             rf"^  - sentinel collapse: lowered None sentinel to Option<T>\n"
@@ -921,7 +929,9 @@ class Schema:
                 r"    \| VStr \{ val: String \}\n"
                 rf"    \| V({IDENT}) \{{ val: \1 \}}\n", definitions[0],
             )
-            if scalar:
+            if definitions[0] == "    | VInt { val: Int }\n    | VStr { val: String }\n":
+                result = self.mixed_value(name, definitions[0])
+            elif scalar:
                 domain = scalar[1]
                 atoms = self.atoms(domain)
                 if domain in ("Str", "String") or not isinstance(atoms, frozenset):

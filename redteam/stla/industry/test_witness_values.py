@@ -23,6 +23,14 @@ class StructuredWitnessTests(unittest.TestCase):
         self.assertFalse(row["eligible"])
         self.assertEqual(row["status"], "witness-match" if expected else "same-failure-class-review", row)
 
+    def test_mixed_frame_field_separates_labels_from_positions(self):
+        decl = "type FieldVal =\n    | VInt { val: Int }\n    | VStr { val: String }\n\n"
+        values = [{"VInt": {"val": 1}}, {"VStr": {"val": "1"}}]
+        self.check("Seq<FieldVal>", values, '<<1, "1">>', declarations=decl)
+        self.check("Seq<FieldVal>", values, '<<"1", 1>>', declarations=decl, expected=False)
+        self.check("Seq<FieldVal>", values, '<<1, "1">>',
+                   declarations=decl.replace("VStr", "VInt"), expected=False)
+
     def test_heterogeneous_tuple_keys_and_recursive_map_values(self):
         decl = """type ProductVal =
     | VInt { val: Int }
@@ -631,6 +639,41 @@ struct Reply {
             dict(config=self.config.replace("Nil = Nil", "Nil = Busy")),
         ):
             self.assertEqual(verdict(**change), "same-failure-class-review", change)
+
+    def test_closed_override_cannot_change_pooled_atom_or_sentinel_identity(self):
+        module = '---- MODULE Wrapped ----\nPair == <<"a", "b">>\n====\n'
+        cfg = CONFIG + "CONSTANTS\nOrder <- Pair\nNil = Nil\nA = {t1, t2}\nB = {f1}\n"
+        code = ("type Atom;\nconst A: Set<Atom>;\nconst B: Set<Atom>;\n"
+                "const ORDER: (String, String);\n" + SOURCE.replace(
+                    "phase: String", "phase: Option<Atom>").replace(
+                    "probe { ", 'probe {\n    type Atom = {t1, t2, f1};\n'
+                    '    const ORDER = ("a", "b");\n    const A = {t1, t2};\n'
+                    '    const B = {f1};\n    ').replace("; }", ";\n}"))
+        trace = json.loads(failure())["trace"]
+        for frame, value in zip(trace, ("None", {"Some": "t2"}, {"Some": "f1"})):
+            frame["state"]["phase"] = value
+        ref = TRACE.replace('"idle"', 'Nil').replace('"busy"', 't2').replace('"done"', 'f1')
+
+        def verdict(config=cfg, text=code):
+            return classify(12, ref, 12, failure(trace=trace), config=config,
+                            source=module, code=text, migration=self.log)["status"]
+
+        self.assertEqual(verdict(), "witness-match")
+        self.assertEqual(verdict(text=code.replace('("a", "b")', '("b", "a")')),
+                         "same-failure-class-review")
+        self.assertEqual(verdict(config=cfg + "Nil <- Pair\n"), "same-failure-class-review")
+        self.assertEqual(verdict(config=cfg.replace("t1, t2", "t2, f1")), "same-failure-class-review")
+
+    def test_optional_string_distinguishes_a_quoted_sentinel(self):
+        trace = json.loads(failure())["trace"]
+        for frame, value in zip(trace, ("None", {"Some": "Nil"}, {"Some": "done"})):
+            frame["state"]["phase"] = value
+        code = SOURCE.replace("phase: String", "phase: Option<String>")
+        ref = TRACE.replace('"idle"', 'Nil').replace('"busy"', '"Nil"')
+        for text, valid in ((ref, True), (ref.replace('"Nil"', 'Nil'), False)):
+            row = classify(12, text, 12, failure(trace=trace), config=self.config,
+                           source=self.module, code=code, migration=self.log)
+            self.assertEqual(row["status"], "witness-match" if valid else "same-failure-class-review")
 
     def test_sentinel_and_all_atoms_require_exact_bindings(self):
         self.check(valid=True)
