@@ -5,7 +5,7 @@ use std::{
     process::{Command, Output},
 };
 
-const GUIDE: &str = include_str!("../../../docs/migration.md");
+const GUIDE: &str = include_str!("../../../sites/spocklang.dev/content/migration.md");
 
 fn project(root: &Path) {
     let mut files = 0;

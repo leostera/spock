@@ -80,7 +80,7 @@ To check real implementations against your specs, add a dev-only test-runner int
 | `spock daemon` | Manage the local JSON-RPC daemon (warm JIT cache, file-watching pre-warmer, OOM watchdog) |
 | `spock mcp` | Serve the Model Context Protocol over stdio (tools, interactive model REPL, and resources) |
 | `spock lsp` | Serve the authoring language server over stdio for editor integration |
-| `spock skill` | Print the built-in `SKILL.md` language and workflow reference for coding agents |
+| `spock skill` | Print the built-in `skills/spock/SKILL.md` language and workflow reference for coding agents |
 | `spock upgrade` | Self-update standalone binaries from GitHub Releases (SHA-256 verified) |
 
 Common invocations:
@@ -134,4 +134,5 @@ If the user wants setup only, stop after confirming installation and explaining 
 - [daemon.md](daemon.md) — Running and maintaining the local `spock daemon`
 - [bug_hunting.md](bug_hunting.md) — Spec-driven bug-hunting playbook (`mode = dst`, `mode = drive`, traces, and proofs)
 - [migration.md](migration.md) — Upgrading existing Spock specs across language releases
+- [diff.md](diff.md) — Comparing specs structurally and behaviourally with `spock diff`
 - [Examples](https://github.com/leostera/spock/tree/main/examples) · [Book (draft)](https://spocklang.dev/book) · [Browser Playground](https://spocklang.dev/try)

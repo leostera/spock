@@ -95,7 +95,7 @@ files exit 150 before checking; configuration cannot turn a limit into a proof.
 
 No config means the old defaults. Configuration does not relocate `./spec`, change
 imports, or affect other commands. `--symbolic` does not inherit GPU use. See
-[RFD0024](rfds/RFD0024-project-configuration.md).
+[RFD0024](https://github.com/leostera/spock/blob/main/docs/rfds/RFD0024-project-configuration.md).
 
 ## Run suites with `spock check`, not `spock test`
 
@@ -187,7 +187,7 @@ SMT uses unbounded naturals. CPU checks use the existing signed i64 representati
 report overflow; enumerating all of Nat is unsupported. Use finite ranges or sets for
 binders. Packed GPU lowering declines Nat and the CLI reports its CPU fallback. A generated
 TypeScript `number` declaration is not a proof of nonnegativity or exact large integers.
-See [RFD0018](rfds/RFD0018-natural-numbers.md) for boundary/conversion restrictions.
+See [RFD0018](https://github.com/leostera/spock/blob/main/docs/rfds/RFD0018-natural-numbers.md) for boundary/conversion restrictions.
 
 ## Resolve imports from one root
 
@@ -241,7 +241,7 @@ to the same graph loader. `Files::read` is unchanged; `identity` defaults to lex
 for logical in-memory readers. Alias/link-aware readers must override it with resolved
 identities and typed `FileIdentityError`s to enforce their root contract. Root inference
 uses `SourceRootError`, preserving the underlying I/O cause. See
-[RFD0020](rfds/RFD0020-rooted-modules.md) for API and filesystem limitations.
+[RFD0020](https://github.com/leostera/spock/blob/main/docs/rfds/RFD0020-rooted-modules.md) for API and filesystem limitations.
 
 ## Create project defaults and connect your editor
 
@@ -258,13 +258,13 @@ Bare `spock` and `spock check` load the nearest config up to the Git root. CLI f
 override each field; `--no-gpu` forces CPU, `--config FILE` selects one file and
 `--no-config` ignores configuration. GPU still falls back to CPU for unsupported models.
 Unknown keys are errors. Other commands do not read this config, and it does not change
-where `./spec` or imports resolve. See [RFD0024](rfds/RFD0024-project-configuration.md).
+where `./spec` or imports resolve. See [RFD0024](https://github.com/leostera/spock/blob/main/docs/rfds/RFD0024-project-configuration.md).
 
 `spock lsp` is a stdio authoring server, not a model checker or prover. It supplies
 compiler diagnostics, hover, inlay types, formatting, symbols and definitions. The
-[editor integrations](../editors/README.md) start it when the CLI is available;
+[editor integrations](https://github.com/leostera/spock/blob/main/editors/README.md) start it when the CLI is available;
 highlighting works without it. Neovim installation lives in
-[`editors/spock.nvim/README.md`](../editors/spock.nvim/README.md). VS Code support lives in the repository,
+[`editors/spock.nvim/README.md`](https://github.com/leostera/spock/blob/main/editors/spock.nvim/README.md). VS Code support lives in the repository,
 not a published Marketplace package.
 
 ## Keep implementation observations independent
@@ -273,8 +273,8 @@ Use `spock trace gen FILE` or `spock test` (`mode = dst` / `mode = drive`) to ex
 real implementations against a model, and pass independently observed post-states to
 `spock trace`. Never log model predictions as implementation observations. A finite replay
 match does not prove all executions, liveness or complete capture. The
-[ecosystem plugins](../plugins/README.md) cover Go, pytest, Jest, Vitest, Ruby, Elixir,
-Erlang, Gleam, Kotlin, C# and Swift. See [trace validation](rfds/RFD0008-trace-validation.md).
+[ecosystem plugins](https://github.com/leostera/spock/blob/main/plugins/README.md) cover Go, pytest, Jest, Vitest, Ruby, Elixir,
+Erlang, Gleam, Kotlin, C# and Swift. See [trace validation](https://github.com/leostera/spock/blob/main/docs/rfds/RFD0008-trace-validation.md).
 
 ## Spock 0.14.0 at a glance
 
@@ -331,7 +331,7 @@ and specs at the same release):
   and it does not relocate `./spec` or imports.
 - **Authoring tools.** `spock lsp` supplies compiler diagnostics, hover, inlay types,
   formatting, symbols and definitions without model checking or proving. The Neovim plugin
-  lives in [`editors/spock.nvim`](../editors/spock.nvim). Tree-sitter and regex highlighting
+  lives in [`editors/spock.nvim`](https://github.com/leostera/spock/tree/main/editors/spock.nvim). Tree-sitter and regex highlighting
   work without the CLI. The repository's VS Code extension is not on the Marketplace.
 - **Ten test-runner demos.** In 0.14.0, the integration examples covered Go, pytest, Jest,
   Ruby, Elixir, Erlang, Gleam, Kotlin, C# and Swift as unpublished examples, not new

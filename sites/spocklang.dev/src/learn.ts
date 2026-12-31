@@ -95,6 +95,13 @@ export function learnPage(): string {
           <p>Upgrade existing <code>.spock</code> suites across releases — closure syntax, <code>Nat</code>, <code>exists</code>, rooted <code>use</code>, and suite grading.</p>
           <span class="cmp-index-cta">Read migration.md →</span>
         </a>
+
+        <a class="cmp-index-card" href="/diff.md">
+          <span class="cmp-index-kicker">CLI · Semantic Diff</span>
+          <h2>Semantic diff</h2>
+          <p>Compare two specs structurally and behaviourally with <code>spock diff</code> — pair mode, git mode, and <code>--max-states</code> caps.</p>
+          <span class="cmp-index-cta">Read diff.md →</span>
+        </a>
       </div>`,
       }),
       sectionBand({

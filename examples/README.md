@@ -17,9 +17,9 @@ An expected counterexample is a passing regression, not a safe model.
 Use the **0.21.0 CLI and `v0.21.0` examples together**. For a 0.13.0 CLI, use the
 `v0.13.0` checkout instead: 0.14.0 adds `exists`, `Nat` and rooted imports.
 The hosted playground has its own build and example list. See the
-[install guide](../docs/install.md) for CLI setup, the [syntax reference](../docs/syntax.md)
-for language rules, [bug hunting](../docs/bug_hunting.md) for the end-to-end replay loop,
-and the [migration guide](../docs/migration.md) for suite selection, imports and JSON contracts.
+[install guide](https://spocklang.dev/install.md) for CLI setup, the [syntax reference](https://spocklang.dev/syntax.md)
+for language rules, [bug hunting](https://spocklang.dev/bug_hunting.md) for the end-to-end replay loop,
+and the [migration guide](https://spocklang.dev/migration.md) for suite selection, imports and JSON contracts.
 
 | Example | Question | Working model | Intentional failure |
 | --- | --- | --- | --- |

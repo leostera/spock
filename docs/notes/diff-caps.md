@@ -121,7 +121,7 @@ Why:
    - Resolves **~59%** of real-world corpus specs out of the box, and every capped matching pair emits the isomorphic-prefix hint telling the user explicitly when raising `--max-states` will prove equivalence.
 4. **Future headroom**: if `explore_graph` later stores compact encoded states instead of decoded `Vec<Vec<Value>>` (cutting per-state footprint ~10×), raising the default back up becomes cheap.
 
-Implemented in `crates/spock_diff/src/lib.rs` (`pub const DEFAULT_MAX_STATES: u64 = 100_000;`, automatically picked up by `crates/spock/src/diff_cmd.rs` and `crates/spock/src/mcp_cmd.rs`) and documented in `docs/diff.md` and `docs/rfds/RFD0028-diff.md`.
+Implemented in `crates/spock_diff/src/lib.rs` (`pub const DEFAULT_MAX_STATES: u64 = 100_000;`, automatically picked up by `crates/spock/src/diff_cmd.rs` and `crates/spock/src/mcp_cmd.rs`) and documented in the [diff guide](https://spocklang.dev/diff.md) and [RFD0028](../rfds/RFD0028-diff.md).
 
 ## Git-Mode Smoke Test on the `spock` Repo
 

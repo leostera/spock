@@ -7,7 +7,7 @@ main. To validate a release candidate, use its exact CLI and matcher tarballs as
 below; do not substitute new `Nat`/`exists` specs into an older installed binary. Main's
 suite commands grade `expect`, while trace conformance still checks actual observations.
 The input-pinning helper explicitly requests raw checker exits before accepting a named
-counterexample. See [install](../../docs/install.md) and [migration](../../docs/migration.md).
+counterexample. See [install](https://spocklang.dev/install.md) and [migration](https://spocklang.dev/migration.md).
 
 Run the gate from the repository root on macOS or Linux with Node 22.18+ (or a current LTS), npm, Bun 1.4.4, and access to the public npm registry:
 

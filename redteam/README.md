@@ -26,7 +26,7 @@ everyday development:
   raw behavior. Comparisons strip only suite assessment metadata, not unknown/unchecked
   evidence. Custom subprocess callers must opt into that same raw interface explicitly.
   Use source fixtures matching each binary's language version; the new `exists` syntax is
-  not accepted by published 0.13.0. See [migration](../docs/migration.md).
+  not accepted by published 0.13.0. See [migration](https://spocklang.dev/migration.md).
 - **Output:** one line per finding. The corpus tools exit 1 when they find anything.
 
 ```sh

@@ -15,8 +15,8 @@ and says why.
   of them may come between two lines.
 
 For CLI installation, language syntax, and the end-to-end bug-hunting workflow, see
-[docs/install.md](../../docs/install.md), [docs/syntax.md](../../docs/syntax.md), and
-[docs/bug_hunting.md](../../docs/bug_hunting.md).
+[install.md](https://spocklang.dev/install.md), [syntax.md](https://spocklang.dev/syntax.md), and
+[bug_hunting.md](https://spocklang.dev/bug_hunting.md).
 
 ## Collecting from `tracing` in `cargo test`
 

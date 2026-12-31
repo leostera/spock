@@ -135,7 +135,7 @@ spec-dependent constant ranging from **`~1 KB/state`** on small integer specs to
 scales linearly to slightly superlinearly (`~1.1–1.3×` per `4×` state step).
 
 Empirical sweep across a stratified 64-model sample of real-world TLA+ specs that hit a `50_000`
-cap (measured on Apple M1 Ultra, 128 GB RAM; see `docs/notes/diff-caps.md`):
+cap (measured on Apple M1 Ultra, 128 GB RAM; see [the diff cap notes](https://github.com/leostera/spock/blob/main/docs/notes/diff-caps.md)):
 
 | `--max-states` | Additional capped specs resolved | Capped p50 wall / RSS | Capped p95 wall / RSS | Heavy worst-case (KRaft, ~80 KB/state) |
 | --- | --- | --- | --- | --- |
@@ -184,4 +184,4 @@ When running `spock mcp`, agents can call `spock_diff` with either:
   `workers`).
 
 For the complete formal contract and JSON schema, see
-[RFD0028](rfds/RFD0028-diff.md).
+[RFD0028](https://github.com/leostera/spock/blob/main/docs/rfds/RFD0028-diff.md).

@@ -3,7 +3,7 @@
 
 Mechanizes the Bernays–Schönfinkel / Herbrand finite-grounding theorem and an executable
 decision procedure for the Effectively Propositional (EPR) fragment of many-sorted
-first-order logic with native equality (Proposition 8.5 of `paper/typed-tla.tex`, powering
+first-order logic with native equality (Proposition 8.5 of `docs/papers/typed-tla.tex`, powering
 Spock's built-in pure-Rust EPR solver):
 
 - **Syntax (`EPRMatrix`):** prenex `∃* ∀*` sentences (the Skolemized negation of any

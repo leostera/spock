@@ -9,13 +9,13 @@ import { currentVersion, DOC_FIELDS, ManualPromotionRequired, planVersionEdits, 
 const source = process.env.SPOCK_VERSION_FIXTURE_ROOT ?? resolve(import.meta.dir, "../..");
 const roots: string[] = [];
 const paths = [
-  "Cargo.toml", "Cargo.lock", "CITATION.cff", "README.md", "crates/spock/SKILL.md",
-  "docs/install.md", "docs/bug_hunting.md", "docs/migration.md", "formal/TypedTLA/README.md", "paper/README.md",
+  "Cargo.toml", "Cargo.lock", "CITATION.cff", "README.md", "skills/spock/SKILL.md",
+  "sites/spocklang.dev/content/install.md", "sites/spocklang.dev/content/bug_hunting.md", "sites/spocklang.dev/content/migration.md", "formal/TypedTLA/README.md", "docs/papers/README.md",
   "crates/spock_trace/README.md", "crates/tear_spock/README.md", "examples/README.md", "specs/README.md", "plugins/README.md",
   "npm/spock-cli/package.json", "plugins/npm/vitest-spock/package.json", "plugins/npm/tear-spock/package.json",
   "cloud/package.json", "cloud/package-lock.json",
   "npm/spock-cli/README.md", "plugins/npm/vitest-spock/README.md", "plugins/npm/tear-spock/README.md",
-  "sites/spock.leostera.dev/src/landing.ts", "sites/spock.leostera.dev/src/book/chapters/ch8.ts", ...SITE_PROMOTION_PATHS,
+  "sites/spocklang.dev/src/landing.ts", "sites/spocklang.dev/src/book/chapters/ch8.ts", ...SITE_PROMOTION_PATHS,
   ...["npm/e2e/consumer", "examples/reset-cause", "examples/write-options"].flatMap(dir => [`${dir}/package.json`, `${dir}/package-lock.json`]),
   ...readdirSync(join(source, "crates")).map(dir => `crates/${dir}/Cargo.toml`),
 ];
@@ -30,8 +30,8 @@ function fixture(reviewed = true): string {
     cpSync(join(source, path), join(root, path));
   }
   normalizeCoreFixture(root);
-  const skill = read(root, "crates/spock/SKILL.md");
-  write(root, "crates/spock/SKILL.md", reviewed ? skill.replace("On current main,", "In 0.14.0,") : skill + "\nOn current main, this claim still needs review.\n");
+  const skill = read(root, "skills/spock/SKILL.md");
+  write(root, "skills/spock/SKILL.md", reviewed ? skill.replace("On current main,", "In 0.14.0,") : skill + "\nOn current main, this claim still needs review.\n");
   return root;
 }
 
@@ -69,7 +69,7 @@ function normalizeCoreFixture(root: string): void {
     write(root, field.path, read(root, field.path).replace(field.pattern,
       (_, before: string, __: string, after: string) => before + (field.minor ? "0.14" : "0.14.0") + after));
   }
-  const preview = "sites/spock.leostera.dev/src/preview.ts", book = "sites/spock.leostera.dev/src/book/render.ts";
+  const preview = "sites/spocklang.dev/src/preview.ts", book = "sites/spocklang.dev/src/book/render.ts";
   write(root, preview, read(root, preview).replace(/(export const EXAMPLES_VERSION = ')[^']+(';)/, "$10.14.0$2"));
   write(root, book, read(root, book).replace(/>Spock \d+\.\d+\.0<\/a>/g, ">Spock 0.14.0</a>")
     .replace(/\/tree\/v\d+\.\d+\.0/g, "/tree/v0.14.0"));
@@ -156,7 +156,7 @@ describe("coordinated release version plans", () => {
 
   test("stable install examples and trace requirements advance, but historical comparisons and pins do not", () => {
     const root = fixture();
-    const historical = ["docs/migration.md", "formal/TypedTLA/README.md", "paper/README.md",
+    const historical = ["sites/spocklang.dev/content/migration.md", "formal/TypedTLA/README.md", "docs/papers/README.md",
       "npm/e2e/consumer/package.json", "npm/e2e/consumer/package-lock.json", "examples/reset-cause/package-lock.json", "examples/write-options/package-lock.json"];
     const beforeHistory = historical.map(path => read(root, path));
     write(root, "README.md", read(root, "README.md")
@@ -165,8 +165,8 @@ describe("coordinated release version plans", () => {
       .replace("spock-cli@0.14.0", "spock-cli@0.13.0")
       .replaceAll("git clone --branch v0.14.0", "git clone --branch v0.13.0"));
     replace(root, "examples/README.md", "Use the **0.14.0 CLI and `v0.14.0` examples together**", "Use the **0.13.0 CLI and `v0.13.0` examples together**");
-    const tracePaths = ["crates/spock_trace/README.md", "crates/spock/SKILL.md", "docs/bug_hunting.md",
-      "sites/spock.leostera.dev/src/book/chapters/ch8.ts"];
+    const tracePaths = ["crates/spock_trace/README.md", "skills/spock/SKILL.md", "sites/spocklang.dev/content/bug_hunting.md",
+      "sites/spocklang.dev/src/book/chapters/ch8.ts"];
     for (const path of tracePaths) write(root, path, read(root, path).replace(/(spock_trace = (?:\{ version = )?")0\.14(".*)/g, "$10.13$2"));
     const edits = planVersionEdits(root, "0.14.0", "2026-12-08");
     expect(edits.map(edit => edit.path)).toContain("README.md");
@@ -193,7 +193,7 @@ describe("coordinated release version plans", () => {
     const root = fixture(false);
     const before = snapshot(root);
     const error = manualError(() => planVersionEdits(root, "0.14.0", "2026-12-08"));
-    expect(error.paths).toEqual(["crates/spock/SKILL.md"]);
+    expect(error.paths).toEqual(["skills/spock/SKILL.md"]);
     expect(error.message).toContain("classify main-only claims");
     expect(snapshot(root)).toEqual(before);
   });

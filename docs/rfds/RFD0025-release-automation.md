@@ -213,7 +213,7 @@ proven by a real release:
 5. Run the oracle baseline, then `bun run release --version X.Y.0`.
 6. Watch `--status` until `Verify release` succeeds. If a job fails, fix the
    cause and run `--resume --retry-failed`; published bytes are skipped.
-7. Deploy the site from the released commit: `cd sites/spock.leostera.dev && bun run deploy`.
+7. Deploy the site from the released commit: `cd sites/spocklang.dev && bun run deploy`.
 
 ## Drawbacks
 

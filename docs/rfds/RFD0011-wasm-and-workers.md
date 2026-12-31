@@ -727,8 +727,8 @@ No Worker CPU time is inferred from these Node measurements.
 
 ## Future possibilities
 
-- **A browser playground** now runs the module in a Web Worker, at spock.leostera.dev/try
-  (`sites/spock.leostera.dev`, since 9acccce), and the audit sweeps it as it sweeps the
+- **A browser playground** now runs the module in a Web Worker, at spocklang.dev/try
+  (`sites/spocklang.dev`, since 9acccce), and the audit sweeps it as it sweeps the
   engine.
 - **Several files in wasm.** `use` reads the files a spec names (RFD0005, RFD0020), which the
   module can't. `spock_types::load_entry` now takes a reader and a source root from its caller

@@ -1,12 +1,13 @@
 /**
- * Progressive-disclosure Markdown guides served directly from the repository's docs/ directory.
+ * Progressive-disclosure Markdown guides served directly from the site's content/ directory.
  */
-import bugHunting from '../../../docs/bug_hunting.md?raw';
-import daemon from '../../../docs/daemon.md?raw';
-import migrateFromQuint from '../../../docs/migrate_from_quint.md?raw';
-import migrateFromTla from '../../../docs/migrate_from_tla.md?raw';
-import migration from '../../../docs/migration.md?raw';
-import syntax from '../../../docs/syntax.md?raw';
+import bugHunting from '../content/bug_hunting.md?raw';
+import daemon from '../content/daemon.md?raw';
+import diff from '../content/diff.md?raw';
+import migrateFromQuint from '../content/migrate_from_quint.md?raw';
+import migrateFromTla from '../content/migrate_from_tla.md?raw';
+import migration from '../content/migration.md?raw';
+import syntax from '../content/syntax.md?raw';
 import { INSTALL_GUIDE_PATH, onboarding } from './onboarding.ts';
 
 export interface GuideEntry {
@@ -22,6 +23,7 @@ export const SIBLING_GUIDES = [
   { path: '/daemon.md', filename: 'daemon.md', body: daemon },
   { path: '/bug_hunting.md', filename: 'bug_hunting.md', body: bugHunting },
   { path: '/migration.md', filename: 'migration.md', body: migration },
+  { path: '/diff.md', filename: 'diff.md', body: diff },
 ] as const satisfies readonly GuideEntry[];
 
 export const GUIDES: readonly GuideEntry[] = [

@@ -3,7 +3,7 @@
  * Aggregates all raw benchmark result JSON files in `bench/results/` (including
  * live operational telemetry from `bench/results/telemetry.json`) into one
  * canonical schema at `bench/results/matrix.json`, consumed directly by
- * `sites/spock.leostera.dev` (`benchmarks.ts` and `results.ts`).
+ * `sites/spocklang.dev` (`benchmarks.ts` and `results.ts`).
  *
  * Usage:
  *   bun run bench:matrix

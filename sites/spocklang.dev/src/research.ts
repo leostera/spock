@@ -29,7 +29,7 @@ export const RESEARCH_PAPERS: readonly ResearchPaper[] = [
     description:
       'Formal foundations of Typed TLA: a many-sorted algebraic type system over mathematical integers, bounded ranges, and nominal fixed-width bitvectors (u8..u64, i8..i64); signedness-aware canonical total order making choose deterministic and states canonical; big-step partial operational semantics with explicit evaluation errors across checked, wrapping, and saturating arithmetic; linear-time LTL with weak and strong fairness, past-time LTL with a stutter-idempotent finite-bitmask monitor, non-stuttering step-bounded within(k), branching-time CTL ∖ X over progressing behaviors, and qualitative MDP probability (random vs. demonic any) with floating-point-free graph decision procedures; the wd-INV inductive proof calculus with a decidable EPR fragment; and sound & complete frontier trace refinement. Core meta-theory mechanized in pure Lean 4 with zero sorry, zero Mathlib, and zero custom axioms.',
     pdfUrl: '/typed-tla.pdf',
-    texUrl: `${REPO}/blob/main/paper/typed-tla.tex`,
+    texUrl: `${REPO}/blob/main/docs/papers/typed-tla.tex`,
     bibtex: `@techreport{ostera2026typedtla,
   title       = {Typed Temporal Logic of Actions},
   author      = {Ostera, Leandro},
@@ -50,7 +50,7 @@ export const RESEARCH_PAPERS: readonly ResearchPaper[] = [
     description:
       'Companion systems and tutorial paper presenting Spock: lowering a Rust-like typed specification language to a single typed IR (spock_ir) that drives five verification paths — a Cranelift JIT exact-state model checker with parallel BFS, Tarjan SCC liveness, symmetry reduction, and BLAKE3 caching; a bit-packed Metal/CUDA GPU checker (spock_gpu) with exact-state storage and radix-partitioned SLC waves; an automatic inductive prover combining a pure-Rust EPR/CDCL/RUP solver with warm Z3/cvc5 backends, wd-INV obligations, total-map inference, and CTI reachability triage; bounded symbolic checking; and action-labeled trace conformance connecting real Rust and TypeScript tests back to the specification.',
     pdfUrl: '/paper.pdf',
-    texUrl: `${REPO}/blob/main/paper/spock.tex`,
+    texUrl: `${REPO}/blob/main/docs/papers/spock.tex`,
     bibtex: `@techreport{ostera2026spock,
   title       = {Spock: Statically Typed Temporal Logic of Actions with Native Compilation, Automatic Proofs, and Trace Conformance},
   author      = {Ostera, Leandro},

@@ -116,7 +116,7 @@ or treating unknown/unchecked work as proved. Version 0.13.0 had the older separ
 Version 0.14.0 also adds `Nat` (nonnegative, unbounded in SMT; CPU overflow is an error), Boolean
 `exists` distinct from nondeterministic `any`, and rooted `use lib/module` imports. Imports
 resolve from one containing `spec` root, otherwise the entry directory, or `--root DIR`;
-cycles and root escapes are rejected. See the [migration guide](docs/migration.md) for the 0.13.0 differences.
+cycles and root escapes are rejected. See the [migration guide](https://spocklang.dev/migration.md) for the 0.13.0 differences.
 
 `spock fmt` formats every `.spock` file under `./spec`, including helper libraries.
 Use `spock fmt spec/ examples/foo.spock` for explicit paths, `spock fmt --check` in CI
@@ -160,7 +160,7 @@ spock examples/
 ```
 
 For the full progressive-disclosure guide (install, basic commands, `spock skill`, syntax,
-migrations, daemon upkeep, bug hunting), start at [docs/install.md](docs/install.md).
+migrations, daemon upkeep, bug hunting), start at [install.md](https://spocklang.dev/install.md).
 
 To build from source, use that same release checkout:
 
@@ -172,7 +172,7 @@ cargo gc build --release -p spock-cli
 ```
 
 The repository uses the `cargo gc` build wrapper.
-See [moving from 0.13.0 to 0.14.0](docs/migration.md) before upgrading syntax or automation.
+See [moving from 0.13.0 to 0.14.0](https://spocklang.dev/migration.md) before upgrading syntax or automation.
 
 ### NVIDIA GPUs on Linux
 
@@ -224,18 +224,18 @@ kernels. A liveness violation triggers CPU replay to produce a concrete trace.
 
 ## Go deeper
 
-- [Install & quick start](docs/install.md) — progressive-disclosure guide covering install,
+- [Install & quick start](https://spocklang.dev/install.md) — progressive-disclosure guide covering install,
   basic commands, `spock skill`, project setup, and where to go next.
-- [Language & syntax reference](docs/syntax.md) — exhaustive syntax, types, actions,
+- [Language & syntax reference](https://spocklang.dev/syntax.md) — exhaustive syntax, types, actions,
   properties, models, actors, and trace rules.
-- [Migrating from TLA+](docs/migrate_from_tla.md) and
-  [Migrating from Quint](docs/migrate_from_quint.md) — porting existing specs and using
+- [Migrating from TLA+](https://spocklang.dev/migrate_from_tla.md) and
+  [Migrating from Quint](https://spocklang.dev/migrate_from_quint.md) — porting existing specs and using
   `spock migrate`.
-- [Daemon upkeep](docs/daemon.md) — running, inspecting, watching, and troubleshooting
+- [Daemon upkeep](https://spocklang.dev/daemon.md) — running, inspecting, watching, and troubleshooting
   `spock daemon` (warm Cranelift JIT cache, CUDA worker, and OOM watchdog).
-- [Spec-driven bug hunting](docs/bug_hunting.md) — mapping contracts, driving real
+- [Spec-driven bug hunting](https://spocklang.dev/bug_hunting.md) — mapping contracts, driving real
   implementations, minimizing counterexamples, and proving invariants.
-- [Migration guide](docs/migration.md) covers version-to-version upgrade notes, including
+- [Migration guide](https://spocklang.dev/migration.md) covers version-to-version upgrade notes, including
   `exists`/`any`, `Nat`, rooted imports, suite exits, JSON and formatter behavior in 0.14.0
   and `fn(...) { ... }` closures in 0.17.0.
 - **Real-code testing (`spock test` & `spock trace`):** declare `test name { .. }` blocks
@@ -277,9 +277,9 @@ kernels. A liveness violation triggers CPU replay to produce a concrete trace.
 ## Papers
 
 - [*Spock: Statically Typed Temporal Logic of Actions with Native Compilation, Automatic
-  Proofs, and Trace Conformance*](https://spocklang.dev/paper.pdf) ([source](paper/spock.tex))
+  Proofs, and Trace Conformance*](https://spocklang.dev/paper.pdf) ([source](docs/papers/spock.tex))
 - [*Typed Temporal Logic of Actions*](https://spocklang.dev/typed-tla.pdf)
-  ([source](paper/typed-tla.tex))
+  ([source](docs/papers/typed-tla.tex))
 
 To cite either, use [`CITATION.cff`](CITATION.cff) or GitHub's **Cite this repository**.
 

@@ -16,13 +16,13 @@ No `postinstall` scripts, no `trustedDependencies`, no platform subpackages, and
 
 This guide describes **0.21.0**. Keep the npm package, native CLI and specs at the same
 release. For the full progressive-disclosure guide, start at
-[docs/install.md](../../docs/install.md); see also
-[docs/syntax.md](../../docs/syntax.md),
-[docs/migrate_from_tla.md](../../docs/migrate_from_tla.md),
-[docs/migrate_from_quint.md](../../docs/migrate_from_quint.md),
-[docs/daemon.md](../../docs/daemon.md),
-[docs/bug_hunting.md](../../docs/bug_hunting.md), and the
-[migration guide](../../docs/migration.md) when upgrading from older releases.
+[install.md](https://spocklang.dev/install.md); see also
+[syntax.md](https://spocklang.dev/syntax.md),
+[migrate_from_tla.md](https://spocklang.dev/migrate_from_tla.md),
+[migrate_from_quint.md](https://spocklang.dev/migrate_from_quint.md),
+[daemon.md](https://spocklang.dev/daemon.md),
+[bug_hunting.md](https://spocklang.dev/bug_hunting.md), and the
+[migration guide](https://spocklang.dev/migration.md) when upgrading from older releases.
 
 Run every model recursively under the project's `./spec` directory, in parallel and cached.
 Each model is graded against its `expect`, including expected failures:

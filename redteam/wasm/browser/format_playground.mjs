@@ -13,7 +13,7 @@ import { once } from 'node:events';
 const require = createRequire(import.meta.url);
 const engines = require(process.env.PLAYWRIGHT_CORE || 'playwright-core');
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-const site = resolve(root, 'sites/spock.leostera.dev');
+const site = resolve(root, 'sites/spocklang.dev');
 const server = spawn('bun', ['--eval', `
   const { handle } = await import(${JSON.stringify(pathToFileURL(resolve(site, 'src/worker.ts')).href)});
   const base = ${JSON.stringify(resolve(site, 'public'))};

@@ -17,10 +17,10 @@ For a complete project with a spec, an implementation, and a test you can delibe
 
 This guide targets 0.21.0. Keep the package, native CLI and specs from the same release
 or checkout. Specs using `exists`, `Nat` and rooted imports need the 0.14.0 CLI, not
-0.13.0. See the [install guide](../../../docs/install.md),
-[syntax reference](../../../docs/syntax.md),
-[bug-hunting guide](../../../docs/bug_hunting.md), and
-[migration guide](../../../docs/migration.md).
+0.13.0. See the [install guide](https://spocklang.dev/install.md),
+[syntax reference](https://spocklang.dev/syntax.md),
+[bug-hunting guide](https://spocklang.dev/bug_hunting.md), and
+[migration guide](https://spocklang.dev/migration.md).
 
 Model-regression checks and runtime conformance answer different questions. In 0.14.0,
 `spock check` / `prove` grade `expect`; an expected bug can pass that suite while

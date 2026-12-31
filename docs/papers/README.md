@@ -12,19 +12,19 @@ Two companion single-column LaTeX papers, revised for the latest released artifa
 
 The papers, their examples and their PDFs describe v0.13.0 and are not revised for unreleased
 changes on main. There, a Boolean existential is written `exists` and `any` only chooses steps
-([RFD0019](../docs/rfds/RFD0019-choice-and-existentials.md)); `Nat` is a reserved, unbounded
+([RFD0019](../rfds/RFD0019-choice-and-existentials.md)); `Nat` is a reserved, unbounded
 nonnegative type, so a user alias named `Nat` must be renamed
-([RFD0018](../docs/rfds/RFD0018-natural-numbers.md)); `use` names a module path from one
-source root ([RFD0020](../docs/rfds/RFD0020-rooted-modules.md)); and `check` (which bare
+([RFD0018](../rfds/RFD0018-natural-numbers.md)); `use` names a module path from one
+source root ([RFD0020](../rfds/RFD0020-rooted-modules.md)); and `check` (which bare
 `spock` runs) and `prove` share discovery and grade `expect`, with `--ignore-expect` for
 the actual-outcome exit codes the papers quote
-([RFD0021](../docs/rfds/RFD0021-unified-suites-and-proof-progress.md)). See the
-[migration guide](../docs/migration.md). The Lean mechanization adds no theorem for these
-changes ([formal/TypedTLA](../formal/TypedTLA/README.md#scope)).
+([RFD0021](../rfds/RFD0021-unified-suites-and-proof-progress.md)). See the
+[migration guide](https://spocklang.dev/migration.md). The Lean mechanization adds no theorem for these
+changes ([formal/TypedTLA](../../formal/TypedTLA/README.md#scope)).
 
 ## Rechecking the GPU measurements
 
-The [GPU benchmark follow-up](../docs/rfds/RFD0010-gpu-model-checking.md#paxoscommit-follow-up-2026-12-27)
+The [GPU benchmark follow-up](../rfds/RFD0010-gpu-model-checking.md#paxoscommit-follow-up-2026-12-27)
 records the exact PaxosCommit counts and raw timings for `two_rms` on an M1 Ultra
 and an RTX 2080 Ti. It also describes the difference between the checked
 predicates in the two supplied configurations. The paper retains the original
@@ -32,7 +32,7 @@ M4 Pro measurements. Use the follow-up for current reproducibility details.
 
 ## Citing this work
 
-If you use Spock, Typed TLA, or the Lean 4 mechanization in research, talks, benchmarks, or derivative tools, please cite the relevant paper below (also available via GitHub's **Cite this repository** button in [`CITATION.cff`](../CITATION.cff)):
+If you use Spock, Typed TLA, or the Lean 4 mechanization in research, talks, benchmarks, or derivative tools, please cite the relevant paper below (also available via GitHub's **Cite this repository** button in [`CITATION.cff`](../../CITATION.cff)):
 
 ```bibtex
 @misc{ostera2026spock,
@@ -61,8 +61,8 @@ tectonic -X compile spock.tex
 After compiling, keep the served copies identical to the paper artifacts (this does not deploy the website):
 
 ```sh
-cp spock.pdf ../sites/spock.leostera.dev/public/paper.pdf
-cp typed-tla.pdf ../sites/spock.leostera.dev/public/typed-tla.pdf
+cp spock.pdf ../../sites/spocklang.dev/public/paper.pdf
+cp typed-tla.pdf ../../sites/spocklang.dev/public/typed-tla.pdf
 ```
 
 `typed-tla.tex` uses ACM `acmart` (`acmsmall,nonacm`) and `spock.tex` uses standard `article` + `mathpazo` + `inconsolata`; both build with `tectonic` or `pdflatex` + `bibtex`.

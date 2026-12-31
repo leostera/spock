@@ -119,6 +119,7 @@ describe('spocklang.dev worker', () => {
       '/daemon.md',
       '/bug_hunting.md',
       '/migration.md',
+      '/diff.md',
     ]);
     for (const path of GUIDE_PATHS) {
       const get = handle(new Request(origin + path))!;
@@ -200,6 +201,12 @@ describe('spocklang.dev worker', () => {
     expect(quint).toContain('--to quint');
     expect(quint).toContain('Quint');
     expect(quint).toMatch(/\.qnt/i);
+  });
+
+  test('diff.md covers pair, git, and capped semantic diff workflows', async () => {
+    const guide = await handle(new Request('https://spocklang.dev/diff.md'))!.text();
+    expect(guide).toContain('spock diff');
+    expect(guide).toContain('--max-states');
   });
 
   test('migration.md preserves the 0.13->0.14 and 0.16->0.17 migration facts', async () => {
@@ -419,6 +426,7 @@ describe('spocklang.dev worker', () => {
     expect(html).toContain('href="/daemon.md"');
     expect(html).toContain('href="/bug_hunting.md"');
     expect(html).toContain('href="/migration.md"');
+    expect(html).toContain('href="/diff.md"');
     expect(html).toContain('href="/compare/tla"');
     expect(html).toContain('href="/compare/quint"');
     expect(html).toContain('href="/compare/lemmascript"');

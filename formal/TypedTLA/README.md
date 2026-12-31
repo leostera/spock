@@ -1,6 +1,6 @@
 # Typed TLA in Lean 4
 
-This directory formalizes parts of the [Typed TLA paper](../../paper/typed-tla.tex)
+This directory formalizes parts of the [Typed TLA paper](../../docs/papers/typed-tla.tex)
 and later Spock language and model-checking designs. The paper describes the v0.16
 artifact. See [proof scope and open obligations](PROOF_SCOPE.md) for the assumptions,
 counterexamples and implementation boundaries of each module.

@@ -1,6 +1,6 @@
 # What the Lean proofs establish
 
-The [paper](../../paper/typed-tla.tex) fixes its artifact at v0.16.0 (`d0c9d45`).
+The [paper](../../docs/papers/typed-tla.tex) fixes its artifact at v0.16.0 (`d0c9d45`).
 The [language design](../../docs/rfds/RFD0001-spock-language.md), the other RFDs and this directory
 continue to evolve. Use the theorem statement at the linked source revision when applying a result.
 A proof about an abstract transition relation still requires evidence that the implementation

@@ -25,6 +25,7 @@ export default defineConfig(({ mode }) => {
           '/daemon.md',
           '/bug_hunting.md',
           '/migration.md',
+          '/diff.md',
           '/llms.txt',
           '/try',
           '/try/',

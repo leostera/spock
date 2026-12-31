@@ -2,7 +2,7 @@
 /**
  * Re-run the Spock v0.18 single-worker CPU benchmark suite against a release
  * `spock` binary, update `bench/results/v0.17-vs-v0.18.json`, and regenerate
- * `bench/results/matrix.json` for `sites/spock.leostera.dev`.
+ * `bench/results/matrix.json` for `sites/spocklang.dev`.
  *
  * Usage:
  *   cargo gc build --release -p spock-cli

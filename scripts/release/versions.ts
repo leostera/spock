@@ -240,14 +240,14 @@ function requirePinnedConsumers(root: string): void {
 }
 
 const CURRENT_GUIDES = [
-  "README.md", "crates/spock/SKILL.md", "docs/install.md", "docs/bug_hunting.md", "examples/README.md", "specs/README.md", "plugins/README.md",
+  "README.md", "skills/spock/SKILL.md", "sites/spocklang.dev/content/install.md", "sites/spocklang.dev/content/bug_hunting.md", "examples/README.md", "specs/README.md", "plugins/README.md",
   "crates/tear_spock/README.md", "npm/spock-cli/README.md", "plugins/npm/vitest-spock/README.md", "plugins/npm/tear-spock/README.md",
-  "sites/spock.leostera.dev/src/onboarding.ts", "sites/spock.leostera.dev/src/book/render.ts",
+  "sites/spocklang.dev/src/onboarding.ts", "sites/spocklang.dev/src/book/render.ts",
 ];
 export const SITE_PROMOTION_PATHS = [
-  "sites/spock.leostera.dev/src/preview.ts", "sites/spock.leostera.dev/src/onboarding.ts",
-  "sites/spock.leostera.dev/src/book/render.ts", "sites/spock.leostera.dev/test/site.test.ts",
-  "sites/spock.leostera.dev/test/book.test.ts", "sites/spock.leostera.dev/test/unreleased.test.ts",
+  "sites/spocklang.dev/src/preview.ts", "sites/spocklang.dev/src/onboarding.ts",
+  "sites/spocklang.dev/src/book/render.ts", "sites/spocklang.dev/test/site.test.ts",
+  "sites/spocklang.dev/test/book.test.ts", "sites/spocklang.dev/test/unreleased.test.ts",
 ];
 
 function requireReviewedPromotion(root: string, next: string): void {
@@ -256,7 +256,7 @@ function requireReviewedPromotion(root: string, next: string): void {
   // The site includes feature-introduction prose and executable assertions, not just
   // an install version. Humans must promote these together before this planner runs.
   const preview = read(root, SITE_PROMOTION_PATHS[0]!);
-  const book = read(root, "sites/spock.leostera.dev/src/book/render.ts");
+  const book = read(root, "sites/spocklang.dev/src/book/render.ts");
   if (!preview.includes(`export const EXAMPLES_VERSION = '${next}';`) ||
       !book.includes(`>Spock ${next}</a>`) || !book.includes(`/tree/v${next}`)) {
     throw new ManualPromotionRequired([...SITE_PROMOTION_PATHS], `review site/book sources and assertions for ${next}; automatic feature promotion is unsafe`);
@@ -277,15 +277,15 @@ export const DOC_FIELDS: DocField[] = [
   { path: "specs/README.md", pattern: /( CLI with the `v)(\d+\.\d+\.0)(` corpus)/g },
   { path: "plugins/README.md", pattern: /(Use the Spock )(\d+\.\d+\.0)( CLI with these plugins)/g },
   { path: "plugins/README.md", pattern: /(these plugins from `v)(\d+\.\d+\.0)(`)/g },
-  { path: "crates/spock/SKILL.md", pattern: /(This skill targets Spock )(\d+\.\d+\.0)(\.)/g },
+  { path: "skills/spock/SKILL.md", pattern: /(This skill targets Spock )(\d+\.\d+\.0)(\.)/g },
   { path: "npm/spock-cli/README.md", pattern: /(This guide describes \*\*)(\d+\.\d+\.0)(\*\*)/g },
   { path: "plugins/npm/vitest-spock/README.md", pattern: /(This guide targets )(\d+\.\d+\.0)(\.)/g },
   { path: "plugins/npm/tear-spock/README.md", pattern: /(This guide targets )(\d+\.\d+\.0)(\.)/g },
   { path: "crates/spock_trace/README.md", pattern: /(spock_trace = \{ version = ")(\d+\.\d+)(")/g, count: 3, minor: true },
   { path: "crates/tear_spock/README.md", pattern: /(tear_spock = \{ version = ")(\d+\.\d+)(")/g, minor: true },
   { path: "crates/tear_spock/README.md", pattern: /(This guide targets )(\d+\.\d+\.0)(\.)/g },
-  { path: "crates/spock/SKILL.md", pattern: /(spock_trace = ")(\d+\.\d+)(")/g, minor: true },
-  ...["docs/bug_hunting.md", "sites/spock.leostera.dev/src/book/chapters/ch8.ts"].map(path => ({
+  { path: "skills/spock/SKILL.md", pattern: /(spock_trace = ")(\d+\.\d+)(")/g, minor: true },
+  ...["sites/spocklang.dev/content/bug_hunting.md", "sites/spocklang.dev/src/book/chapters/ch8.ts"].map(path => ({
     path, pattern: /(spock_trace = \{ version = ")(\d+\.\d+)(")/g, minor: true,
   })),
 ];
