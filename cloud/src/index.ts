@@ -2218,15 +2218,20 @@ portalApi.get("/config", async (c) => {
   });
 });
 
-const GITHUB_OAUTH_ALLOWED_HOSTS = new Set([
-  "cloud.spocklang.dev",
-  "spock-cloud.leostera.dev",
-]);
+const CANONICAL_GITHUB_OAUTH_HOST = "cloud.spocklang.dev";
+const LEGACY_GITHUB_OAUTH_HOSTS = new Set(["spock-cloud.leostera.dev"]);
+
+function canonicalGithubAuthRedirect(url: URL): string | null {
+  if (LEGACY_GITHUB_OAUTH_HOSTS.has(url.hostname.toLowerCase())) {
+    return `https://${CANONICAL_GITHUB_OAUTH_HOST}${url.pathname}${url.search}`;
+  }
+  return null;
+}
 
 function resolveGithubOAuthRedirectUri(url: URL): string | undefined {
   const host = url.hostname.toLowerCase();
-  if (url.protocol === "https:" && GITHUB_OAUTH_ALLOWED_HOSTS.has(host)) {
-    return `https://${host}/auth/github/callback`;
+  if (url.protocol === "https:" && host === CANONICAL_GITHUB_OAUTH_HOST) {
+    return `https://${CANONICAL_GITHUB_OAUTH_HOST}/auth/github/callback`;
   }
   if (
     (url.protocol === "http:" || url.protocol === "https:") &&
@@ -2238,8 +2243,12 @@ function resolveGithubOAuthRedirectUri(url: URL): string | undefined {
 }
 
 function handleGithubLogin(c: AppContext) {
-  const clientId = c.env.GITHUB_APP_CLIENT_ID?.trim();
   const url = new URL(c.req.url);
+  const canonical = canonicalGithubAuthRedirect(url);
+  if (canonical) {
+    return c.redirect(canonical, 302);
+  }
+  const clientId = c.env.GITHUB_APP_CLIENT_ID?.trim();
   const home = portalHomePath();
   if (!clientId) {
     return c.redirect(`${home}?auth_error=github_oauth_not_configured`, 302);
@@ -2263,6 +2272,10 @@ function handleGithubLogin(c: AppContext) {
 
 async function handleGithubCallback(c: AppContext) {
   const url = new URL(c.req.url);
+  const canonical = canonicalGithubAuthRedirect(url);
+  if (canonical) {
+    return c.redirect(canonical, 302);
+  }
   const home = portalHomePath();
   const code = c.req.query("code") ?? "";
   const state = c.req.query("state") ?? "";
