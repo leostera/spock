@@ -1,6 +1,6 @@
 //! Reverse the importer's per-tag set optimization. Resolve the entire
 //! layout from declared types before looking at either graph's values.
-use super::values::Variants;
+use super::values::{RecordLabel, RecordTag, Variants};
 use spock_diff::canonical::CanonicalValue as V;
 use spock_ir::{Program, Type, TypeDefKind, Value};
 use spock_migrate::infer::{to_pascal, to_snake};
@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 struct Bucket<'a> {
     index: usize,
     tag_key: &'a str,
-    tag: &'a str,
+    tag: &'a RecordTag,
     fields: &'a [String],
 }
 
@@ -25,10 +25,10 @@ fn bucket<'a>(
     var: &str,
     ty: &str,
     ctor: &str,
-    record: &'a (String, String, Vec<String>),
+    record: &'a RecordLabel,
 ) -> Option<Bucket<'a>> {
     let (tag_key, tag, fields) = record;
-    let field = to_snake(&format!("{var}_{tag}"));
+    let field = to_snake(&format!("{var}_{}", tag.name()));
     let index = p.state_fields().iter().position(|f| f.name == field)?;
     let Type::Set(elem) = p.tys[p.state_fields()[index].ty.index()] else { return None };
     let Type::Def(id) = p.tys[elem.index()] else { return None };
@@ -101,7 +101,7 @@ impl<'a> Layout<'a> {
                     if payload.len() != b.fields.len() {
                         return Err("incomplete bucket record".into());
                     }
-                    let mut record = vec![(V::String(b.tag_key.into()), V::String(b.tag.into()))];
+                    let mut record = vec![(V::String(b.tag_key.into()), b.tag.value())];
                     for (key, v) in b.fields.iter().zip(payload) {
                         record.push((V::String(key.clone()), decode(v)?));
                     }

@@ -145,6 +145,9 @@ fn compare() -> Result<Json, String> {
         spock_types::load("probe.spock", &source, Some("probe")).map_err(|e| format!("{e:?}"))?;
     let log = fs::read_to_string("migration.log").map_err(|e| e.to_string())?;
     let (strings, sentinel, variants) = values::metadata(&log)?;
+    values::validate_tags(&variants, || {
+        fs::read_to_string("graph.cfg").map_err(|e| e.to_string())
+    })?;
     let layout = split::Layout::new(&p, &log, &variants)?;
     let fields = layout.names.iter().map(String::as_str).collect::<Vec<_>>();
     let opts = GraphOptions { max_states: limit, ..GraphOptions::default() };
@@ -412,14 +415,65 @@ TypeOK == msgs \subseteq Message
             r#"[["S","A",["k","a",[]]],["S","B",["k","a",[]]]]"#,
             r#"[["S","A",["k","a",["k"]]]]"#,
             r#"[["S","A",["k","a",["fromPeer","from_peer"]]]]"#,
+            r#"[["S","A",["type",{},[]]]]"#,
+            r#"[["S","A",["type",{"atom":""},[]]]]"#,
+            r#"[["S","A",["type",{"atom":"a!"},[]]]]"#,
+            r#"[["S","A",["type",{"atom":"A","other":"B"},[]]]]"#,
+            r#"[["S","A",["type",{"atom":"A"},[]]],["S","B",["type",{"atom":"A"},[]]]]"#,
             "[] []",
         ] {
             assert!(parse(invalid).is_err(), "{invalid}");
         }
         let v = parse(r#"[["S","A",null],["R","A",["type","a!",["fromPeer"]]]]"#).unwrap();
         assert_eq!(v["S"]["A"], None);
-        assert_eq!(v["R"]["A"].as_ref().unwrap().1, "a!");
+        assert_eq!(v["R"]["A"].as_ref().unwrap().1.value(), CanonicalValue::String("a!".into()));
+        let v = parse(r#"[["R","A",["type",{"atom":"Read"},["fromPeer"]]]]"#).unwrap();
+        assert_eq!(v["R"]["A"].as_ref().unwrap().1.value(), CanonicalValue::Atom("Read".into()));
         assert!(values::metadata("  - variant labels: []\n  - variant labels: []").is_err());
+    }
+
+    #[test]
+    fn atom_discriminants_round_trip_without_string_coercion() {
+        let source = r#"---- MODULE Tags ----
+EXTENDS Sequences
+CONSTANTS Read, Write, Batch
+VARIABLE log
+Entry == LET Flat == [type : {Read}] \cup [type : {Write}, flag : BOOLEAN]
+         IN Flat \cup [type : {Batch}, entries : Seq(Flat)]
+State == [logs : Seq(Entry)]
+Init == log = [logs |-> <<[type |-> Batch, entries |-> <<[type |-> Write, flag |-> TRUE]>>]>>]
+Next == UNCHANGED log
+TypeInvariant == log \in State
+===="#;
+        let cfg = "CONSTANTS Read = Read Write = Write Batch = Batch\nINIT Init\nNEXT Next\nINVARIANT TypeInvariant";
+        let m = spock_migrate::migrate_str(source, Some(cfg), &Default::default()).unwrap();
+        assert!(m.typecheck_errors.is_empty(), "{:?}\n{}", m.typecheck_errors, m.code);
+        let p = spock_types::load("tags.spock", &m.code, None).unwrap();
+        let g = explore_graph(&p, &GraphOptions::default()).unwrap();
+        assert_eq!(g.states.len(), 1);
+        let log = m.optimizations_applied.iter().map(|s| format!("  - {s}\n")).collect::<String>();
+        let (strings, sentinel, variants) = values::metadata(&log).unwrap();
+        values::validate_tags(&variants, || Ok(cfg.into())).unwrap();
+        for bad in [
+            cfg.replace("Read = Read", ""),
+            cfg.replace("Write = Write", "Write = Read"),
+            cfg.replace("Batch = Batch", "Batch = Batch Batch = Batch"),
+        ] {
+            assert!(values::validate_tags(&variants, || Ok(bad)).is_err());
+        }
+        let decode = |labels: &values::Variants| {
+            let mut names = values::SourceNames::default();
+            values::translated(&p, &g.states[0][0], &strings, sentinel, labels, &mut names)
+        };
+        let expected = r#"/\ log = [logs |-> <<[type |-> Batch, entries |-> <<[type |-> Write, flag |-> TRUE]>>]>>]"#;
+        let shape = |s: &str| values::state(s, &["log"]).unwrap().remove(0);
+        assert_eq!(decode(&variants).unwrap(), shape(expected));
+        assert_ne!(decode(&variants).unwrap(), shape(&expected.replace("Batch", "\"Batch\"")));
+        let mut missing = variants;
+        for (_, _, fields) in missing.values_mut().flat_map(|ctors| ctors.values_mut()).flatten() {
+            fields.clear();
+        }
+        assert!(decode(&missing).is_err());
     }
 
     #[test]

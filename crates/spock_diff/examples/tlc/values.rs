@@ -42,7 +42,30 @@ impl<'de> Visitor<'de> for StringLabels {
     }
 }
 
-type RecordLabel = (String, String, Vec<String>);
+// Model values and strings can have the same spelling in TLA+.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum RecordTag {
+    Literal(String),
+    ModelValue { atom: String },
+}
+
+impl RecordTag {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Literal(s) | Self::ModelValue { atom: s } => s,
+        }
+    }
+
+    pub fn value(&self) -> V {
+        match self {
+            Self::Literal(s) => V::String(s.clone()),
+            Self::ModelValue { atom } => V::Atom(atom.clone()),
+        }
+    }
+}
+
+pub type RecordLabel = (String, RecordTag, Vec<String>);
 pub type Variants = BTreeMap<String, BTreeMap<String, Option<RecordLabel>>>;
 
 fn variant_labels(text: &str) -> Result<Variants, String> {
@@ -60,6 +83,9 @@ fn variant_labels(text: &str) -> Result<Variants, String> {
         if let Some((key, tag, fields)) = &record {
             let unique: BTreeSet<_> = fields.iter().map(|f| to_snake(f)).collect();
             if key.is_empty()
+                || matches!(tag, RecordTag::ModelValue { atom } if atom.is_empty()
+                    || atom.bytes().any(|b| !b.is_ascii_alphanumeric() && b!=b'_')
+                    || atom.bytes().all(|b| b.is_ascii_digit() || b==b'_'))
                 || fields.contains(key)
                 || unique.len() != fields.len()
                 || !tags.insert((name, tag.clone()))
@@ -72,6 +98,52 @@ fn variant_labels(text: &str) -> Result<Variants, String> {
         }
     }
     Ok(variants)
+}
+
+// Atom discriminants are folded into constructors, so no separate
+// constant need survive in the generated model. Require the configured
+// identity, the declared constructor and an injective mapping.
+pub fn validate_tags(
+    variants: &Variants,
+    config: impl FnOnce() -> Result<String, String>,
+) -> Result<(), String> {
+    use spock_migrate::cfg::{AssignKind, CfgVal, parse_cfg};
+    let mut atoms = BTreeSet::new();
+    let mut literal = false;
+    for ctors in variants.values() {
+        for (ctor, record) in ctors {
+            match record {
+                Some((key, RecordTag::ModelValue { atom }, _)) => {
+                    if key != "type"
+                        || *ctor != spock_migrate::infer::to_variant_name(atom)
+                        || !atoms.insert(atom)
+                    {
+                        return Err("ambiguous model-value variant".into());
+                    }
+                }
+                Some((_, RecordTag::Literal(_), _)) => literal = true,
+                None => {}
+            }
+        }
+    }
+    if atoms.is_empty() {
+        return Ok(());
+    }
+    if literal {
+        return Err("mixed variant tag kinds".into());
+    }
+    let cfg = parse_cfg(&config()?)?;
+    for atom in atoms {
+        let mut bindings = cfg.constants.iter().filter(|c| &c.name == atom);
+        let Some(c) = bindings.next() else { return Err("missing model-value tag".into()) };
+        if bindings.next().is_some()
+            || c.module.is_some()
+            || !matches!(&c.kind,AssignKind::Value(CfgVal::ModelValue(v)) if v==atom)
+        {
+            return Err("unconfirmed model-value tag".into());
+        }
+    }
+    Ok(())
 }
 
 pub fn metadata(log: &str) -> Result<(Strings, Option<&str>, Variants), String> {
@@ -329,7 +401,7 @@ pub fn translated(
             match labels.get(&ctor.name).ok_or("missing variant label")? {
                 None if args.len() == 1 && ctor.fields[0].name == "val" => rec(&args[0])?,
                 Some((key, tag, fields)) if fields.len() == args.len() => {
-                    let mut entries = vec![(V::String(key.clone()), V::String(tag.clone()))];
+                    let mut entries = vec![(V::String(key.clone()), tag.value())];
                     for ((name, field), arg) in fields.iter().zip(&ctor.fields).zip(args) {
                         if to_snake(name) != field.name {
                             return Err("mismatched variant payload".into());
