@@ -4,7 +4,10 @@ Release posts with full walkthroughs and examples live at
 [spocklang.dev/changelog](https://spocklang.dev/changelog). This file records
 changes on `main` between releases.
 
-## Unreleased
+## 0.22.0 — 2026-12-31
+
+Spock 0.22 adds semantic diffing, a much faster engine, and dramatically wider
+real-world TLA+/Quint migration support.
 
 ### Added
 
@@ -15,38 +18,40 @@ changes on `main` between releases.
   [RFD0028](docs/rfds/RFD0028-diff.md).
 - **Parallel diff exploration**: `--workers N` splits the budget across sides
   A and B, exploring both concurrently when `N >= 2` while keeping JSON output
-  and error precedence byte-identical to `--workers 1`.
+  and error precedence byte-identical to `--workers 1` ([#114](https://github.com/leostera/spock/issues/114)).
 - **Migration cache for diff**: migrated TLA+/Quint output is cached in the
   content-addressed `spock_cache` store under `<cache-root>/migrate/v2`, keyed
   by migration mode/options, binary `BuildId`, and BLAKE3 content digests. The
   v2 manifest records canonical symlink identities, transitive dependencies
   (`EXTENDS`, `INSTANCE`, `.cfg`, Quint imports), and negative missing-path
   probes. Bypass with `--no-cache` or `SPOCK_NO_CACHE=1`; set
-  `SPOCK_TIMINGS=1` for per-phase stderr timings.
+  `SPOCK_TIMINGS=1` for per-phase stderr timings ([#116](https://github.com/leostera/spock/issues/116)).
 - **Verified diff solvers**: incremental active-cell directed color refinement,
   interchangeable twin/component reduction, verified automorphism orbit pruning,
   Paige–Tarjan bisimulation, shared-quotient lazy watched-support completed
   simulation, and compact split-DAG HML witnesses, with checked state/memory
-  budgets.
+  budgets ([#117](https://github.com/leostera/spock/issues/117), [#118](https://github.com/leostera/spock/issues/118)).
+- **Resident CUDA worker on Linux**: `spock` supervises a prewarmed CUDA worker
+  daemon and reuses a thread-bound resident check session for GPU checks.
+- **CUDA Linux builds**: `install.sh` accepts `SPOCK_CUDA=1` for a verified CUDA
+  build, and releases now publish CUDA-capable GNU Linux archives alongside the
+  portable musl builds. `spock upgrade` keeps the installed Linux ABI and
+  verifies the staged version; `install.sh` warns when another `spock` on `PATH`
+  masks the CUDA build.
+- **Progressive-disclosure guides**: new Markdown guides for install, syntax,
+  TLA+/Quint migration, daemon upkeep, bug hunting, and `spock diff` are served
+  at `spocklang.dev/*.md`.
 - **`spock_dst_wasm` crate**: moved from `dst/spock-dst-wasm` to
   `crates/spock_dst_wasm` and deduplicated with the copy embedded in `spock`.
-- **Cloud network policy**: Spock Cloud containers run with outbound internet by
-  default so campaigns can install dependencies and run project tests. The New
-  Campaign form exposes an unchecked **Airgapped** checkbox; `airgapped: true`
-  is an opt-in in REST and MCP calls. Airgapped campaigns keep the strict
-  no-network policy, and findings from airgapped campaigns always verify
-  airgapped.
-- **Cloud endpoints**: canonical cloud domain `cloud.spocklang.dev`; the public
-  site is served at `spocklang.dev` and `www.spocklang.dev`, with
-  `spock.leostera.dev` redirecting to `spocklang.dev`. `spock-cloud.leostera.dev`
-  remains an alias.
 
 ### Changed
 
 - **Engine graph/store stack**: compact encoded-word `ExploredGraph` with lazy
-  decoding and CSR adjacency; deterministic parallel BFS in `explore_graph`;
-  single-writer Store with quiescent-barrier reclamation of retired slot tables;
-  and automatic per-state JIT tier-up.
+  decoding and CSR adjacency ([#113](https://github.com/leostera/spock/issues/113));
+  deterministic parallel BFS in `explore_graph` ([#115](https://github.com/leostera/spock/issues/115));
+  single-writer Store with quiescent-barrier reclamation of retired slot tables
+  ([#122](https://github.com/leostera/spock/issues/122)); and automatic
+  per-state JIT tier-up.
 - **Compiler and engine lowerings**: lazy `min`/`max`, unified
   `is_empty`/disjointness, filtered identity set counting, domain streaming and
   Pascal rank-interval subset slicing, guarded-map narrowing, hoist/caching
@@ -54,26 +59,79 @@ changes on `main` between releases.
   `Op2::Disjoint` checks built-set `(A & B).is_empty()` in one operation without
   materializing the intersection (see
   `crates/spock_engine/bench/disjoint-2026-12-31.json`).
+- **CLI defaults**: new `spock.toml` files default to `gpu = true`, and
+  `spock init` prints a clear next step after creating a project.
+- **GPU and Metal**: CUDA records exact graphs, checks temporal properties on
+  device, and runs product reachability and fair SCC decomposition on CUDA;
+  Metal liveness checks validate every command completion and size every
+  liveness part for all edges. Shared liveness/fairness automata reduce
+  duplication across backends.
 - **Documentation and site layout**: user guides now live in
   `sites/spocklang.dev/content/`, papers in `docs/papers/`, and the coding-agent
   skill in `skills/spock/SKILL.md` (with `crates/spock/SKILL.md` kept as a
   symlink for the binary's embedded copy). The dead `bughunt/` catalog and its
-  unrouted site page were removed.
-- **Cloud web UI**: responsive layouts for mobile and tablet, touch-dismissible
-  command palette, and an expanded Playwright responsive regression harness.
+  unrouted site page were removed, public endpoints moved to `spocklang.dev`,
+  and benchmark tabs now show each checker's fastest verified run.
 
 ### Fixed
 
-- Restored the fold depth limit and validated `match` exhaustiveness in
-  `spock_ir::Program::validate`.
-- Clarified Lean proof scope wording: the Lean development proves verifier
-  specifications and mathematical models, not the Rust implementations; the
-  new compact-graph, isomorphism, bisimulation/simulation, and lazy-set proofs
-  are documented in `formal/TypedTLA/PROOF_SCOPE.md`.
-- Scoped `spock_diff` soundness docs and notes so `NotIsomorphic` and
-  `NotBisimilar` without a separate certificate are not described as certified.
-- Many migrator fixes for TLA+/Quint parity (see `git log` for the individual
-  commits).
+- **Real-world TLA+/Quint migration ([#121](https://github.com/leostera/spock/issues/121))**:
+  importer fixes raised corpus migration coverage from 1,135 to 1,201 of 1,336
+  configurations (latest verified recheck; further fixes landing before
+  release), including repository and sibling-module import resolution, TLC
+  deadlock configuration, finite powersets with optional quorums, tagged records
+  and message variants, sequence/map/domain inference, symbolic function
+  domains, and fairness/`UNCHANGED`/`EXCEPT` handling.
+- **Engine**: restored the fold depth limit and validated `match` exhaustiveness
+  in `spock_ir::Program::validate`; preserved overflow and error order in
+  recursive set folds; preserved ghost dependencies for fallible indexed
+  updates; kept simultaneous assignment in tail-call loops; fixed partial-spawn
+  and GrowGate deadlocks, chunk-cap guards, and retired-table reclamation.
+- **Types**: fixed ambiguous trait implementation specialization, record
+  indexing by a variant that names its fields, `Cardinality`/`Len` typing, and
+  strong-fairness projection evaluation.
+- **SMT and proofs**: model-based instantiation for quantified cvc5 witnesses,
+  freshening quantifier and lambda binders, checked rational constants before
+  lowering to `Real`, distinct conflicting extensional reads/calls, exclusion
+  of constraints on excluded states/steps, and truncated-witness reporting
+  ([#107](https://github.com/leostera/spock/issues/107)).
+- **GPU and traces**: validated product automata before seeding/masking,
+  rounded integer-to-f32 conversions once, checked a bound action's result
+  before the next guard, fell back on recursive payloads before packed layouts,
+  and fixed trace logger/action/field merging plus malformed DST control
+  replies.
+- **Diff soundness**: scoped `spock_diff` docs so `NotIsomorphic` and
+  `NotBisimilar` without a separate certificate are not described as certified;
+  treated verifier failure as undecided and degraded post-violation runtime
+  errors to `unknown`.
+- **Formal scope**: clarified Lean proof scope wording — the Lean development
+  proves verifier specifications and mathematical models, not the Rust
+  implementations; new compact-graph, isomorphism, bisimulation/simulation, and
+  lazy-set proofs are documented in `formal/TypedTLA/PROOF_SCOPE.md`.
+
+### Performance
+
+- **Engine**: lazy set/domain streaming, filtered identity counting,
+  pre-interned small domains, narrowed guarded maps, lazy `min`/`max`,
+  single-op disjointness, parallel `explore_graph`, and the compact graph/store
+  stack. Benchmark numbers are refreshed on the `spocklang.dev` benchmark tabs.
+- **Diff**: Paige–Tarjan bisimulation, twin/component and orbit pruning,
+  concurrent side exploration, migration caching, and bounded simulation.
+- **CLI, daemon, and GPU**: thread-local allocation for concurrent proofs on
+  musl Linux ([#108](https://github.com/leostera/spock/issues/108),
+  [#109](https://github.com/leostera/spock/issues/109)), report-cache
+  avoidance for deadline-bound checks, CUDA PTX module reuse, parallel liveness
+  kernels, deferred metadata reads, and DST adapter buffer reuse.
+
+### Internal
+
+- Release automation builds and verifies CUDA-capable GNU Linux archives
+  alongside musl and accounts for the new `spock_diff` dependency.
+- `spock_oracle` records TLC verdicts and replays them through parity checks;
+  TLC answers are pinned for all 185 current configurations.
+- Lean proofs cover finite collection domains and powerset masks, sequential
+  breadth-first sleep sets, Store quiescent-barrier reclamation safety, parallel
+  `explore_graph` determinism/error ordering, and migration-cache soundness.
 
 ## 0.21.0 — 2026-12-28
 
