@@ -12188,10 +12188,37 @@ impl<'a> Emitter<'a> {
         }
 
         if matches!(op, InfixOp::FuncOverride) {
-            let l = self.emit_expr(lhs, scope, expected);
             // TLC's f @@ g takes f's value on the intersection. Bind both
             // operands first, including shadowed entries that can fail.
             let args = fresh_local_name("_override_args", scope);
+            let sequence_operand = |e: &Expr| {
+                !matches!(&e.kind, ExprKind::TupleLit(xs) if xs.is_empty())
+                    && matches!(self.guess_expr_ty(e, scope), Some(Ty::Seq(_) | Ty::Tuple(_)))
+            };
+            let left_seq = sequence_operand(lhs);
+            let right_seq = sequence_operand(rhs);
+            if let Some(Ty::Seq(elem)) = expected
+                && right_seq
+                && let ExprKind::Infix(InfixOp::MapTo, key, value) = &lhs.kind
+            {
+                let k = self.emit_expr(key, scope, Some(&Ty::Int));
+                let v = self.emit_expr(value, scope, Some(elem));
+                let r = self.emit_expr(rhs, scope, expected);
+                // In a sequence assignment the left binding replaces an
+                // existing one-based index, or appends at exactly n + 1.
+                return format!(
+                    "{{ let {args} = ({k}, {v}, {r}); \
+                     if 1 <= {args}.0 && {args}.0 <= {args}.2.len() {{ {args}.2.update({args}.0 - 1, {args}.1) }} \
+                     else if {args}.0 == {args}.2.len() + 1 {{ {args}.2.push({args}.1) }} \
+                     else {{ choose _nonsequence in {{{args}.2}} {{ false }} }} }}"
+                );
+            }
+            let sequence = matches!(expected, Some(Ty::Seq(_)));
+            let l = if !sequence && left_seq {
+                self.emit_function_table(lhs, scope)
+            } else {
+                self.emit_expr(lhs, scope, expected)
+            };
             if let ExprKind::Infix(InfixOp::MapTo, k, v) = &rhs.kind {
                 let (k_exp, v_exp) = match expected {
                     Some(Ty::Map(kt, vt)) => (Some(kt.as_ref()), Some(vt.as_ref())),
@@ -12199,9 +12226,7 @@ impl<'a> Emitter<'a> {
                 };
                 let ks = self.emit_expr(k, scope, k_exp);
                 let vs = self.emit_expr(v, scope, v_exp);
-                if matches!(self.guess_expr_ty(lhs, scope), Some(Ty::Seq(_)))
-                    && matches!(expected, Some(Ty::Seq(_)))
-                {
+                if sequence && left_seq {
                     // Existing indices are left-biased. Only the next
                     // contiguous index extends a sequence. A hole cannot
                     // be represented as a sequence, so fail if demanded.
@@ -12218,7 +12243,11 @@ impl<'a> Emitter<'a> {
                      else {{ {args}.0.update({args}.1, {args}.2) }} }}"
                 );
             }
-            let r = self.emit_expr(rhs, scope, expected);
+            let r = if !sequence && right_seq {
+                self.emit_function_table(rhs, scope)
+            } else {
+                self.emit_expr(rhs, scope, expected)
+            };
             let key = fresh_local_name("_k", scope);
             return render_function_override(&l, &r, &args, &key);
         }

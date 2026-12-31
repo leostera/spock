@@ -4943,6 +4943,17 @@ fn infer_expr(
                 InfixOp::LeadsTo | InfixOp::Guarantees => Ty::Temporal,
                 InfixOp::MapTo => Ty::Map(Box::new(lt), Box::new(rt)),
                 InfixOp::FuncOverride => {
+                    // Adding a key to a sequence can produce a sparse function.
+                    // A standalone result must keep all keys, even 0 or n + 2.
+                    if let (Ty::Map(key, value), Ty::Seq(elem))
+                    | (Ty::Seq(elem), Ty::Map(key, value)) =
+                        (solver.resolve(&lt), solver.resolve(&rt))
+                        && matches!(*key, Ty::Int)
+                        && !matches!(&lhs.kind, ExprKind::TupleLit(xs) if xs.is_empty())
+                        && !matches!(&rhs.kind, ExprKind::TupleLit(xs) if xs.is_empty())
+                    {
+                        return Ty::Map(key, Box::new(solver.unify(&value, &elem)));
+                    }
                     // Override combines keys but payloads can belong to
                     // disjoint scalar families. Keep both for the selected value.
                     if let (Ty::Map(lk, lv), Ty::Map(rk, rv)) =
