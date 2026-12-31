@@ -2,15 +2,22 @@
 
 ## Migration recheck on 31 December 2026
 
-At [a0950a6a7](https://github.com/leostera/spock/commit/a0950a6a77de94fe7851bd52c18ae8d52be0062d), **1,201 of 1,336 configurations migrated**. This recheck covers the migration step of [#121](https://github.com/leostera/spock/issues/121). The earlier end-to-end diff measurements below remain the baseline for comparison verdicts and timings.
+At [a6f99db41](https://github.com/leostera/spock/commit/a6f99db41), **1,265 of 1,336 configurations migrated** on the original layout. This recheck covers the migration step of [#121](https://github.com/leostera/spock/issues/121). The earlier end-to-end diff measurements below remain the baseline for comparison verdicts and timings.
 
-| Result | Original run | Migration recheck |
-| --- | ---: | ---: |
-| Migration succeeded | 1,135 | 1,201 |
-| Migration failed | 200 | 134 |
-| Root module missing | 1 | 1 |
+| Result | Original run | `a0950a6a7` | `b752c4802` | `e175c49cf` | `a6f99db41` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Migration succeeded | 1,135 | 1,201 | 1,221 | 1,246 | 1,265 |
+| Migration failed | 200 | 134 | 115 | 90 | 71 |
+| Root module missing | 1 | 1 | 1 | 1 | 1 |
 
-All 1,135 earlier successes still migrated. The 66 recoveries include 14 from duroxide, nine each from gh-aw and CCF, and eight from Apalache. Five successful migrations emitted diagnostics. The remaining 134 failures exceed the issue's target of fewer than 100. An import alone gives no evidence of equivalent behavior.
+Every success from the previous recheck still migrated except `vanlightly/formal-methods-playground :: tla/sharding_plugin/sharding_plugin.tla`, which now refuses `RandomSubset` draws instead of replacing each independent draw with one fixed `choose` (the old emission could prove equal two independently sampled subsets).
+
+What moved the number:
+
+- **Repository-scoped import resolution** (`2d20e3b96`, `e175c49cf`): a module that is not beside its importer resolves from the nearest enclosing `.git` checkout when the exact filename is unique there; two copies are an explicit `ambiguous module` error, and the lookup marks the observer incomplete so `spock diff` does not cache it as a complete dependency manifest. +25 rows (21 TlaLink, 3 HashiCorp Raft, 1 Cassandra).
+- **Integration of the unmerged migration work from `fix/industry-28`/`29`/`30`** (`a6f99db41`): 30 commits covering Apalache builders and left folds, tagged-record layouts and model-value tags, optional quorums, independent per-map helper signatures, selector resolution and record-domain inference. +20 rows across Apalache, Tarantool, Raft, Venice, gh-aw, PingCAP and TiKV, −1 for the `RandomSubset` refusal above.
+
+Remaining 71 failures by class: 9 `_unresolved_tla_expression`, 6 EtcdBinding init lost through `IF Bootstrapped THEN BootInit ELSE Init`, 6 Mongo `Map<TxId, …>` vs `Map<Shard, …>` instance typing, 4 HashiCorp RaftBinding `there's no type Rec3`, 3 `ambiguous import of Range from Util and Functions` (Dfinity), 3 `expected String, found Int`, plus a long tail of type mismatches. One row is a genuine blocker: `elastic/elasticsearch-formal-models` `Storage/tla/Storage.toolbox/model/MC.tla` is absent from its pinned commit.
 
 The Linux recheck used two isolated workers, a 60-second migration limit, the same 1,336 repository, module and configuration keys, and all 60 recorded repository commits. Each case had the sibling TLA+ sources, the selected configuration and the staged CommunityModules. The SHA-256 of the tab-separated manifest was `af7e415e09ee62edac0f062ce74d3d345b1283368dc96ceb882a89818a1828d6`.
 

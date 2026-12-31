@@ -76,12 +76,13 @@ real-world TLA+/Quint migration support.
 ### Fixed
 
 - **Real-world TLA+/Quint migration ([#121](https://github.com/leostera/spock/issues/121))**:
-  importer fixes raised corpus migration coverage from 1,135 to 1,201 of 1,336
-  configurations (latest verified recheck; further fixes landing before
-  release), including repository and sibling-module import resolution, TLC
-  deadlock configuration, finite powersets with optional quorums, tagged records
-  and message variants, sequence/map/domain inference, symbolic function
-  domains, and fairness/`UNCHANGED`/`EXCEPT` handling.
+  importer fixes raised corpus migration coverage from 1,135 to 1,265 of 1,336
+  configurations on the original layout (`a6f99db41`; 71 remaining, one of them
+  a missing root module), including repository-scoped import resolution for
+  unique sibling modules (ambiguity is an error), TLC deadlock configuration,
+  finite powersets with optional quorums, tagged records and message variants,
+  sequence/map/domain inference, symbolic function domains, and
+  fairness/`UNCHANGED`/`EXCEPT` handling.
 - **Engine**: restored the fold depth limit and validated `match` exhaustiveness
   in `spock_ir::Program::validate`; preserved overflow and error order in
   recursive set folds; preserved ghost dependencies for fallible indexed
