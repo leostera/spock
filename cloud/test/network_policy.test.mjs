@@ -328,6 +328,9 @@ describe("network policy: campaign agent prompt, tools, and executor", () => {
     assert.match(prompt, /At ~90% budget/);
     assert.match(prompt, /run_spock_check/);
     assert.match(prompt, /complete `\.spock` `spec_source`/);
+    assert.match(prompt, /Discover the stack from manifests/);
+    assert.match(prompt, /If the repo has `\.spock` specs, run `spock check`\/`spock prove`\/`spock test`/);
+    assert.match(prompt, /fast module\/crate test before a full workspace suite/);
     assert.match(prompt, /ANTI-LOOP/);
     assert.match(prompt, /DEEP BUGS ONLY/);
   });
