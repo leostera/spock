@@ -169,6 +169,126 @@ const LEAN_MODULES: readonly LeanModule[] = [
     topic: 'BFS Ample-Set Partial-Order Reduction (Peled C1/C3)',
     theorems: 'disjoint_rw_implies_indep, por_safety_sound_and_complete, por_deadlock_sound_and_complete, por_without_c3_unsound_counterexample',
   },
+  {
+    file: 'TypeCheck.lean',
+    topic: 'Structural typing of core expressions and actions',
+    theorems: 'infer_sound, checkAction_sound, infer_hint_witness, checkAction_error_witness',
+  },
+  {
+    file: 'Fixpoint.lean',
+    topic: 'Finite-state least fixed points & stabilization',
+    theorems: 'iterate_stabilizes, lfp_fixed, lfp_least',
+  },
+  {
+    file: 'DeadlineSplit.lean',
+    topic: 'Bounded response failures on progressing paths',
+    theorems: 'DeadlineSplit.miss_iff, DeadlineSplit.dp_failure_iff, DeadlineSplit.boundary_witness, DeadlineSplit.progress_required',
+  },
+  {
+    file: 'TemporalOps.lean',
+    topic: 'Assume–guarantee, temporal hiding, and fair prefixes',
+    theorems: 'guarantees_composition, guarantees_on_fair_paths_iff, safety_existsVar_iff_belief_nonempty, kv_ranking_complete',
+  },
+  {
+    file: 'TemporalContracts.lean',
+    topic: 'Source contracts, TLA+ while-plus, and separating examples',
+    theorems: 'tlaWhilePlus_iff, whilePlus_progress_counterexample, vacuity_requires_definedness',
+  },
+  {
+    file: 'TemporalAdequacy.lean',
+    topic: 'Concrete separating examples for temporal claims',
+    theorems: 'guarantees_model_agreement_insufficient, hidden_step_required',
+  },
+  {
+    file: 'LiveProjection.lean',
+    topic: 'Live projection SCC update and accepting edges',
+    theorems: 'live_satisfies_rule, mask_iff_live, masked_accepting_run_iff, fast_path_iff',
+  },
+  {
+    file: 'SleepSets.lean',
+    topic: 'Sequential breadth-first sleep sets',
+    theorems: 'sleep_bfs_exact, disjoint_footprints_sleep_sound, sleep_two_flags_exact',
+  },
+  {
+    file: 'Float.lean',
+    topic: 'Canonical floats, ordering, extrema, and rounding',
+    theorems: 'FloatVal.fromBits_canonical, FloatVal.totalCmp_eq_iff, FloatVal.negZero_lt_posZero',
+  },
+  {
+    file: 'Rational.lean',
+    topic: 'Exact normalized rational arithmetic',
+    theorems: 'Rat.add_sound, Rat.mul_sound, smallRat_roundtrip, smallRat_cross_mul_no_i64_overflow',
+  },
+  {
+    file: 'Ghost.lean',
+    topic: 'Ghost taint, erasure, and conditional fairness transfer',
+    theorems: 'ghost_taint_expr_noninterf, ghost_erasure_safety_iff, ghost_erasure_fair_liveness_iff',
+  },
+  {
+    file: 'TraitsSROA.lean',
+    topic: 'Linear consumption, effect summaries, and SROA shape isomorphism',
+    theorems: 'linearity_no_double_consume, sroaStateIso, sroa_safety_deadlock_iff, sroa_temporal_iff',
+  },
+  {
+    file: 'Views.lean',
+    topic: 'Concrete view traces and conditional quotient safety/depth',
+    theorems: 'view_explorer_concrete_trace_sound, view_congruence_safety_sound_and_complete, view_congruence_shortest_depth_exact',
+  },
+  {
+    file: 'ClosuresTry.lean',
+    topic: 'Registered closures at equal fuel and Result hoisting',
+    theorems: 'defunc_eval_equiv, try_hoist_equiv, try_short_circuit_skips_rhs, try_hygiene_no_capture',
+  },
+  {
+    file: 'CoverageTransforms.lean',
+    topic: 'Stuttering probes, guard splits, and write-goal coverage',
+    theorems: 'probe_augment_reach_iff, probe_first_witness_is_shortest, splitRequire_eval_eq, writeGoal_sound_and_complete',
+  },
+  {
+    file: 'GpuLowering.lean',
+    topic: 'Balanced short-circuit folds and masked set packing',
+    theorems: 'foldBalancedBin_sound, packWideSet_in_domain_exact, packWideSet_skip_zero_possible_counterexample',
+  },
+  {
+    file: 'CollectionDomains.lean',
+    topic: 'Finite unions, powersets, total maps, and GPU mask agreement',
+    theorems: 'mem_flattenSets, mem_powersetVals, mem_mapsVals, powersetVals_gpu_iff',
+  },
+  {
+    file: 'TypeDirectedOpts.lean',
+    topic: 'Constructor tags and bounded bit packing',
+    theorems: 'smallCtor1_ne_emptySet, packBitFields_roundtrip, hybridSeenPack_injective',
+  },
+  {
+    file: 'HoistCaching.lean',
+    topic: 'Hoisting, lazy caching, let sinking, and invariant-guard breaks',
+    theorems: 'lazy_cached_equiv_exact, pure_step_let_sink_equiv, invariant_guard_break_equiv, vm_memo_sound',
+  },
+  {
+    file: 'LazySets.lean',
+    topic: 'Lazy set consumers, emptiness, count, membership, and Op2::Disjoint',
+    theorems: 'lazyMin_comp_eq, eval_inter_isEmpty_eq, disjointMerge_eq_all_not_mem, eval_mem_setInter_eq',
+  },
+  {
+    file: 'LazyDomains.lean',
+    topic: 'Pascal rank-interval subset slicing and guarded map narrowing',
+    theorems: 'pascalRankInterval_slice_eq_filter, kSubsets_mem_iff, binomPrefixSum_all',
+  },
+  {
+    file: 'CompactGraph.lean',
+    topic: 'Compact word arena, CSR adjacency, and representative projection',
+    theorems: 'compactInternList_equiv_eager, csr_build_succs_eq, repProjectAB_partition_iff',
+  },
+  {
+    file: 'GraphIso.lean',
+    topic: 'Verified graph isomorphism, refinement, twins, and orbit pruning',
+    theorems: 'verifyBijection_iff, iso_preserves_activeCellRefineSeq, twin_class_reindexing_preserves_iso, verified_orbit_pruning_sound',
+  },
+  {
+    file: 'BisimSim.lean',
+    topic: 'Paige–Tarjan bisimulation, HML witnesses, quotients, and certificates',
+    theorems: 'paigeTarjan_sound_and_complete, split_dag_hml_sound, completedSim_quotient_iff, verifySupportCert_sound, verifyRankCert_sound',
+  },
 ];
 
 function paperRow(paper: ResearchPaper): string {
@@ -220,7 +340,7 @@ export function researchPage(): string {
         content: `<div class="subpage-sec-head">
         <h2 id="lean-heading">Mechanized in Lean 4</h2>
         <p>
-          <a href="${REPO}/tree/main/formal/TypedTLA"><code>formal/TypedTLA</code></a> verifies the core meta-theory of Typed TLA — plus Cone-of-Influence projection and BFS Ample-Set Partial-Order Reduction — in <strong>13,407 lines of pure Lean 4</strong> across 22 modules (zero <code>sorry</code>, zero Mathlib, standard axioms only, checked in CI on every push).
+          <a href="${REPO}/tree/main/formal/TypedTLA"><code>formal/TypedTLA</code></a> verifies the core meta-theory of Typed TLA — plus Cone-of-Influence projection, BFS Ample-Set Partial-Order Reduction, lazy set/domain lowerings, compact graph storage, graph isomorphism, and bisimulation/simulation verifiers — in <strong>34,817 lines of pure Lean 4</strong> across 47 files (45 proof modules plus the root index and audit) with zero <code>sorry</code>, zero Mathlib, standard axioms only, checked in CI on every push.
         </p>
       </div>
       <div class="table-card col-breakout cl-table-wrap">
@@ -238,7 +358,7 @@ export function researchPage(): string {
         </table>
       </div>
       <p class="subpage-note">
-        Scope: these proofs establish mathematical properties of the calculus, decision procedures, and reduction algorithms. They do not formally verify the Rust implementation, Cranelift/Metal codegen, SMT solver, or application code. For language and engine design records, see <a href="${REPO}/tree/main/docs/rfds"><code>docs/rfds/</code></a> (RFD0001–RFD0023).
+        Scope: these proofs establish mathematical properties of the calculus, decision procedures, and reduction algorithms. They do not formally verify the Rust implementation, Cranelift/Metal codegen, SMT solver, or application code. For language and engine design records, see <a href="${REPO}/tree/main/docs/rfds"><code>docs/rfds/</code></a> (RFD0001–RFD0028).
       </p>`,
       }),
     ].join('\n\n'),

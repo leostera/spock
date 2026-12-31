@@ -94,6 +94,7 @@ describe('spocklang.dev worker', () => {
       'spock trace',
       'spock fmt',
       'spock lint',
+      'spock diff',
       'spock migrate',
       'spock daemon',
       'spock mcp',
@@ -178,7 +179,7 @@ describe('spocklang.dev worker', () => {
 
   test('syntax.md covers core language features and authoring tooling', async () => {
     const guide = await handle(new Request('https://spocklang.dev/syntax.md'))!.text();
-    for (const token of ['Nat', 'exists', 'spock fmt', 'spock.toml', 'spock lsp']) {
+    for (const token of ['Nat', 'exists', 'spock fmt', 'spock.toml', 'spock lsp', '23 tools', 'spock_diff']) {
       expect(guide).toContain(token);
     }
     expect(guide).toMatch(/fn\([^)]*\)/);
@@ -205,8 +206,17 @@ describe('spocklang.dev worker', () => {
 
   test('diff.md covers pair, git, and capped semantic diff workflows', async () => {
     const guide = await handle(new Request('https://spocklang.dev/diff.md'))!.text();
-    expect(guide).toContain('spock diff');
-    expect(guide).toContain('--max-states');
+    for (const token of [
+      'spock diff',
+      '--max-states',
+      '--workers',
+      '--no-cache',
+      'SPOCK_TIMINGS=1',
+      'SPOCK_NO_CACHE=1',
+      'bisimilar',
+      'GraphIso.lean',
+      'BisimSim.lean',
+    ]) expect(guide).toContain(token);
   });
 
   test('migration.md preserves the 0.13->0.14 and 0.16->0.17 migration facts', async () => {
@@ -502,12 +512,12 @@ describe('spocklang.dev worker', () => {
       'Apalache',
       'WarpSpec',
       'Everystate',
-      '74 Lean 4 theorems',
+      '100+ Lean 4 theorems',
       'TemporalOps.lean',
     ]) expect(tlaHtml).toContain(needle);
 
     const quintHtml = await handle(new Request('https://spocklang.dev/compare/quint'))!.text();
-    for (const needle of ['guarantees', 'exists_var', 'forall_var', '74 theorems', 'TemporalOps.lean']) {
+    for (const needle of ['guarantees', 'exists_var', 'forall_var', '100+ theorems', 'TemporalOps.lean']) {
       expect(quintHtml).toContain(needle);
     }
   });
@@ -525,6 +535,11 @@ describe('spocklang.dev worker', () => {
     expect(html).toContain('COI.lean');
     expect(html).toContain('POR.lean');
     expect(html).toContain('Probability.lean');
+    expect(html).toContain('CompactGraph.lean');
+    expect(html).toContain('GraphIso.lean');
+    expect(html).toContain('BisimSim.lean');
+    expect(html).toContain('LazySets.lean');
+    expect(html).toContain('RFD0001–RFD0028');
     expect(handle(new Request('https://spocklang.dev/research/'))?.status).toBe(301);
     expect(handle(new Request('https://spocklang.dev/research', { method: 'POST' }))?.status).toBe(405);
   });
@@ -543,7 +558,7 @@ describe('spocklang.dev worker', () => {
       'forall_var',
       'hiding',
       'TemporalOps.lean',
-      '74 theorems',
+      '100+ theorems',
       'once',
       'within',
       'possibly',

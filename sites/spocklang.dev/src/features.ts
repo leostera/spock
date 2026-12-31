@@ -152,7 +152,7 @@ model handshake_and_refinement {
     properties = [mutual_contract, prophecy_refines];
     refines = [abs_choice via State::as_abs hiding guess: Val];
 }`,
-    note: 'Checked by spock check (CPU & WebAssembly, Phase 1 & Phase 2), spock prove, and --symbolic; 74 theorems (0 sorry) in TypedTLA/TemporalOps.lean.',
+    note: 'Checked by spock check (CPU & WebAssembly, Phase 1 & Phase 2), spock prove, and --symbolic; 100+ theorems (0 sorry) in TypedTLA/TemporalOps.lean.',
   },
   {
     id: 'past',
@@ -332,13 +332,13 @@ const LOGIC_MATRIX: readonly LogicRow[] = [
     logic: 'Assume–guarantee (-+->)',
     operators: 'guarantees(F, G)',
     engines: 'check (CPU/WASM, Phase 1 & Phase 2), prove, --symbolic',
-    lean: 'TemporalOps.lean (74 theorems, 0 sorry)',
+    lean: 'TemporalOps.lean (100+ theorems, 0 sorry)',
   },
   {
     logic: 'Temporal hiding (\\EE / \\AA)',
     operators: 'exists_var, forall_var, after(x), refines ... hiding',
     engines: 'check (CPU/WASM, Phase 1 & Phase 2), prove, --symbolic',
-    lean: 'TemporalOps.lean (74 theorems, 0 sorry)',
+    lean: 'TemporalOps.lean (100+ theorems, 0 sorry)',
   },
   {
     logic: 'Past time (LTL + Past)',

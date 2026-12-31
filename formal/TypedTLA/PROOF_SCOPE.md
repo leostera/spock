@@ -117,6 +117,34 @@ sections with RFD0001 and the [compiled engine](../../docs/rfds/RFD0004-compiled
   subset-guard narrowing (with an `Except ε` model that preserves the error value for two
   guards), and guarded-map/type-domain streaming equivalences. These are abstract models of
   the algorithms; they do not prove the Rust lowering or full compiler error precedence.
+* [LazySets](TypedTLA/LazySets.lean) proves exact semantic equivalence and error-preservation
+  boundaries for the zero-opcode lazy set lowerings: lazy `min`/`max`, unified `is_empty`
+  and disjointness (including the early-exit merge behind `Op2::Disjoint`), filtered identity
+  counting, membership and unordered quantifier streaming, and order-preserving `each_bind`
+  streaming. The short-circuiting counterexamples show where totality premises are required.
+  These proofs concern the abstract evaluator and do not verify the Rust compiler's lowering
+  choices or error precedence.
+
+## Graph representations and semantic diff
+
+* [CompactGraph](TypedTLA/CompactGraph.lean) proves that the flat fixed-width word arena with
+  collision-checked lookup and lazy decoding matches eager list storage (keyed and unkeyed),
+  that CSR construction preserves successor lists and edge counts (including padded truncated
+  frontiers), and that representative-based canonical projection and lazy HML predicate
+  rendering match eager label tables. The hash function is arbitrary; the proof does not
+  verify the Rust arena layout, parallel search, or memory budgets.
+* [GraphIso](TypedTLA/GraphIso.lean) proves the specification-level soundness and completeness
+  of the isomorphism verifier, initial structural invariants and active-cell directed
+  refinement, twin-class reindexing, and prefix-fixing orbit pruning with verified
+  automorphisms (plus counterexamples when pruning conditions are dropped). It proves the
+  verifier specifications, not the Rust linear-time implementations; `NotIsomorphic` without
+  a certificate remains a search/invariant conclusion.
+* [BisimSim](TypedTLA/BisimSim.lean) proves Paige–Tarjan partition refinement soundness and
+  completeness, split-DAG HML witness soundness (including the live initial predicate), strong
+  bisimulation quotient invariance for strict and stuttering completed simulation, and the
+  soundness of positive support and negative rank certificate verifiers, with counterexamples
+  for dropped deadlock and monotonicity conditions. It proves the verifier specifications, not
+  the Rust solvers; `NotBisimilar` without a certificate remains a search conclusion.
 
 ## Temporal and probabilistic reasoning
 

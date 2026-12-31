@@ -112,6 +112,12 @@ for related work.
 | Constructor tags and bounded bit packing | `TypedTLA/TypeDirectedOpts.lean` | `smallCtor1_ne_emptySet`, `packBitFields_roundtrip`, `hybridSeenPack_injective` |
 | Safety and general temporal guarantees, fair prefixes and step endpoints | `TypedTLA/TemporalOps.lean` | `guarantees_composition`, `safety_guarantees_iff_monitor`, `guarantees_general_ltl_iff`, `StepNBA.withValuation_prefix_iff`, `StepNBA.guarantees_iff`, `fair_prefix_iff`, `guarantees_on_fair_paths_iff` |
 | Hidden-variable beliefs, projection and complementation under their respective hypotheses | `TypedTLA/TemporalOps.lean` | `safety_existsVar_iff_belief_nonempty`, `projNba_accepts_iff_exists_witness`, `miyano_hayashi_weak_complement_iff`, `kv_ranking_complete` |
+| Hoisting, lazy caching, let sinking and invariant-guard breaks | `TypedTLA/HoistCaching.lean` | `lazy_cached_equiv_exact`, `pure_step_let_sink_equiv`, `invariant_guard_break_equiv`, `vm_memo_sound` |
+| Pascal rank-interval subset slicing and guarded map narrowing | `TypedTLA/LazyDomains.lean` | `pascalRankInterval_slice_eq_filter`, `kSubsets_mem_iff`, `binomPrefixSum_all` |
+| Lazy set consumers, emptiness, count, membership and disjointness | `TypedTLA/LazySets.lean` | `lazyMin_comp_eq`, `eval_inter_isEmpty_eq`, `disjointMerge_eq_all_not_mem`, `eval_mem_setInter_eq` |
+| Compact word arena, CSR adjacency and representative projection | `TypedTLA/CompactGraph.lean` | `compactInternList_equiv_eager`, `csr_build_succs_eq`, `repProjectAB_partition_iff` |
+| Verified graph isomorphism, active-cell refinement, twins and orbit pruning | `TypedTLA/GraphIso.lean` | `verifyBijection_iff`, `iso_preserves_activeCellRefineSeq`, `twin_class_reindexing_preserves_iso`, `verified_orbit_pruning_sound` |
+| Paige–Tarjan bisimulation, HML witnesses, quotients and certificates | `TypedTLA/BisimSim.lean` | `paigeTarjan_sound_and_complete`, `split_dag_hml_sound`, `completedSim_quotient_iff`, `verifySupportCert_sound`, `verifyRankCert_sound` |
 
 ## Contributions from Josh Vera
 
