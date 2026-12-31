@@ -55,7 +55,9 @@ import { type DashboardTelemetry, DashboardView } from "./DashboardView.tsx";
 import { DataTable } from "./DataTable.tsx";
 import { DiffViewer } from "./DiffViewer.tsx";
 import {
+  ADMIN_ONLY_CAMPAIGN_MESSAGE,
   buildDurationOptions,
+  canStartCampaigns,
   GITHUB_HOSTS,
   matchesCampaignStatusFilter,
   safeDecode,
@@ -1447,6 +1449,7 @@ function AppInner() {
   /* SIGNED-IN UNIFIED SPOCK CLOUD SHELL (COLLAPSIBLE SIDEBAR + URL ROUTING)   */
   /* ========================================================================= */
   const isOperator = Boolean(me.operator);
+  const canStart = canStartCampaigns(me);
   const userSettings = me.settings ?? DEFAULT_SETTINGS;
   const primaryNav = [
     ["dashboard", "Dashboard", HouseIcon, false],
@@ -1666,6 +1669,7 @@ function AppInner() {
             recentFindings={allFindings}
             onlineNodes={onlineNodes}
             nowMs={nowMs}
+            canStartCampaigns={canStart}
             onNewCampaign={() => navigate("campaigns", { itemId: "new" })}
             onOpenRepo={(repo) => navigate("repos", { itemId: repo })}
             onOpenCampaign={(campaignId) => navigate("campaigns", { itemId: campaignId })}
@@ -1704,7 +1708,12 @@ function AppInner() {
                     : "Verified correctness fixes and private security advisories from your DST campaigns will appear here."}
                 </p>
                 <div className="flex justify-center pt-1">
-                  {connectedRepos.length > 0 ? (
+                  {connectedRepos.length === 0 ? (
+                    <Button variant="primary" size="sm" onClick={() => navigate("repos")}>
+                      <GitBranchIcon size={13} />
+                      <span>Connect repositories</span>
+                    </Button>
+                  ) : canStart ? (
                     <Button
                       variant="primary"
                       size="sm"
@@ -1713,12 +1722,7 @@ function AppInner() {
                       <LightningIcon size={13} />
                       <span>Run a campaign</span>
                     </Button>
-                  ) : (
-                    <Button variant="primary" size="sm" onClick={() => navigate("repos")}>
-                      <GitBranchIcon size={13} />
-                      <span>Connect repositories</span>
-                    </Button>
-                  )}
+                  ) : null}
                 </div>
               </div>
             </main>
@@ -1738,14 +1742,16 @@ function AppInner() {
                             : "Mechanically verified 2-commit bugs across your connected repositories."}
                         </p>
                       </div>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        onClick={() => navigate("campaigns", { itemId: "new" })}
-                      >
-                        <PlusIcon size={13} />
-                        <span>New campaign</span>
-                      </Button>
+                      {canStart && (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={() => navigate("campaigns", { itemId: "new" })}
+                        >
+                          <PlusIcon size={13} />
+                          <span>New campaign</span>
+                        </Button>
+                      )}
                     </div>
 
                     <DataTable
@@ -2124,6 +2130,7 @@ function AppInner() {
               initialAirgapped={sp.get("airgapped") === "1"}
               clonedFromId={sp.get("clone")}
               defaultDurationMinutes={userSettings.defaultDurationMinutes}
+              canStartCampaigns={canStart}
               onBack={() => navigate("campaigns")}
               onConnectRepos={() => navigate("connect")}
               onLaunched={({ startedIds, alreadyRunning, failed, repos }) => {
@@ -2165,16 +2172,20 @@ function AppInner() {
                   Launch a bounded deterministic simulation campaign on any connected repository,
                   either in Spock Cloud or on a joined local node.
                 </p>
-                <div className="flex justify-center pt-1">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => navigate("campaigns", { itemId: "new" })}
-                  >
-                    <PlusIcon size={13} />
-                    <span>New campaign</span>
-                  </Button>
-                </div>
+                {canStart ? (
+                  <div className="flex justify-center pt-1">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => navigate("campaigns", { itemId: "new" })}
+                    >
+                      <PlusIcon size={13} />
+                      <span>New campaign</span>
+                    </Button>
+                  </div>
+                ) : (
+                  <Banner variant="default">{ADMIN_ONLY_CAMPAIGN_MESSAGE}</Banner>
+                )}
               </div>
             </main>
           ) : !selectedCampaign ? (
@@ -2187,15 +2198,19 @@ function AppInner() {
                       Bounded deterministic simulation runs across your repositories.
                     </p>
                   </div>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => navigate("campaigns", { itemId: "new" })}
-                  >
-                    <PlusIcon size={13} />
-                    <span>New campaign</span>
-                  </Button>
+                  {canStart && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => navigate("campaigns", { itemId: "new" })}
+                    >
+                      <PlusIcon size={13} />
+                      <span>New campaign</span>
+                    </Button>
+                  )}
                 </div>
+
+                {!canStart && <Banner variant="default">{ADMIN_ONLY_CAMPAIGN_MESSAGE}</Banner>}
 
                 <DataTable
                   rows={filteredCampaigns}
@@ -2275,14 +2290,16 @@ function AppInner() {
                           className="inline-flex items-center justify-end gap-1.5"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => openCloneCampaign(camp)}
-                          >
-                            <CopyIcon size={12} />
-                            <span>Clone</span>
-                          </Button>
+                          {canStart && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => openCloneCampaign(camp)}
+                            >
+                              <CopyIcon size={12} />
+                              <span>Clone</span>
+                            </Button>
+                          )}
                         </div>
                       ),
                     },
@@ -2326,14 +2343,16 @@ function AppInner() {
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => openCloneCampaign(selectedCampaign)}
-                      >
-                        <CopyIcon size={12} />
-                        <span>Clone campaign</span>
-                      </Button>
+                      {canStart && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => openCloneCampaign(selectedCampaign)}
+                        >
+                          <CopyIcon size={12} />
+                          <span>Clone campaign</span>
+                        </Button>
+                      )}
                       <Button
                         variant="secondary"
                         size="sm"
@@ -2655,7 +2674,7 @@ function AppInner() {
                                   <LightningIcon size={12} />
                                   <span>View campaign</span>
                                 </Button>
-                              ) : (
+                              ) : canStart ? (
                                 <Button
                                   variant="primary"
                                   size="sm"
@@ -2665,6 +2684,16 @@ function AppInner() {
                                 >
                                   <PlayIcon size={12} weight="fill" />
                                   <span>New campaign</span>
+                                </Button>
+                              ) : (
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  disabled
+                                  title="Campaigns can only be started by admins"
+                                >
+                                  <PlayIcon size={12} weight="fill" />
+                                  <span>New campaign (admin only)</span>
                                 </Button>
                               ))}
                             <Button
@@ -3146,16 +3175,28 @@ function AppInner() {
                           onClick={(e) => e.stopPropagation()}
                         >
                           {r.connected ? (
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              onClick={() =>
-                                setLocation(`/campaigns/new?repo=${encodeURIComponent(r.repo)}`)
-                              }
-                            >
-                              <PlayIcon size={11} weight="fill" />
-                              <span>Run</span>
-                            </Button>
+                            canStart ? (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() =>
+                                  setLocation(`/campaigns/new?repo=${encodeURIComponent(r.repo)}`)
+                                }
+                              >
+                                <PlayIcon size={11} weight="fill" />
+                                <span>Run</span>
+                              </Button>
+                            ) : (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled
+                                title="Campaigns can only be started by admins"
+                              >
+                                <PlayIcon size={11} weight="fill" />
+                                <span>Admin only</span>
+                              </Button>
+                            )
                           ) : (
                             <Button
                               variant="primary"
@@ -3621,6 +3662,7 @@ function AppInner() {
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
         isOperator={isOperator}
+        canStartCampaigns={canStart}
         repos={me.repos}
         findings={allFindings}
         campaigns={me.campaigns}

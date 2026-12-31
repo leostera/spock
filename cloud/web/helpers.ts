@@ -535,3 +535,13 @@ export function buildComputeTargetOptions(
   }
   return opts;
 }
+
+export const ADMIN_ONLY_CAMPAIGN_MESSAGE =
+  "Campaigns can only be started by admins yet. You can still connect repositories, configure schedules, and view campaign results.";
+
+export function canStartCampaigns(
+  me: { readonly operator?: boolean; readonly tier?: string } | null | undefined,
+): boolean {
+  if (!me) return false;
+  return me.operator === true || me.tier === "admin";
+}

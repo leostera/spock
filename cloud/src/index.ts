@@ -28,7 +28,9 @@ import {
   type AuthIdentity,
   authenticateRequest,
   generateDeviceToken,
+  isAdmin,
   isAuthRequired,
+  isBootstrapAdmin,
 } from "./auth.ts";
 import {
   type CoordinatedJobInput,
@@ -2215,28 +2217,30 @@ function portalHomePath(): string {
   return "/";
 }
 
-function isBootstrapAdmin(env: Env, login?: string, githubUserId?: number): boolean {
-  const logins = (env.SPOCK_ADMIN_GITHUB_LOGINS ?? "")
-    .split(",")
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
-  if (login && logins.includes(login.trim().toLowerCase())) return true;
-  const ids = (env.SPOCK_ADMIN_GITHUB_IDS ?? "")
-    .split(",")
-    .map((s) => Number(s.trim()))
-    .filter((n) => Number.isFinite(n) && n > 0);
-  if (typeof githubUserId === "number" && ids.includes(githubUserId)) return true;
-  return false;
-}
-
 async function resolvePortalUserTier(
   env: Env,
   storage: SpockStorage,
   session: { githubUserId: number; login: string },
 ): Promise<UserTier> {
-  if (isBootstrapAdmin(env, session.login, session.githubUserId)) return "admin";
+  if (isAdmin({ user: session.login, githubUserId: session.githubUserId }, env)) return "admin";
   const account = await storage.getUserAccount(session.githubUserId);
   return account?.tier ?? "foss";
+}
+
+async function resolveIdentityAdmin(
+  env: Env,
+  storage: SpockStorage,
+  identity: AuthIdentity,
+): Promise<boolean> {
+  if (isAdmin(identity, env)) return true;
+  if (typeof identity.githubUserId === "number") {
+    const account = await storage.getUserAccount(identity.githubUserId);
+    if (account?.tier === "admin") return true;
+  }
+  // Operator-deployment identities (Access, static bearer, local dev, legacy operator
+  // device tokens without a user scope) are admins; public-portal user tokens carry
+  // explicit `scope: "user"` and never fall through here.
+  return identity.scope !== "user";
 }
 
 function tierLimitsFor(tier: UserTier) {
@@ -2278,15 +2282,20 @@ async function resolvePortalAdminContext(c: AppContext): Promise<boolean> {
     authMode: "bearer",
     user: resolved.session.login,
     email: resolved.session.email,
+    githubUserId: resolved.session.githubUserId,
+    isAdmin: true,
   });
   c.set("publish", makePublisher(c.env, (p) => c.executionCtx.waitUntil(p)));
   return true;
 }
 
-function withPortalAdmin(handler: (c: AppContext) => Response | Promise<Response>) {
+function withPortalAdmin(
+  handler: (c: AppContext) => Response | Promise<Response>,
+  deniedMessage = "admin tier required",
+) {
   return async (c: AppContext) => {
     const ok = await resolvePortalAdminContext(c);
-    if (!ok) return c.json({ error: "admin tier required" }, 403);
+    if (!ok) return c.json({ error: deniedMessage }, 403);
     return handler(c);
   };
 }
@@ -3740,12 +3749,20 @@ async function handlePublicMcpRequest(c: AppContext): Promise<Response> {
   const allowedList = Array.isArray(rec.allowedRepos) ? rec.allowedRepos : [];
   const allowedSet = new Set(allowedList.map((r) => r.toLowerCase()));
   const publish = makePublisher(c.env, (p) => c.executionCtx.waitUntil(p));
-  const identity: AuthIdentity = {
+  const ghUserId = typeof rec.githubUserId === "number" ? rec.githubUserId : 0;
+  const mcpAccount =
+    ghUserId > 0 ? await storage.getUserAccount(ghUserId) : null;
+  const mcpIdentity: AuthIdentity = {
     user: rec.user,
     ...(rec.email ? { email: rec.email } : {}),
     authMode: "device-token",
+    scope: rec.scope ?? "user",
+    ...(ghUserId > 0 ? { githubUserId: ghUserId } : {}),
+    ...(Array.isArray(rec.allowedRepos) ? { allowedRepos: rec.allowedRepos } : {}),
+    isAdmin: mcpAccount?.tier === "admin",
   };
-  const ghUserId = typeof rec.githubUserId === "number" ? rec.githubUserId : 0;
+  const mcpIsAdmin = isAdmin(mcpIdentity, c.env);
+  const identity: AuthIdentity = mcpIdentity;
 
   return handleMcpRequest(c.req.raw, {
     storage,
@@ -3753,6 +3770,7 @@ async function handlePublicMcpRequest(c: AppContext): Promise<Response> {
     runtimes: DEFAULT_RUNTIMES,
     user: rec.user,
     scope: "user",
+    isAdmin: mcpIsAdmin,
     allowedRepos: allowedSet,
     listRepos: async () => {
       const [connected, settings] = await Promise.all([
@@ -3813,6 +3831,9 @@ async function handlePublicMcpRequest(c: AppContext): Promise<Response> {
       return { repo: saved };
     },
     scanRepo: async (repo, scanOpts) => {
+      if (!mcpIsAdmin) {
+        throw new Error("campaigns can only be started by admins");
+      }
       const [cfg, settings] = await Promise.all([
         storage.getConnectedRepo(repo),
         storage.getPortalUserSettings(ghUserId),
@@ -3991,6 +4012,10 @@ portalApi.post("/repos/scan", async (c) => {
   const storage = openStorage(c.env, (p) => c.executionCtx.waitUntil(p));
   const resolved = await resolvePortalSession(c, storage);
   if (!resolved) return c.json({ error: "not authenticated" }, 401);
+  const tier = await resolvePortalUserTier(c.env, storage, resolved.session);
+  if (tier !== "admin") {
+    return c.json({ error: "campaigns can only be started by admins" }, 403);
+  }
 
   let body: {
     repo?: string;
@@ -4052,7 +4077,6 @@ portalApi.post("/repos/scan", async (c) => {
       : {}),
     airgapped: parseAirgapped(body.airgapped),
   });
-  const tier = await resolvePortalUserTier(c.env, storage, resolved.session);
   const responseBody = tier === "admin" ? out.body : sanitizeCampaignResponseForUser(out.body);
   return c.json(responseBody, out.status as 200 | 201 | 400 | 402 | 409 | 429 | 502 | 503);
 });
@@ -4212,7 +4236,7 @@ portalApi.get("/campaigns/:id", async (c) => {
 });
 
 // Register `/campaigns/:id/start` BEFORE `/campaigns/:id/:action` so `start` is not swallowed by `:action`.
-portalApi.post("/campaigns/:id/start", withPortalAdmin(handleStartCampaign));
+portalApi.post("/campaigns/:id/start", withPortalAdmin(handleStartCampaign, "campaigns can only be started by admins"));
 
 portalApi.post("/campaigns/:id/:action", async (c) => {
   const storage = openStorage(c.env, (p) => c.executionCtx.waitUntil(p));
@@ -4411,7 +4435,8 @@ const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
     ) {
       return c.json({ error: "operator scope required" }, 403);
     }
-    c.set("identity", identity);
+    const admin = await resolveIdentityAdmin(c.env, storage, identity);
+    c.set("identity", { ...identity, isAdmin: admin });
     c.set("storage", storage);
     c.set("publish", publish);
     await next();
@@ -4854,6 +4879,9 @@ app.post("/api/findings/:id/acknowledge", async (c) => {
 app.post("/api/repos/scan", async (c) => {
   const storage = c.get("storage");
   const identity = c.get("identity");
+  if (!isAdmin(identity, c.env)) {
+    return c.json({ error: "campaigns can only be started by admins" }, 403);
+  }
   const publish = c.get("publish");
   let body: {
     repo?: string;
@@ -5843,6 +5871,9 @@ async function handleListCampaigns(c: AppContext) {
   return c.json({ campaigns });
 }
 async function handleCreateCampaign(c: AppContext) {
+  if (!isAdmin(c.get("identity"), c.env)) {
+    return c.json({ error: "campaigns can only be started by admins" }, 403);
+  }
   let body: {
     repo?: string;
     base_sha?: string;
@@ -6264,6 +6295,9 @@ async function getCampaignLogsService(
 }
 
 async function handleStartCampaign(c: AppContext) {
+  if (!isAdmin(c.get("identity"), c.env)) {
+    return c.json({ error: "campaigns can only be started by admins" }, 403);
+  }
   const id = c.req.param("id") ?? "";
   let body: {
     model?: string;
@@ -6902,6 +6936,7 @@ app.all("/mcp", async (c) => {
     runtimes: DEFAULT_RUNTIMES,
     user: identity.user,
     scope: "operator",
+    isAdmin: true,
     listRepos: async () => {
       const repos = await storage.listConnectedRepos();
       return repos.map((r) => ({ ...r }));
@@ -7779,7 +7814,10 @@ portalApi.post(
   }),
 );
 portalApi.get("/campaigns", withPortalAdmin(handleListCampaigns));
-portalApi.post("/campaigns", withPortalAdmin(handleCreateCampaign));
+portalApi.post(
+  "/campaigns",
+  withPortalAdmin(handleCreateCampaign, "campaigns can only be started by admins"),
+);
 portalApi.patch("/campaigns/:id", withPortalAdmin(handlePatchCampaign));
 portalApi.get("/campaigns/:id/status", withPortalAdmin(handleGetCampaignStatus));
 portalApi.get("/campaigns/:id/logs", withPortalAdmin(handleGetCampaignLogs));
@@ -7858,13 +7896,24 @@ publicApp.all("/v1/*", async (c) => {
   if (!tokenRec || tokenRec.revoked) {
     return c.json({ error: "invalid or revoked bearer token" }, 401);
   }
-  const isAdmin =
-    tokenRec.scope === "operator" ||
-    isBootstrapAdmin(c.env, tokenRec.user, tokenRec.githubUserId) ||
-    (typeof tokenRec.githubUserId === "number" &&
-      (await storage.getUserAccount(tokenRec.githubUserId))?.tier === "admin");
+  const tokenAccount =
+    typeof tokenRec.githubUserId === "number"
+      ? await storage.getUserAccount(tokenRec.githubUserId)
+      : null;
+  const callerIdentity: AuthIdentity = {
+    authMode: "device-token",
+    user: tokenRec.user,
+    scope: tokenRec.scope ?? "user",
+    ...(tokenRec.email ? { email: tokenRec.email } : {}),
+    ...(typeof tokenRec.githubUserId === "number"
+      ? { githubUserId: tokenRec.githubUserId }
+      : {}),
+    ...(Array.isArray(tokenRec.allowedRepos) ? { allowedRepos: tokenRec.allowedRepos } : {}),
+    isAdmin: tokenAccount?.tier === "admin",
+  };
+  const callerIsAdmin = isAdmin(callerIdentity, c.env);
 
-  if (isAdmin) {
+  if (callerIsAdmin) {
     return app.fetch(c.req.raw, c.env, c.executionCtx);
   }
 
@@ -8068,6 +8117,15 @@ publicApp.all("/v1/*", async (c) => {
       return c.json({ error: "finding not found" }, 404);
     }
     return app.fetch(c.req.raw, c.env, c.executionCtx);
+  }
+
+  // Campaign creation/start is admin-only (non-admins may still read campaigns via the
+  // portal and MCP, configure schedules, connect repos, and run inline check/prove).
+  if (
+    method === "POST" &&
+    (pathname === "/v1/campaigns" || /^\/v1\/campaigns\/[^/]+\/start$/.test(pathname))
+  ) {
+    return c.json({ error: "campaigns can only be started by admins" }, 403);
   }
 
   // Default deny for everything else (including /v1/auth/login, /v1/findings/:id/{publish,verify,triage},

@@ -8,7 +8,11 @@ import {
   ShieldCheckIcon,
 } from "@phosphor-icons/react";
 import { type FormEvent, useMemo, useState } from "react";
-import { buildComputeTargetOptions, buildDurationOptions } from "./helpers.ts";
+import {
+  ADMIN_ONLY_CAMPAIGN_MESSAGE,
+  buildComputeTargetOptions,
+  buildDurationOptions,
+} from "./helpers.ts";
 import { LangIcon } from "./LangIcon.tsx";
 import type { OnlineNodeInfo } from "./NodesView.tsx";
 import { SpockSelect } from "./SpockSelect.tsx";
@@ -33,6 +37,7 @@ export function NewCampaignView({
   initialAirgapped,
   clonedFromId,
   defaultDurationMinutes,
+  canStartCampaigns = true,
   onBack,
   onConnectRepos,
   onLaunched,
@@ -47,6 +52,7 @@ export function NewCampaignView({
   initialAirgapped?: boolean;
   clonedFromId?: string | null;
   defaultDurationMinutes: number;
+  canStartCampaigns?: boolean;
   onBack: () => void;
   onConnectRepos: () => void;
   onLaunched: (result: {
@@ -132,7 +138,7 @@ export function NewCampaignView({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (selectedRepos.length === 0) return;
+    if (!canStartCampaigns || selectedRepos.length === 0) return;
     setSubmitting(true);
     setError(null);
     setProgress({ done: 0, total: selectedRepos.length });
@@ -234,6 +240,9 @@ export function NewCampaignView({
           </p>
         </div>
 
+        {!canStartCampaigns && (
+          <Banner variant="default">{ADMIN_ONLY_CAMPAIGN_MESSAGE}</Banner>
+        )}
         {error && <Banner variant="error">{error}</Banner>}
 
         {connectedRepos.length === 0 ? (
@@ -455,7 +464,12 @@ export function NewCampaignView({
                   variant="primary"
                   size="base"
                   type="submit"
-                  disabled={submitting || selectedRepos.length === 0}
+                  disabled={submitting || selectedRepos.length === 0 || !canStartCampaigns}
+                  title={
+                    !canStartCampaigns
+                      ? "Campaigns can only be started by admins"
+                      : undefined
+                  }
                 >
                   <PlayIcon size={13} weight="fill" />
                   <span>

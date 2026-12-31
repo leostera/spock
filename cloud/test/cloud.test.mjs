@@ -6968,9 +6968,36 @@ test t {
           scanRepo: async () => ({ campaign: leakedCampaign, state: leakedState }),
         },
       );
-      const mcpScanParsed = JSON.parse((await mcpScanRes.json()).result.content[0].text);
-      assert.equal(mcpScanParsed.campaign.spentUsd, undefined, "spock_cloud_repo_scan must strip spentUsd");
-      assert.equal(mcpScanParsed.state.inputTokens, undefined, "spock_cloud_repo_scan must strip inputTokens");
+      const mcpScanBody = await mcpScanRes.json();
+      assert.equal(mcpScanBody.result.isError, true, "non-admin spock_cloud_repo_scan must be rejected");
+      const mcpScanParsed = JSON.parse(mcpScanBody.result.content[0].text);
+      assert.equal(mcpScanParsed.error, "campaigns can only be started by admins");
+
+      const mcpScanAdminRes = await handleMcpRequest(
+        new Request("https://spock.cloud/mcp", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: "spock_cloud_repo_scan", arguments: { repo: "acme/repo-1" } },
+          }),
+        }),
+        {
+          storage,
+          version: "0.18.0",
+          runtimes: [],
+          user: "bob",
+          scope: "user",
+          isAdmin: true,
+          allowedRepos: new Set(["acme/repo-1"]),
+          scanRepo: async () => ({ campaign: leakedCampaign, state: leakedState }),
+        },
+      );
+      const mcpScanAdminParsed = JSON.parse((await mcpScanAdminRes.json()).result.content[0].text);
+      assert.equal(mcpScanAdminParsed.campaign.spentUsd, undefined, "admin spock_cloud_repo_scan must strip spentUsd");
+      assert.equal(mcpScanAdminParsed.state.inputTokens, undefined, "admin spock_cloud_repo_scan must strip inputTokens");
 
       // 2) Portal POST /api/campaigns/:id/:action & POST /api/repos/scan sanitize for non-admin
       const bobSid = "sess-bob-r4-sanitize-token";
@@ -7040,10 +7067,39 @@ test t {
         portalEnv,
         fakeExecCtx,
       );
-      assert.equal(portalScanAlreadyRunningRes.status, 200);
+      assert.equal(portalScanAlreadyRunningRes.status, 403, "non-admin portal /api/repos/scan must be admin-gated");
       const portalScanJson = await portalScanAlreadyRunningRes.json();
-      assert.equal(portalScanJson.already_running, true);
-      assert.equal(portalScanJson.campaign.spentUsd, undefined, "portal /api/repos/scan must strip spentUsd");
+      assert.equal(portalScanJson.error, "campaigns can only be started by admins");
+
+      const adminSidR4 = "sess-admin-r4-scan";
+      await storage.putPortalSession(await sha256Hex(new TextEncoder().encode(adminSidR4)), {
+        id: "s-adm-r4",
+        githubUserId: 999,
+        login: "adminuser",
+        name: "Admin",
+        maintainedRepos: [
+          { repo: "acme/repo-other", org: "acme", name: "repo-other", ecosystem: "rust", role: "admin", installationId: 778, private: false, pvrEnabled: false, hasSecurityMd: false, defaultBranch: "main" },
+        ],
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 3600_000,
+      });
+      await storage.setUserTier(999, "admin", "bootstrap");
+      const portalScanAdminRes = await mod.publicApp.fetch(
+        new Request("https://spock.cloud/api/repos/scan", {
+          method: "POST",
+          headers: {
+            cookie: `spock_gh_session=${adminSidR4}`,
+            origin: "https://spock.cloud",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ repo: "acme/repo-other" }),
+        }),
+        portalEnv,
+        fakeExecCtx,
+      );
+      assert.equal(portalScanAdminRes.status, 200, "admin portal /api/repos/scan must work");
+      const portalScanAdminJson = await portalScanAdminRes.json();
+      assert.equal(portalScanAdminJson.already_running, true);
 
       // [R4-A-12] Public & Operator MCP spock_cloud_repo_connect preserve prev.installationId and prev.preferredNodeId
       const userMcpRawTok = "spk_r4_user_mcp_tok";

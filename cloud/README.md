@@ -56,6 +56,60 @@ printf 'Authorization=Bearer %s\n' "$SPOCK_MCP_TOKEN" | \
   mcpfs add spock-cloud https://cloud.spocklang.dev/mcp --header-stdin
 ```
 
+
+## Admin-only campaign starts
+
+Only admins may start new campaigns in Spock Cloud. Non-admins can still sign in,
+connect repositories, configure DST schedules/time budgets/auto-PR settings, view
+campaigns, logs, findings and advisories, pause/resume/stop existing campaigns on
+repositories they maintain, and run inline `spock_cloud_check` / `spock_cloud_prove`
+(those are not campaigns).
+
+Admin identity is resolved by `isAdmin(identity, env)` in `src/auth.ts`, which is the
+single source of truth for REST, MCP and the web UI. An identity is an admin when any
+of these holds:
+
+- Its portal session or device token resolves to `UserTier === "admin"` (set by an
+  existing admin via `PUT /api/admin/users/:id/tier`).
+- It is an operator-scoped device token (`scope: "operator"`), or an operator-deployment
+  identity (Cloudflare Access, static `SPOCK_CLOUD_TOKEN`, local dev).
+- Its GitHub login or numeric GitHub user ID is listed in `SPOCK_ADMIN_GITHUB_LOGINS`
+  or `SPOCK_ADMIN_GITHUB_IDS` (comma-separated). Both are optional Cloudflare Worker
+  text bindings wired through `cloudflare.config.ts`; when unset there is **no**
+  implicit owner/default admin, so a fresh deployment fails closed (nobody is an admin
+  until an operator token or tier is granted).
+
+Gated paths (non-admins get HTTP `403` with
+`{ "error": "campaigns can only be started by admins" }`, or an MCP `isError: true`
+tool result with the same message):
+
+- Portal UI `POST /api/repos/scan` ("New Campaign", bulk launch, "Run", clone-and-launch).
+- Portal UI `POST /api/campaigns` and `POST /api/campaigns/:id/start` (already admin-gated).
+- Operator/legacy REST `POST /api/repos/scan`, `POST /api/campaigns`, `POST /v1/campaigns`,
+  `POST /v1/campaigns/:id/start`.
+- Public `/v1` non-admin callers: `POST /v1/campaigns` and `POST /v1/campaigns/:id/start`.
+- MCP tools `spock_cloud_repo_scan`, `spock_cloud_campaign_create`, and
+  `spock_cloud_campaign_start` (including legacy aliases such as `spock_repo_scan`).
+
+Decisions:
+
+- **Schedules**: configuring a schedule (`trigger: on_push | on_release | nightly | manual`,
+  default trigger, time budget) is allowed for non-admins. Schedule execution is not a
+  manual start path; any future scheduler firing an already-configured schedule should
+  be treated as pre-authorized by the repo's admin-configured schedule. (Today the
+  Worker only has a cron for artifact GC/stale-finding reaping; no schedule firing is
+  implemented yet.)
+- **Existing campaign control**: pause, resume and stop/cancel of an existing campaign
+  remain allowed for admins and for maintainers of the campaign's repository
+  (`/api/repos/scan/stop`, `/api/campaigns/:id/:action`, MCP `spock_cloud_campaign_stop`).
+  These are controls on already-created campaigns, not starting new ones.
+- **Inline checks/proofs**: `spock_cloud_check` and `spock_cloud_prove` (and `/v1/check`,
+  `/v1/prove`, `/api/prove`) are not campaigns and remain available to non-admins.
+- **Web UI**: non-admins see no "New campaign"/"Run"/"Clone" launch buttons (disabled
+  admin-only controls keep an explanatory tooltip) and an informational banner explains
+  that campaigns can only be started by admins yet. Direct navigation to `/campaigns/new`
+  shows the banner and disables the Start button.
+
 ## Checks
 
 Run from `cloud/`:

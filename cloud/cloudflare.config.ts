@@ -25,6 +25,8 @@ const VERIFIER_CONTAINER_NAME =
 const runnerImageRef = process.env.SPOCK_RUNNER_IMAGE?.trim();
 // Optional: git commit being deployed, surfaced as `commit` on /health for deploy verification.
 const DEPLOY_COMMIT = process.env.SPOCK_CLOUD_COMMIT?.trim() || "";
+const ADMIN_GITHUB_LOGINS = process.env.SPOCK_ADMIN_GITHUB_LOGINS?.trim() || "";
+const ADMIN_GITHUB_IDS = process.env.SPOCK_ADMIN_GITHUB_IDS?.trim() || "";
 const verifierImageRef = process.env.SPOCK_VERIFIER_IMAGE?.trim();
 
 const spockRunnerContainer = NO_CONTAINERS
@@ -98,6 +100,10 @@ export default defineConfig(({ mode }) => {
         SPOCK_CLOUD_VERSION: bindings.text(pkg.version),
         ...(DEPLOY_COMMIT ? { SPOCK_CLOUD_COMMIT: bindings.text(DEPLOY_COMMIT) } : {}),
         ...(PORTAL_ONLY ? { SPOCK_PUBLIC_PORTAL: bindings.text("1") } : {}),
+        ...(ADMIN_GITHUB_LOGINS
+          ? { SPOCK_ADMIN_GITHUB_LOGINS: bindings.text(ADMIN_GITHUB_LOGINS) }
+          : {}),
+        ...(ADMIN_GITHUB_IDS ? { SPOCK_ADMIN_GITHUB_IDS: bindings.text(ADMIN_GITHUB_IDS) } : {}),
         AI: bindings.ai(),
         LOADER: bindings.workerLoader(),
         SNAPSHOTS: bindings.r2({ name: R2_BUCKET_NAME }),

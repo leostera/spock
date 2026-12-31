@@ -28,6 +28,49 @@ export interface AuthIdentity {
   readonly scope?: "user" | "operator";
   readonly githubUserId?: number;
   readonly allowedRepos?: readonly string[];
+  /** Resolved admin status (portal session tier admin, operator scope, or bootstrap allowlist). */
+  readonly isAdmin?: boolean;
+}
+
+export interface AdminPolicyEnv {
+  /** Comma-separated GitHub logins automatically granted admin access. */
+  readonly SPOCK_ADMIN_GITHUB_LOGINS?: string;
+  /** Comma-separated numeric GitHub user IDs automatically granted admin access. */
+  readonly SPOCK_ADMIN_GITHUB_IDS?: string;
+}
+
+export function isBootstrapAdmin(
+  env: AdminPolicyEnv,
+  login?: string,
+  githubUserId?: number,
+): boolean {
+  const logins = (env.SPOCK_ADMIN_GITHUB_LOGINS ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (login && logins.includes(login.trim().toLowerCase())) return true;
+  const ids = (env.SPOCK_ADMIN_GITHUB_IDS ?? "")
+    .split(",")
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isFinite(n) && n > 0);
+  if (typeof githubUserId === "number" && ids.includes(githubUserId)) return true;
+  return false;
+}
+
+/**
+ * Single source of truth for admin authorization across REST, MCP and the web portal.
+ * Admins are: explicit `isAdmin` identities (portal users with UserTier "admin" or
+ * resolved admin device tokens), `scope === "operator"` tokens, and bootstrap admins
+ * configured via SPOCK_ADMIN_GITHUB_LOGINS / SPOCK_ADMIN_GITHUB_IDS.
+ * With none of those configured the default is fail-closed: nobody is an admin.
+ */
+export function isAdmin(
+  identity: Pick<AuthIdentity, "user" | "scope" | "githubUserId" | "isAdmin">,
+  env: AdminPolicyEnv,
+): boolean {
+  if (identity.isAdmin === true) return true;
+  if (identity.scope === "operator") return true;
+  return isBootstrapAdmin(env, identity.user, identity.githubUserId);
 }
 
 export interface DeviceTokenLookupResult {

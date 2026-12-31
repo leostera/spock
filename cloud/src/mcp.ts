@@ -63,6 +63,8 @@ export interface McpHandlerDeps {
   readonly runtimes: readonly string[];
   readonly user: string;
   readonly scope?: "user" | "operator";
+  /** Resolved admin status; admins may start/create campaigns even on user-scope tokens. */
+  readonly isAdmin?: boolean;
   readonly allowedRepos?: ReadonlySet<string>;
   readonly listRepos?: () => Promise<Array<Record<string, unknown>>>;
   readonly updateRepo?: (input: {
@@ -652,10 +654,16 @@ export function canonicalMcpToolName(name: string): string {
   return MCP_TOOL_ALIASES[name] ?? name;
 }
 
-function visibleMcpTools(scope: "user" | "operator") {
-  if (scope === "operator") return MCP_TOOLS;
+function visibleMcpTools(scope: "user" | "operator", isAdminCaller = false) {
+  if (scope === "operator" || isAdminCaller) return MCP_TOOLS;
   return MCP_TOOLS.filter((t) => USER_SAFE_MCP_TOOL_NAMES.has(t.name));
 }
+
+const CAMPAIGN_START_MCP_TOOLS = new Set<string>([
+  "spock_cloud_campaign_create",
+  "spock_cloud_campaign_start",
+  "spock_cloud_repo_scan",
+]);
 
 function repoAllowed(repo: string, allowedRepos?: ReadonlySet<string>): boolean {
   if (!allowedRepos) return true;
@@ -709,7 +717,8 @@ export function projectAgentStateForUser(raw: Record<string, unknown>): Record<s
 
 export async function handleMcpRequest(request: Request, deps: McpHandlerDeps): Promise<Response> {
   const scope: "user" | "operator" = deps.scope ?? "operator";
-  const tools = visibleMcpTools(scope);
+  const isAdminCaller = deps.isAdmin === true || scope === "operator";
+  const tools = visibleMcpTools(scope, isAdminCaller);
 
   if (request.method === "GET") {
     return new Response(
@@ -805,7 +814,11 @@ export async function handleMcpRequest(request: Request, deps: McpHandlerDeps): 
       });
     }
 
-    if (scope === "user" && !USER_SAFE_MCP_TOOL_NAMES.has(toolName)) {
+    if (CAMPAIGN_START_MCP_TOOLS.has(toolName) && !isAdminCaller) {
+      return rpcOk(id, toolText({ error: "campaigns can only be started by admins" }, true));
+    }
+
+    if (scope === "user" && !isAdminCaller && !USER_SAFE_MCP_TOOL_NAMES.has(toolName)) {
       return rpcErr(id, -32601, `tool not available: ${toolName}`);
     }
 

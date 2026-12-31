@@ -118,6 +118,7 @@ export function DashboardView({
   recentFindings,
   onlineNodes,
   nowMs,
+  canStartCampaigns = true,
   onNewCampaign,
   onOpenRepo,
   onOpenCampaign,
@@ -133,6 +134,7 @@ export function DashboardView({
   recentFindings: readonly DashboardFindingItem[];
   onlineNodes: readonly OnlineNodeInfo[];
   nowMs: number;
+  canStartCampaigns?: boolean;
   onNewCampaign: () => void;
   onOpenRepo: (repo: string) => void;
   onOpenCampaign: (campaignId: string) => void;
@@ -206,10 +208,12 @@ export function DashboardView({
                 </button>
               ))}
             </div>
-            <Button variant="primary" size="sm" onClick={onNewCampaign}>
-              <PlusIcon size={13} />
-              <span>New campaign</span>
-            </Button>
+            {canStartCampaigns && (
+              <Button variant="primary" size="sm" onClick={onNewCampaign}>
+                <PlusIcon size={13} />
+                <span>New campaign</span>
+              </Button>
+            )}
           </div>
         </div>
 
@@ -457,11 +461,13 @@ export function DashboardView({
             {byRepo.length === 0 ? (
               <div className="p-8 text-center space-y-2.5 text-xs text-[var(--spock-ink-2)]">
                 <div>No verification runs recorded yet.</div>
-                <div className="flex justify-center">
-                  <Button variant="secondary" size="sm" onClick={onNewCampaign}>
-                    Launch first campaign
-                  </Button>
-                </div>
+                {canStartCampaigns && (
+                  <div className="flex justify-center">
+                    <Button variant="secondary" size="sm" onClick={onNewCampaign}>
+                      Launch first campaign
+                    </Button>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="overflow-x-auto">

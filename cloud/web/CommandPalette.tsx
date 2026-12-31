@@ -32,6 +32,7 @@ export function CommandPalette({
   open,
   onClose,
   isOperator,
+  canStartCampaigns = true,
   repos,
   findings,
   campaigns,
@@ -42,6 +43,7 @@ export function CommandPalette({
   open: boolean;
   onClose: () => void;
   isOperator: boolean;
+  canStartCampaigns?: boolean;
   repos: ReadonlyArray<{
     readonly repo: string;
     readonly ecosystem: string;
@@ -79,15 +81,19 @@ export function CommandPalette({
     };
 
     const list: PaletteItem[] = [
-      {
-        id: "act:new-campaign",
-        group: "Actions",
-        title: "New DST Campaign",
-        subtitle: "Launch single or bulk verification campaigns",
-        keywords: "run scan start create bulk",
-        icon: <PlusIcon size={15} className="text-[var(--spock-teal)]" />,
-        onSelect: go("/campaigns/new"),
-      },
+      ...(canStartCampaigns
+        ? [
+            {
+              id: "act:new-campaign",
+              group: "Actions",
+              title: "New DST Campaign",
+              subtitle: "Launch single or bulk verification campaigns",
+              keywords: "run scan start create bulk",
+              icon: <PlusIcon size={15} className="text-[var(--spock-teal)]" />,
+              onSelect: go("/campaigns/new"),
+            } satisfies PaletteItem,
+          ]
+        : []),
       {
         id: "act:onboard-agent",
         group: "Actions",
@@ -248,7 +254,7 @@ export function CommandPalette({
     }
 
     return list;
-  }, [isOperator, repos, findings, campaigns, nodes, onNavigate, onClose, onCycleTheme]);
+  }, [isOperator, canStartCampaigns, repos, findings, campaigns, nodes, onNavigate, onClose, onCycleTheme]);
 
   const fuse = useMemo(
     () =>
