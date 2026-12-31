@@ -3,19 +3,26 @@ import TypedTLA.Actions
 /-!
 # Typed TLA: Soundness of Hoisting, Lazy Caching, Conjunction Splitting, and Invariant-Guard Loop Break
 
-Mechanizes the exact operational equivalence (preserving BOTH the ordered successor list
-`List Val` AND the error bit `Bool` under `evalAction` / `eval`) of the engine optimizations
-in `crates/spock_engine/src/hoist.rs` and `crates/spock_engine/src/compile.rs`, together with
-sharp counterexamples proving every precondition is strictly necessary:
+Mechanizes the operational equivalence of the engine optimizations in
+`crates/spock_engine/src/hoist.rs` and `crates/spock_engine/src/compile.rs` as modeled by
+`evalAction` / `eval`, together with sharp counterexamples proving every precondition is
+strictly necessary.
+
+Scope of the error model: `evalAction` returns `List Val × Bool` (`Actions.lean`), so these
+theorems preserve the ordered successor list and **whether** an error occurs, not which error
+is reported or its precedence. Exact error-order claims for the compiler rest on Rust tests
+(and the separate `Except ε` model in `LazyDomains.lean` for subset guards), not on these
+proofs.
 
 1. **Conjunction Splitting (`req_and_split_equiv`, `req_and_short_circuit_witness`)**:
    - `require (a && b); rest` ≡ `require a; require b; rest`, preserving short-circuiting and
-     exact error order unconditionally.
+     whether an error occurs unconditionally.
 2. **In-Place Lazy `Cached` vs Eager Loop-Hoisting (`lazy_cached_equiv_exact`,
    `eager_hoist_unsound_on_fallible_empty_counterexample`)**:
    - Models `Inst::Cached` inside a guarded loop `any x in dom { require g; let y = e; body }`
-     where `e` is loop-invariant (even when `e` may fail!), proving exact operational equality
-     with uncached evaluation on empty, guard-filtered, succeeding, and failing loops.
+     where `e` is loop-invariant (even when `e` may fail!), proving exact equality of the
+     modeled `(List Val × Bool)` result with uncached evaluation on empty, guard-filtered,
+     succeeding, and failing loops.
    - Exhibits the concrete empty-loop counterexample where eager hoisting turns `([], false)`
      into `([], true)`.
 3. **Pure `let` Sinking Past Guards (`pure_step_let_sink_equiv`,
@@ -23,24 +30,31 @@ sharp counterexamples proving every precondition is strictly necessary:
    `pure_expr_let_sink_and_equiv`, `pure_expr_let_sink_or_equiv`,
    `pure_expr_let_sink_imp_equiv`, `fallible_let_sink_counterexample`)**:
    - Proves sinking an infallible `Step::Let` past an independent `require` and sinking an
-     infallible `ExprKind::Let` past `if`/`&&`/`||`/`==>` preserves exact operational results
-     and errors.
+     infallible `ExprKind::Let` past `if`/`&&`/`||`/`==>` preserves the modeled results and
+     error bits.
    - Exhibits the concrete counterexample showing why `!can_fail` is strictly required.
 4. **Invariant-Guard Loop Break (`invariant_guard_break_equiv`,
    `nested_invariant_guard_break_equiv`, `fallible_prefix_break_counterexample`,
    `any_branch_break_counterexample`)**:
    - Models an arbitrary straight-line `let`/`require` prefix before a loop-invariant `require`
      and proves that jumping directly to the loop's `done` label on `false` produces the exact
-     same `(List Val × Bool)` whenever every prefix step is infallible on the loop domain,
-     including across nested loops / inlined action calls and even when the invariant guard
-     itself can fail.
+     same modeled `(List Val × Bool)` whenever every prefix step is infallible on the loop
+     domain, including across nested loops / inlined action calls and even when the invariant
+     guard itself can fail.
+   - The theorem's `hnoErr` hypothesis requires an infallible prefix. The Rust compiler also
+     breaks with fallible prefixes by raising the break floor (`compile.rs` `break_floor`),
+     which is sound but not modeled or proved here.
    - Exhibits concrete counterexamples proving both the infallible-prefix (`break_floor`) and
      straight-line (non-`any`) preconditions are strictly necessary.
 5. **Infallibility (`can_fail`) Soundness (`mapUpdate_infallible`, `matchSum_infallible`,
-   `vm_memo_infallible_flag_sound`)**:
+   `vm_memo_sound`)**:
    - Proves well-typed `Map::update` (`mapUpdate`) and exhaustive `Match` (`matchSum`) introduce
      no runtime errors beyond their sub-expressions, and proves VM-lifetime flag-guarded
-     memoization (`flag = true` written only after success) preserves both values and lazy errors.
+     memoization (`flag = true` written only after success) preserves the modeled value result
+     and error bit.
+   - `vm_memo_sound` takes the 0-arg function body as a fixed `EvalRes`, i.e. it assumes the
+     memoized function is pure/deterministic. The Rust side additionally restricts memoization
+     to closed 0-arg non-recursive functions; the translation to that Rust code is not proved.
 -/
 
 namespace TypedTLA
@@ -391,10 +405,12 @@ private theorem evalOneOfList_all_false
         (fun w hw => hinv w (List.mem_cons_of_mem u hw))
 
 /-- **Invariant-Guard Loop Break Equivalence (`invariant_guard_break_equiv`):**
-    If every prefix step in `ps` is infallible on all elements of `xs`, and `invar` is
-    invariant of the loop binder `x` and `ps`'s locals, then breaking immediately out of
-    the loop when `invar` evaluates to `false` produces the **exact same** ordered successor
-    list and error flag as running all remaining iterations — even when `invar` itself can fail! -/
+    If every prefix step in `ps` is infallible on all elements of `xs` (`hnoErr`), and
+    `invar` is invariant of the loop binder `x` and `ps`'s locals, then breaking immediately
+    out of the loop when `invar` evaluates to `false` produces the **exact same** ordered
+    successor list and error flag (`List Val × Bool`) as running all remaining iterations —
+    even when `invar` itself can fail. Scope: `hnoErr` assumes an infallible prefix; Rust's
+    fallible-prefix floor raising is sound but unproven here. -/
 theorem invariant_guard_break_equiv
     (ρ : ValEnv) (x : Var) (ps : List PrefixStep) (invar : Expr) (rest : Action) (xs : List Val)
     (hnoErr : ∀ v ∈ xs, evalPrefix (ρ.extend x v) ps ≠ .err)
@@ -439,7 +455,8 @@ theorem invariant_guard_break_equiv
     Models R8 across an outer loop `p ∈ domP` and an inner loop `m ∈ domM` calling an inlined
     action whose leading guard `invar` depends on `p` (not `m`) and may itself fail (e.g.
     `self.pc[p] == 1`). Breaking out of the inner `m` loop on `false` preserves the exact
-    `(List Val × Bool)` of the entire nested action. -/
+    modeled `(List Val × Bool)` (successors and error occurrence, not error identity) of the
+    entire nested action, under the infallible-prefix hypothesis `hnoErr`. -/
 theorem nested_invariant_guard_break_equiv
     (ρ : ValEnv) (p m : Var) (domP domM : Expr)
     (ps : List PrefixStep) (invar : Expr) (rest : Action)
@@ -562,7 +579,9 @@ def evalVmMemo (body : EvalRes) (state : Val × Bool) : EvalRes × (Val × Bool)
 
 /-- Invariant of VM-lifetime memoization: whenever `flag = true` implies `body = .ok val`,
     calling `evalVmMemo` returns the exact result `body` AND preserves the invariant
-    across arbitrarily many calls (including when `body = .err`). -/
+    across arbitrarily many calls (including when `body = .err`). Assumes `body` is a fixed
+    `EvalRes`, i.e. the memoized 0-arg function is pure/deterministic; covers the value result
+    and whether an error occurs, not error identity. -/
 theorem vm_memo_sound (body : EvalRes) (st : Val × Bool)
     (hinv : st.2 = true → body = .ok st.1) :
     (evalVmMemo body st).1 = body ∧

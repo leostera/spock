@@ -309,7 +309,13 @@ pub(crate) struct Vm<'c, 's> {
 impl<'c, 's> Vm<'c, 's> {
     /// A machine for `code`, over states of `vars` words.
     pub fn new(code: &'c Code, vars: usize) -> Self {
+        // Unwritten registers are `Word::FALSE` (`Word(0)`). VM-lifetime 0-arg memoization
+        // (`compile.rs` `vm_memo`) uses an ordinary flag register without initializing it
+        // first and relies on it starting false; `Word::TRUE` must not be `Word(0)`.
+        debug_assert_eq!(Word::FALSE.raw(), 0);
+        debug_assert_ne!(Word::TRUE.raw(), 0);
         let mut regs = vec![Word::FALSE; code.regs as usize];
+        debug_assert!(regs.iter().all(|&w| w == Word::FALSE));
         for (reg, w) in &code.consts {
             regs[*reg as usize] = *w;
         }

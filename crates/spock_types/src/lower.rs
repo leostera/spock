@@ -3359,6 +3359,22 @@ impl<'a> Lowerer<'a> {
                     .iter()
                     .rposition(|(_, g, _)| g.is_some())
                     .expect("at least one guarded arm");
+                // The `rest_arms` match is only reached after the prefix arms fail, so values
+                // covered by an unguarded prefix arm are dead there. Include those patterns in
+                // the rest match too so every lowered `Match` is exhaustive on its own.
+                let rest_patterns: Vec<&ir::Pattern> =
+                    coalesced.iter().skip(last_guarded + 1).map(|(p, _, _)| p).collect();
+                let rest_fill: Vec<(ir::Pattern, ir::Expr)> =
+                    if self.missing(scr_ty, &rest_patterns).is_some() {
+                        coalesced
+                            .iter()
+                            .take(last_guarded + 1)
+                            .filter(|(_, g, _)| g.is_none())
+                            .map(|(p, _, body)| (p.clone(), body.clone()))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                 let mut rest_arms = Vec::new();
                 let mut prefix_arms = Vec::new();
                 for (idx, (pat, guard, body)) in coalesced.into_iter().enumerate() {
@@ -3368,6 +3384,7 @@ impl<'a> Lowerer<'a> {
                         prefix_arms.push((pat, guard, body));
                     }
                 }
+                rest_arms.extend(rest_fill);
                 let scr_ref = self.mk(K::Local(scr_local), scr_ty, span);
                 let mut acc =
                     self.mk(K::Match { scrutinee: Box::new(scr_ref), arms: rest_arms }, ty, span);
@@ -6409,6 +6426,21 @@ impl<'a> Lowerer<'a> {
                     .iter()
                     .rposition(|(_, g, _)| g.is_some())
                     .expect("at least one guarded arm");
+                // As for expressions, keep the generated rest match exhaustive even though
+                // unguarded prefix patterns make those rest arms unreachable.
+                let rest_patterns: Vec<&ir::Pattern> =
+                    lowered.iter().skip(last_guarded + 1).map(|(p, _, _)| p).collect();
+                let rest_fill: Vec<(ir::Pattern, ir::Step)> =
+                    if self.missing(scr_ty, &rest_patterns).is_some() {
+                        lowered
+                            .iter()
+                            .take(last_guarded + 1)
+                            .filter(|(_, g, _)| g.is_none())
+                            .map(|(p, _, step)| (p.clone(), step.clone()))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                 let mut rest_arms = Vec::new();
                 let mut prefix_arms = Vec::new();
                 for (idx, (pat, guard, step)) in lowered.into_iter().enumerate() {
@@ -6418,6 +6450,7 @@ impl<'a> Lowerer<'a> {
                         prefix_arms.push((pat, guard, step));
                     }
                 }
+                rest_arms.extend(rest_fill);
                 let scr_ref = self.mk(ir::ExprKind::Local(scr_local), scr_ty, e.span);
                 let mut acc = ir::Step::Match { scrutinee: scr_ref, arms: rest_arms };
                 for (pat, guard, step) in prefix_arms.into_iter().rev() {

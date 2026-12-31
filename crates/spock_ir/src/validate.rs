@@ -51,6 +51,33 @@ fn invalid(span: Span, message: impl Into<String>) -> Invalid {
     Invalid { message: message.into(), span }
 }
 
+static WILD: Pattern = Pattern::Wild;
+
+/// A constructor of a match scrutinee's type, for exhaustiveness checking.
+enum MatchHead {
+    Bool(bool),
+    Tuple,
+    Struct(TypeId),
+    Ctor(TypeId, u32),
+    Atom(TypeId, u32),
+}
+
+struct HeadInfo {
+    kind: MatchHead,
+    fields: Vec<Ty>,
+}
+
+fn flatten_or<'a>(pattern: &'a Pattern, out: &mut Vec<&'a Pattern>) {
+    match pattern {
+        Pattern::Or(alts) => {
+            for alt in alts {
+                flatten_or(alt, out);
+            }
+        }
+        other => out.push(other),
+    }
+}
+
 impl<'p> Validator<'p> {
     fn tables(&self) -> Result {
         let p = self.program;
@@ -364,6 +391,7 @@ impl<'p> Validator<'p> {
                     for (pattern, _) in arms {
                         self.pattern(pattern, scrutinee.ty, scrutinee.span, scope)?;
                     }
+                    self.exhaustive(scrutinee.ty, arms.iter().map(|(p, _)| p), scrutinee.span)?;
                     todo.extend(arms.iter().rev().map(|(_, arm)| arm));
                 }
                 Step::Bind { local, action, args, then } => {
@@ -480,6 +508,119 @@ impl<'p> Validator<'p> {
             }
         }
         Ok(())
+    }
+
+    fn exhaustive<'a>(
+        &self,
+        ty: Ty,
+        patterns: impl IntoIterator<Item = &'a Pattern>,
+        span: Span,
+    ) -> Result {
+        let rows: Vec<Vec<&Pattern>> = patterns.into_iter().map(|p| vec![p]).collect();
+        if rows.is_empty() {
+            return Err(invalid(span, "a `match` needs an arm"));
+        }
+        if self.uncovered(&[ty], rows) {
+            return Err(invalid(span, "this `match` doesn't cover every value; add an arm or `_`"));
+        }
+        Ok(())
+    }
+
+    /// Whether some value of `tys` is matched by no row. Maranget's usefulness check,
+    /// mirroring `spock_types` lowering's exhaustiveness checker.
+    fn uncovered(&self, tys: &[Ty], rows: Vec<Vec<&Pattern>>) -> bool {
+        let Some((&ty, rest)) = tys.split_first() else {
+            return rows.is_empty();
+        };
+        let mut split = Vec::new();
+        for row in rows {
+            let mut alts = Vec::new();
+            flatten_or(row[0], &mut alts);
+            for alt in alts {
+                let mut row = row.clone();
+                row[0] = alt;
+                split.push(row);
+            }
+        }
+        let wild = |p: &Pattern| matches!(p, Pattern::Wild | Pattern::Bind(_));
+        if !split.is_empty() && split.iter().all(|row| wild(row[0])) {
+            let rows = split.iter().map(|row| row[1..].to_vec()).collect();
+            return self.uncovered(rest, rows);
+        }
+        let Some(heads) = self.match_heads(ty) else {
+            // A type whose values have no constructors here is covered only by a wildcard.
+            let rows =
+                split.iter().filter(|row| wild(row[0])).map(|row| row[1..].to_vec()).collect();
+            return self.uncovered(rest, rows);
+        };
+        for head in heads {
+            let arity = head.fields.len();
+            let rows = split
+                .iter()
+                .filter_map(|row| {
+                    let mut out: Vec<&Pattern> = match (row[0], &head.kind) {
+                        (p, _) if wild(p) => vec![&WILD; arity],
+                        (Pattern::Bool(b), MatchHead::Bool(h)) if b == h => Vec::new(),
+                        (Pattern::Ctor(t, c, subs), MatchHead::Ctor(ht, hc))
+                            if t == ht && c == hc =>
+                        {
+                            subs.iter().collect()
+                        }
+                        (Pattern::Struct(t, items), MatchHead::Struct(ht)) if t == ht => {
+                            items.iter().collect()
+                        }
+                        (Pattern::Tuple(items), MatchHead::Tuple) => items.iter().collect(),
+                        (Pattern::Atom(t, i), MatchHead::Atom(ht, hi)) if t == ht && i == hi => {
+                            Vec::new()
+                        }
+                        _ => return None,
+                    };
+                    out.extend(&row[1..]);
+                    Some(out)
+                })
+                .collect();
+            let mut fields = head.fields;
+            fields.extend_from_slice(rest);
+            if self.uncovered(&fields, rows) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn match_heads(&self, ty: Ty) -> Option<Vec<HeadInfo>> {
+        let head = |kind, fields| HeadInfo { kind, fields };
+        match self.program.ty(ty) {
+            Type::Bool => Some(vec![
+                head(MatchHead::Bool(false), Vec::new()),
+                head(MatchHead::Bool(true), Vec::new()),
+            ]),
+            Type::Tuple(items) => Some(vec![head(MatchHead::Tuple, items.clone())]),
+            Type::Def(id) => match &self.program.def(*id).kind {
+                TypeDefKind::Variant(ctors) => Some(
+                    ctors
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| {
+                            head(
+                                MatchHead::Ctor(*id, i as u32),
+                                c.fields.iter().map(|f| f.ty).collect(),
+                            )
+                        })
+                        .collect(),
+                ),
+                TypeDefKind::Struct(fields) => {
+                    Some(vec![head(MatchHead::Struct(*id), fields.iter().map(|f| f.ty).collect())])
+                }
+                TypeDefKind::Atoms(atoms) => Some(
+                    (0..atoms.len() as u32)
+                        .map(|i| head(MatchHead::Atom(*id, i), Vec::new()))
+                        .collect(),
+                ),
+                TypeDefKind::Abstract => None,
+            },
+            _ => None,
+        }
     }
 
     fn atom(&self, ty: TypeId, atom: u32, span: Span) -> Result {
@@ -687,6 +828,7 @@ impl<'p> Validator<'p> {
                 for (pattern, _) in arms {
                     self.pattern(pattern, scrutinee.ty, span, scope)?;
                 }
+                self.exhaustive(scrutinee.ty, arms.iter().map(|(p, _)| p), span)?;
                 todo.extend(arms.iter().rev().map(|(_, arm)| arm));
                 todo.push(scrutinee);
                 Ok(())

@@ -1687,6 +1687,9 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
     /// Emits all pending VM-lifetime 0-arg memoization thunks. Each thunk writes its result
     /// and sets its flag register to `Word::TRUE` only after evaluation succeeds, so runtime
     /// errors remain lazy and uncached while successful values are computed once per VM.
+    /// This assumes closed 0-arg functions are pure/deterministic (no state or side effects);
+    /// the Lean `vm_memo_sound` model states the same assumption and covers the value result
+    /// and error occurrence, not error identity.
     fn emit_vm_memo(&mut self) -> R<()> {
         if self.vm_memo_pending.is_empty() {
             return Ok(());
@@ -6315,6 +6318,12 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
     /// `fn F(a0.., s) { if s.is_empty() { base } else { let x = choose x in s { true }; term(x) <op> F(a0.., s - {x}) } }`
     /// into a zero-allocation inline `IterStart(s)` accumulator loop.
     fn try_set_fold_loop(&mut self, f: FnId, args: &[Expr], scope: &mut Scope) -> R<Option<Reg>> {
+        // Inside a compiled function body, ambient call depth can already be nonzero:
+        // folding a recursive callee into a loop here would skip the runtime `MAX_DEPTH`
+        // check for that ambient depth. Keep the ordinary `CallFn` recursion instead.
+        if self.in_fn {
+            return Ok(None);
+        }
         let func = &self.p.fns[f.index()];
         let ExprKind::If { cond, then: base_expr, otherwise } = &func.body.kind else {
             return Ok(None);
@@ -6449,6 +6458,28 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             arg_regs.push(r);
             sub.set(LocalId(i as u32), Bind::Reg(r));
         }
+
+        // The loop replaces `len` nested calls to `f`. Preserve the runtime recursion
+        // limit: at `len >= MAX_DEPTH` the original recursion fails before reaching the
+        // base case. For a right-recursive fold with a fallible term, a term error can
+        // still happen before that depth error, so fall back to the real recursive call
+        // there instead of failing early.
+        let right_rec_fallible_term = is_right_rec && self.hoist.can_fail(term_expr);
+        let needs_fallback = matches!(op2, Op2::Add | Op2::Mul) || right_rec_fallible_term;
+        let fallback = needs_fallback.then(|| self.label());
+        let s_dom = self.set_dom_of(args[s_idx].ty);
+        let len_r = self.op1_hint(Op1::Len, s_reg, s_dom);
+        let max_depth = self.konst(Word::int(crate::vm::MAX_DEPTH as i32));
+        let too_deep = self.op2(Op2::Ge, len_r, max_depth);
+        if right_rec_fallible_term {
+            let fallback = fallback.expect("fallback label");
+            self.emit(Inst::Test { cond: too_deep, when: true, to: fallback });
+        } else {
+            let depth_ok = self.label();
+            self.emit(Inst::Test { cond: too_deep, when: false, to: depth_ok });
+            self.fail(&format!("a recursion deeper than {} calls", crate::vm::MAX_DEPTH));
+            self.place(depth_ok);
+        }
         let base_r = self.expr(base_expr.as_ref(), &mut sub)?;
         let acc = self.reg();
         self.emit(Inst::Move { dst: acc, src: base_r });
@@ -6463,17 +6494,16 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 let mag_init = self.konst(init_w);
                 let mag = self.op2(mag_op, mag_init, base_r);
                 let sentinel = self.konst(Word::int(-1));
-                let fallback = self.label();
+                let fallback = fallback.expect("fallback label");
                 let base_sat = self.op2(Op2::Eq, mag, sentinel);
                 self.emit(Inst::Test { cond: base_sat, when: true, to: fallback });
-                Some((mag_op, mag, sentinel, fallback))
+                Some((mag_op, mag, sentinel))
             }
             _ => None,
         };
 
         let it = self.code.iters;
         self.code.iters += 1;
-        let s_dom = self.set_dom_of(args[s_idx].ty);
         self.emit(Inst::IterStart { it, src: s_reg });
         self.hint_last(s_dom);
         let (top, done) = (self.label(), self.label());
@@ -6482,17 +6512,18 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         self.emit(Inst::IterNext { it, dst: elem, done });
         sub.set(*x_local, Bind::Reg(elem));
         let t = self.expr(term_expr, &mut sub)?;
-        if let Some((mag_op, mag, sentinel, fallback)) = mag_guard {
+        if let Some((mag_op, mag, sentinel)) = mag_guard {
             let next_mag = self.op2(mag_op, mag, t);
             self.emit(Inst::Move { dst: mag, src: next_mag });
             let sat = self.op2(Op2::Eq, mag, sentinel);
+            let fallback = fallback.expect("fallback label");
             self.emit(Inst::Test { cond: sat, when: true, to: fallback });
         }
         let next_acc = self.op2(op2, acc, t);
         self.emit(Inst::Move { dst: acc, src: next_acc });
         self.emit(Inst::Jump { to: top });
         self.place(done);
-        if let Some((_, _, _, fallback)) = mag_guard {
+        if let Some(fallback) = fallback {
             let end = self.label();
             self.emit(Inst::Jump { to: end });
             self.place(fallback);

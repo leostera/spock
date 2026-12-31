@@ -106,6 +106,17 @@ sections with RFD0001 and the [compiled engine](../../docs/rfds/RFD0004-compiled
   marks and generated counts after each expansion. Sleeping a constraint writer can
   lose a reachable state. This model leaves runtime footprint inference, parallel level
   barriers and any connection to the Rust engine unproved.
+* [HoistCaching](TypedTLA/HoistCaching.lean) models hoisting, lazy caching, let sinking and
+  invariant-guard loop break over `List Val × Bool` actions: it preserves successor lists
+  and whether an error occurs, not which error is reported or its precedence. Exact
+  error-order claims rest on Rust tests, not these proofs. `invariant_guard_break_equiv`
+  assumes an infallible prefix (`hnoErr`); Rust's fallible-prefix break-floor raising is
+  sound but unproven here. `vm_memo_sound` assumes the memoized 0-arg function body is a
+  fixed pure/deterministic result, and does not prove the Rust memoization guards.
+* [LazyDomains](TypedTLA/LazyDomains.lean) proves the Pascal rank-interval subset slicing,
+  subset-guard narrowing (with an `Except ε` model that preserves the error value for two
+  guards), and guarded-map/type-domain streaming equivalences. These are abstract models of
+  the algorithms; they do not prove the Rust lowering or full compiler error precedence.
 
 ## Temporal and probabilistic reasoning
 

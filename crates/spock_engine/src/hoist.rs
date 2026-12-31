@@ -422,7 +422,8 @@ impl<'p> Hoist<'p> {
                 | ExprKind::Set(_)
                 | ExprKind::Seq(_)
                 | ExprKind::Quant { .. } => false,
-                // The front end checks match exhaustiveness; only an empty match fails on its own.
+                // Match exhaustiveness is checked by `spock_ir::Program::validate` (and
+                // `spock_types` lowering); an empty match still fails on its own.
                 ExprKind::Match { arms, .. } => arms.is_empty(),
                 // Map literals fail only on duplicate keys (impossible for <= 1 pair or distinct constants).
                 ExprKind::Map(pairs) => pairs.len() > 1 && !self.distinct_const_keys(pairs),

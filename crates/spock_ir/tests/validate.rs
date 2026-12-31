@@ -883,3 +883,41 @@ fn guarantees_exists_var_and_forall_var_validation_rules() {
     }
     assert!(make_prog(vec![], deep).validate().unwrap_err().message.contains("nested too deeply"));
 }
+
+#[test]
+fn match_arms_must_be_non_empty_and_exhaustive() {
+    let mut p = lost_update();
+    let bool_ty = p.intern(Type::Bool);
+    let span = Span::default();
+    let b = |v| Expr { kind: ExprKind::Bool(v), ty: bool_ty, span };
+    let expr_match = |arms| Expr {
+        kind: ExprKind::Match { scrutinee: Box::new(b(true)), arms },
+        ty: bool_ty,
+        span,
+    };
+
+    p.fns[0].body = expr_match(vec![(Pattern::Bool(true), b(true))]);
+    assert!(
+        p.validate().unwrap_err().message.contains("doesn't cover every value"),
+        "non-exhaustive expression match must be rejected"
+    );
+
+    p.fns[0].body =
+        expr_match(vec![(Pattern::Bool(true), b(true)), (Pattern::Bool(false), b(false))]);
+    assert_eq!(p.validate(), Ok(()));
+
+    p.fns[0].body = expr_match(Vec::new());
+    assert!(
+        p.validate().unwrap_err().message.contains("needs an arm"),
+        "empty expression match must be rejected"
+    );
+
+    p.fns[0].body =
+        expr_match(vec![(Pattern::Bool(true), b(true)), (Pattern::Bool(false), b(false))]);
+    p.actions[0].body =
+        Step::Match { scrutinee: b(true), arms: vec![(Pattern::Bool(true), Step::Stop)] };
+    assert!(
+        p.validate().unwrap_err().message.contains("doesn't cover every value"),
+        "non-exhaustive step match must be rejected"
+    );
+}

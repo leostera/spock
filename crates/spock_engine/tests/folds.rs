@@ -139,3 +139,47 @@ fn a_recursive_sum_overflows_only_where_the_recursion_does() {
         "prod(self.s) == 24",
     );
 }
+
+#[test]
+fn a_fold_over_max_depth_reports_the_recursion_error() {
+    let run = |term: &str, backend: Backend| -> Report {
+        let source = format!(
+            "struct State {{ s: Set<Int> }}
+            fn f(i: Int) -> Int {{ if i == 0 {{ 1 / 0 }} else {{ i }} }}
+            fn total(s: Set<Int>) -> Int {{
+                if s.is_empty() {{ 0 }} else {{
+                    let x = choose x in s {{ true }};
+                    {term}
+                }}
+            }}
+            impl State {{
+                action init() -> State {{ State {{ s: 0..100006 }} }}
+                action next(self) -> State {{ self }}
+                fn holds(self) -> Bool {{ total(self.s) == 0 }}
+            }}
+            model m {{ init = State::init; next = State::next; invariants = [State::holds]; deadlock = false; }}"
+        );
+        let options =
+            Options { workers: 1, progress: false, max_distinct: Some(10), ..Options::default() };
+        check_on(&load(&source, "m"), &options, backend)
+    };
+    for backend in [Backend::MachineCode, Backend::Vm] {
+        // The right-recursive fold used to run as a loop and skip MAX_DEPTH.
+        let r = run("x + total(s - {x})", backend);
+        match r.outcome {
+            Outcome::Error { message, .. } => assert!(
+                message.contains("a recursion deeper than 100000 calls"),
+                "{backend:?}: {message}"
+            ),
+            other => panic!("{backend:?}: expected depth error, got {other:?}"),
+        }
+        // A fallible right-rec term still errors before the depth limit, as recursion does.
+        let r = run("f(x) + total(s - {x})", backend);
+        match r.outcome {
+            Outcome::Error { message, .. } => {
+                assert!(message.contains("division by zero"), "{backend:?}: {message}")
+            }
+            other => panic!("{backend:?}: expected division by zero, got {other:?}"),
+        }
+    }
+}
