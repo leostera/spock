@@ -1,6 +1,8 @@
 //! A helper can update unrelated record fields at different call sites.
 //! Expose the literal field name before solving its argument types. Retry
 //! only a fully resolved model, with every configured root still live.
+mod assumptions;
+
 use super::*;
 use crate::cfg::AssignKind;
 use crate::parse::map_expr_children_mut;
@@ -11,7 +13,9 @@ pub(super) fn retry(module: &TlaModule, cfg: &TlcConfig, opts: &EmitOptions) -> 
         || cfg.view.is_some()
         || cfg.symmetry.is_some()
         || cfg.postcondition.is_some()
-        || (!module.variables.is_empty() && cfg.specification.is_none() && cfg.init.is_none())
+        || (!module.variables.is_empty()
+            && cfg.specification.is_none()
+            && (cfg.init.is_none() || cfg.next.is_none()))
         || cfg
             .constants
             .iter()
@@ -39,7 +43,7 @@ pub(super) fn retry(module: &TlaModule, cfg: &TlcConfig, opts: &EmitOptions) -> 
         return None;
     }
     retain_used(&mut exposed, cfg);
-    check(&exposed, cfg, opts)
+    check(&exposed, cfg, opts).or_else(|| assumptions::separate(exposed, cfg, opts))
 }
 
 fn check(module: &TlaModule, cfg: &TlcConfig, opts: &EmitOptions) -> Option<EmitOutput> {
