@@ -1,6 +1,7 @@
 //! Mixed-arity heterogeneous tuple unions infer a disjoint sum type, and
 //! constant overrides containing `<<>>` inherit their configured element type.
 
+use spock_engine::{Options, Outcome, check};
 use spock_migrate::infer::{Ty, infer_module};
 use spock_migrate::{MigrateOptions, cfg, migrate_str, parse};
 
@@ -147,12 +148,16 @@ fn heterogeneous_mixed_arity_tuple_union_infers_disjoint_sum_without_diagnostics
     )
     .expect("migrate");
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+    assert!(out.typecheck_errors.is_empty(), "{:?}", out.typecheck_errors);
+    let program = spock_types::load("mixed.spock", &out.code, None).unwrap();
+    let report = check(&program, &Options { workers: 1, ..Options::exact() });
     assert!(
-        !out.typecheck_errors.iter().any(|e| e.contains("Seq<Int>") || e.contains("String")),
-        "inference errors regressed: {:?}\n{}",
-        out.typecheck_errors,
-        out.code
+        matches!(report.outcome, Outcome::Deadlock { ref trace } if trace.len() == 6),
+        "{:?}",
+        report.outcome
     );
+    assert_eq!((report.distinct, report.generated, report.depth), (34, 82, 6));
+    assert_eq!(report.unchecked, vec!["State::live"]);
 }
 
 #[test]
@@ -171,4 +176,35 @@ Spec == Init /\ [][Next]_s
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
     assert!(out.typecheck_errors.is_empty(), "{:?}\n{}", out.typecheck_errors, out.code);
     assert!(out.code.contains("s: Set<Seq<Int>>"), "{}", out.code);
+}
+
+#[test]
+fn mixed_tuple_reads_only_fail_on_the_demanded_constructor() {
+    let cfg = BOUNDED_COLLECTION_CFG
+        .replace("PROPERTIES\n    Live\n    Safe", "INVARIANT Inv\nCHECK_DEADLOCK FALSE");
+    for optimize in [true, false] {
+        let run = |predicate: &str| {
+            let src = BOUNDED_COLLECTION_TLA.replace(
+                "\n====",
+                &format!("\nInv == \\A op \\in pendingOperations : {predicate}\n===="),
+            );
+            let out =
+                migrate_str(&src, Some(&cfg), &MigrateOptions { optimize, ..Default::default() })
+                    .unwrap();
+            assert!(out.typecheck_errors.is_empty(), "{predicate} {:?}", out.typecheck_errors);
+            assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+            let program = spock_types::load("mixed.spock", &out.code, None).unwrap();
+            check(&program, &Options { workers: 1, ..Options::exact() }).outcome
+        };
+        assert_eq!(run(r#"op[2] > 0 /\ (Len(op) = 2 \/ op[3] \in {"+", "-"})"#), Outcome::Ok);
+        assert!(matches!(run("Len(op) = 3"), Outcome::InvariantViolated { .. }));
+        for bad in [
+            r#"Len(op) # 2 \/ op[3] = "+""#,
+            r"Len(op) # 2 \/ op[1] = 1",
+            r"Len(op) # 2 \/ 1 # op[1]",
+        ] {
+            let verdict = run(bad);
+            assert!(matches!(verdict, Outcome::Error { .. }), "{bad} {verdict:?}");
+        }
+    }
 }

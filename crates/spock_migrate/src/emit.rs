@@ -8910,6 +8910,22 @@ impl<'a> Emitter<'a> {
                 let b_raw = self.emit_expr(projection.as_ref().unwrap_or(base), scope, None);
                 let b_str = wrap_recv(&b_raw, base);
                 let b_ty = self.guess_expr_ty(base, scope);
+                if let Some(Ty::Sum(sum)) = &b_ty
+                    && let [arg] = args.as_slice()
+                    && let ExprKind::Int(n) = arg.kind
+                    && n > 0
+                    && let Some(field) = self.tuple_sum_field(sum, (n - 1) as usize)
+                    && let Some(arms) = self.tuple_sum_arms(sum, |items| {
+                        let index = (n - 1) as usize;
+                        Some(if index < items.len() {
+                            format!("val.{index}")
+                        } else {
+                            missing_field_value(&field)
+                        })
+                    })
+                {
+                    return format!("(match {b_raw} {{ {arms} }})");
+                }
                 if args.len() == 1
                     && let ExprKind::Str(field) = &args[0].kind
                     && (matches!(b_ty, Some(Ty::Struct(_) | Ty::TaggedEnum(_)))
@@ -11854,8 +11870,8 @@ impl<'a> Emitter<'a> {
                 (_, Some(t)) => Some(t.clone()),
                 _ => None,
             };
-            let ls = self.emit_expr(lhs, scope, unified.as_ref());
-            let rs = self.emit_expr(rhs, scope, unified.as_ref());
+            let ls = self.emit_equality_operand(lhs, scope, unified.as_ref());
+            let rs = self.emit_equality_operand(rhs, scope, unified.as_ref());
             let needs_eq_p = |e: &Expr| {
                 is_comparison_expr(e)
                     || matches!(
@@ -14373,6 +14389,13 @@ impl<'a> Emitter<'a> {
                         return "0".into();
                     }
                     let ty = self.guess_expr_ty(&args[0], scope);
+                    if let Some(Ty::Sum(sum)) = &ty
+                        && let Some(arms) =
+                            self.tuple_sum_arms(sum, |items| Some(items.len().to_string()))
+                    {
+                        let value = self.emit_expr(&args[0], scope, None);
+                        return format!("(match {value} {{ {arms} }})");
+                    }
                     if matches!(ty, Some(Ty::Set(_)))
                         || matches!(
                             args[0].kind,
@@ -16374,6 +16397,15 @@ impl<'a> Emitter<'a> {
             ExprKind::FuncApply { base, args } => match self.guess_expr_ty(base, scope)? {
                 Ty::Map(_, v) => Some(*v),
                 Ty::Seq(t) => Some(*t),
+                Ty::Sum(sum) => {
+                    if let [arg] = args.as_slice()
+                        && let ExprKind::Int(n) = arg.kind
+                        && n > 0
+                    {
+                        return self.tuple_sum_field(&sum, (n - 1) as usize);
+                    }
+                    None
+                }
                 Ty::Option(inner) => match *inner {
                     Ty::Tuple(ts) => {
                         if args.len() == 1
@@ -17205,6 +17237,73 @@ impl<'a> Emitter<'a> {
             | ExprKind::PrevFuncVal
             | ExprKind::Unsupported(_) => false,
         }
+    }
+
+    // Each variant has its own arity. Match the value once, even for
+    // Len, so a demanded failure in the scrutinee stays observable.
+    fn tuple_sum_arms(
+        &self,
+        sum: &str,
+        mut project: impl FnMut(&[Ty]) -> Option<String>,
+    ) -> Option<String> {
+        let mut arms = Vec::new();
+        for (ctor, ty) in &self.env.sums.get(sum)?.variants {
+            let Ty::Tuple(items) = ty else { return None };
+            let ctor = self.env.format_ctor(sum, ctor);
+            arms.push(format!("{ctor} {{ val }} => ({})", project(items)?));
+        }
+        (!arms.is_empty()).then(|| arms.join(", "))
+    }
+
+    // A shorter variant fails only when selected. All variants with
+    // this position must agree on the type of a general read.
+    fn tuple_sum_field(&self, sum: &str, index: usize) -> Option<Ty> {
+        let mut field = None;
+        for (_, ty) in &self.env.sums.get(sum)?.variants {
+            let Ty::Tuple(items) = ty else { return None };
+            let Some(item) = items.get(index) else { continue };
+            if field.is_some_and(|other| item != other) {
+                return None;
+            }
+            field = Some(item);
+        }
+        field.cloned()
+    }
+
+    // TLC rejects equality between a sequence and an integer. Use the
+    // peer type only for this comparison. An independent read of the
+    // same position may legitimately yield a sequence.
+    fn emit_equality_operand(&mut self, expr: &Expr, scope: &Scope, target: Option<&Ty>) -> String {
+        if target.is_some_and(Ty::is_int_like)
+            && let ExprKind::FuncApply { base, args } = &expr.kind
+            && let [arg] = args.as_slice()
+            && let ExprKind::Int(n) = arg.kind
+            && n > 0
+            && let Some(Ty::Sum(sum)) = self.guess_expr_ty(base, scope)
+        {
+            let index = (n - 1) as usize;
+            let mut has_integer = false;
+            let mut has_sequence = false;
+            let arms = self.tuple_sum_arms(&sum, |items| match items.get(index)? {
+                ty if ty.is_int_like() => {
+                    has_integer = true;
+                    Some(format!("val.{index}"))
+                }
+                Ty::Seq(_) => {
+                    has_sequence = true;
+                    Some(missing_field_value(&Ty::Int))
+                }
+                _ => None,
+            });
+            if has_integer
+                && has_sequence
+                && let Some(arms) = arms
+            {
+                let input = self.emit_expr(base, scope, None);
+                return format!("(match {input} {{ {arms} }})");
+            }
+        }
+        self.emit_expr(expr, scope, target)
     }
 
     fn emit_projected_tuple_index(
