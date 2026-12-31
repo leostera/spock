@@ -1461,8 +1461,9 @@ impl<'a> Emitter<'a> {
                 || old.params.is_empty()
                 || old.params.len() != new.params.len()
                 || self.env.cfg_overrides.contains_key(name)
+                // Reachability follows configured calls to the target. The
+                // replaced definition itself need not be in the live set.
                 || !live.contains(name)
-                || !live.contains(&assign.name)
                 || !replaced.insert(&assign.name)
             {
                 return None;
