@@ -16247,6 +16247,15 @@ impl<'a> Emitter<'a> {
                 }
             }
             ExprKind::FieldAccess(base, field) => {
+                // Destructuring narrows the variant. A field that is
+                // optional in a different variant can be required here.
+                if let ExprKind::Ident(n) = &base.kind
+                    && let Some(local) =
+                        scope.destructured_fields.get(n).and_then(|fs| fs.get(field))
+                    && let Some(ty) = scope.local_tys.get(local)
+                {
+                    return Some(ty.clone());
+                }
                 match self.guess_expr_ty(base, scope) {
                     Some(Ty::Map(key, value)) if matches!(*key, Ty::Str | Ty::Enum(_)) => {
                         return Some(*value);
