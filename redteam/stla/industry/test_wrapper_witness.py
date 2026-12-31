@@ -97,3 +97,45 @@ class WrapperWitnessTests(unittest.TestCase):
         self.check(change=("type |->", "kind |->"))
         self.check(change=("start_ts |-> 2", "start_ts |-> 3"))
         self.check(change=("actors = {b, a}", "actors = {b, c}"))
+
+    def test_signed_payload_storage_requires_checked_nat_bounds(self):
+        config = CFG.replace("TypeOK", "TypeInvariant")
+        parent = PARENT.replace("====", r"TypeInvariant == /\ KeyWriteTypeInv" + "\n====")
+        code = CODE.replace(": Nat", ": Int").replace("State::no_late_cas", "State::type_invariant")
+        code = code.replace("impl State {", """impl State {
+    fn type_invariant(self) -> Bool {
+        self.key_write_type_inv()
+    }
+    fn key_write_type_inv(self) -> Bool {
+        ( self.key_write.keys() == KEY && all _k in KEY {
+            ( all _e in self.key_write[_k].elements() { ( match _e {
+                Write { ts, start_ts } => (ts >= 0) && (start_ts >= 0),
+                Rollback { ts } => (ts >= 0)
+            } ) } )
+        } )
+    }""")
+        labels = ('  - variant labels: [["KeyWrite","Write",["type","write",["ts","start_ts"]]],'
+                  '["KeyWrite","Rollback",["type","rollback",["ts"]]]]\n')
+        ref, log = logs()
+
+        def ok(src=code, cfg=config, extension=parent, meta=labels, printed=ref, check=log):
+            row = classify(11, printed, 11, check, source=WRAPPER, code=src, config=cfg,
+                           extension=extension, migration=meta)
+            return row["status"] == "witness-match"
+
+        self.assertTrue(ok())
+        self.assertFalse(ok(cfg=CFG))
+        self.assertFalse(ok(extension=PARENT))
+        self.assertFalse(ok(meta=labels.replace("start_ts", "different")))
+        for old, new in [
+            ("State::type_invariant", "State::no_late_cas"),
+            ("self.key_write_type_inv()", "true"),
+            ("start_ts >= 0", "start_ts >= -1"),
+            ("all _e", "any _e"),
+            ("_k in KEY", "_k in {}"),
+            ("ts: Int", "ts: Nat"),
+        ]:
+            self.assertFalse(ok(code.replace(old, new, 1)), old)
+        # Both logs agree on the negative value. It is still outside Nat.
+        self.assertFalse(ok(printed=ref.replace("ts |-> 5", "ts |-> -5"),
+                            check=log.replace('"ts": 5', '"ts": -5')))

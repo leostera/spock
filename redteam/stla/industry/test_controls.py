@@ -100,3 +100,66 @@ class ConstantInvariantTests(unittest.TestCase):
             dict(checked=ORIGINAL),
         ):
             self.assertIsNone(self.check(**change), change)
+
+
+class DeadlockAdvisory(unittest.TestCase):
+    def test_positive_reproduces_every_state_and_negative_must_fail(self):
+        code = PROGRAM.replace("model probe", """impl State {
+    action init() -> State {
+        require {
+            let _print_args = ("starting", true);
+            _print_args.1
+        };
+    }
+    action next(self) -> State { self }
+}
+model probe""")
+        source = SOURCE.replace("VARIABLE x", "EXTENDS TLC, Naturals\nVARIABLE x")
+        source = source.replace("Init == x = 0", 'Init == Print("starting", TRUE) /\\ x = 0')
+        model = dict(source=source, config=CONFIG, code=code, migration="")
+        line = '"starting"  TRUE\n'
+        ref = (
+            "Computing initial states...\n" + line + "Finished computing initial states: 1\n"
+            "Error: Deadlock reached.\n" + line + "Error: The behavior up to this point is:\n"
+            "State 1: <Initial predicate>\nx = 0\n\n"
+            "State 2: <Next line 4, col 1 to line 4, col 9 of module Probe>\nx = 1\n\n" + line
+            + "2 states generated, 2 distinct states found, 0 states left on queue.\n"
+            "The depth of the complete state graph search is 2.\n" + DONE
+        )
+        log = report(
+            outcome={"kind": "deadlock"}, passed=False, expectation_matched=False,
+            generated=2, distinct=2, depth=2, trace=[
+                dict(action=None, args=[], state={"x": 0}),
+                dict(action="State::next", args=[], state={"x": 1}),
+            ],
+        )
+        variant = code.replace("State::safe", "State::spock_control")
+
+        def run(reference=ref, positive=ref, check=log, second=log, negative=NEGATIVE, **fields):
+            model_info = model | fields
+            first = classify(11, NOTICE + reference, 11, check, **model_info)
+            replies = [(0, 0, "", variant), (11, 0, second, None),
+                       (0, 0, "", variant), (12, 0, VIOLATION, None)]
+            with patch("controls._stage"), patch("controls.execute", side_effect=replies):
+                return check_advisory(
+                    None, None, None, 1, first, NOTICE + reference, model_info, deadlock_check=check,
+                    captured={"positive": positive, "negative": negative},
+                )
+
+        self.assertEqual(run(), "Safe")
+        for bad in (
+            ref.replace(line, "", 1),
+            ref.replace(line + "Error:", '"different"  TRUE\nError:'),
+            ref.replace(line + "2 states", "2 states"),
+            ref.replace("x = 1", "x = 2"),
+            ref.replace("2 states", "3 states"),
+            ref.replace("x = 0", "x = 0\n" + line.rstrip()),
+            "Warning: unexpected\n" + ref,
+        ):
+            self.assertIsNone(run(reference=bad), bad)
+            self.assertIsNone(run(positive=bad), bad)
+        self.assertIsNone(run(code=code.replace('"starting"', '"different"')))
+        self.assertIsNone(run(source=source.replace("TLC, Naturals", "TLC, Custom")))
+        self.assertIsNone(run(source=source.replace('"starting"', '"different"')))
+        self.assertIsNone(run(second=log.replace('"x": 0', '"x": 1')))
+        self.assertIsNone(run(negative=NEGATIVE.replace("x = 0", "x = 2")))

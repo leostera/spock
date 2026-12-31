@@ -52,6 +52,8 @@ def verify(module, count, number, line, reference, migration, code, check):
     bindings = re.findall(r"^    assumptions = \[([^\]]*)\];$", code, re.MULTILINE)
     names = [f"assumption_{i}" for i in range(1, count + 1)]
     entries = [x.strip() for x in bindings[0].strip().rstrip(",").split(",")] if len(bindings) == 1 else []
+    if count == 0 and (module != "test65a" or number or "assumptions =" in code):
+        raise ValueError("expected the original definition-only module")
     if entries != names or "TODO" in code or "typecheck errors" in migration:
         raise ValueError("missing or reordered assumption list")
     if (rc != (10 if negative else 0) or exit_code != rc
@@ -74,22 +76,50 @@ def verify(module, count, number, line, reference, migration, code, check):
         raise ValueError("missing zero-state reference summary")
 
 
+def alias_variants(source, config):
+    """Exercise the two aliases in test65a, which has no predicate of its own."""
+    footer = re.search(r"^={4,}\s*\Z", source, re.MULTILINE)
+    if not footer or config.strip() != 'CONSTANT c = "a"':
+        raise ValueError("review the definition-only control")
+    yield 0, 0, 0, source, config
+    # Both a literal and a reference to c could accidentally return the
+    # configured value. Change the binding as well as negating each assertion.
+    for value in ('"a"', '"b"'):
+        variant = (source[:footer.start()] + f'ASSUME bar = {value}\nASSUME foo = {value}\n'
+                   + source[footer.start():])
+        binding = config.replace('"a"', value)
+        yield 2, 0, 0, variant, binding
+        for i, (line, negative) in enumerate(mutations(variant, 2), 1):
+            yield 2, i, line, negative, binding
+
+
+def controls(module, source, config):
+    if module == "test65a":
+        yield from alias_variants(source, config)
+        return
+    count = COUNTS[module]
+    yield count, 0, 0, source, config
+    for i, (line, variant) in enumerate(mutations(source, count), 1):
+        yield count, i, line, variant, config
+
+
 def run(case, root, spock, stla):
     module = Path(case["module"]).stem
     source = (root / PROJECT / case["module"]).read_text()
     config = (root / PROJECT / case["config"]).read_text()
-    count = COUNTS[module]
-    for i, (line, variant) in enumerate([(0, source), *mutations(source, count)]):
+    totals = [0, 0]
+    for count, i, line, variant, binding in controls(module, source, config):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
-            item = _stage(case, root, folder, variant, config)
+            item = _stage(case, root, folder, variant, binding)
             rc, _, text, _ = execute(item, folder, stla, "reference", 30)
             status, _, log, code = execute(item, folder, spock, "migrate", 30)
             if status or not code:
                 raise ValueError(f"{module} control {i} failed to import")
             result, _, check, _ = execute(item, folder, spock, "check", 30, code)
             verify(module, count, i, line, (rc, text), log, code, (result, check))
-    print(f"{module} passed the original and {count} negative controls", flush=True)
+            totals[i != 0] += 1
+    print(f"{module} passed {totals[0]} positive and {totals[1]} negative checks", flush=True)
 
 
 def main():
@@ -101,10 +131,11 @@ def main():
     where.add_argument("--fetch", action="store_true")
     opts = parser.parse_args()
     manifest = read_manifest()
+    modules = set(COUNTS) | {"test65a"}
     selected = [c for c in cases(manifest) if c["project"] == PROJECT
-                and Path(c["module"]).stem in COUNTS]
-    if (manifest[PROJECT]["revision"] != REVISION or len(selected) != len(COUNTS)
-            or {Path(c["module"]).stem for c in selected} != COUNTS.keys()):
+                and Path(c["module"]).stem in modules]
+    if (manifest[PROJECT]["revision"] != REVISION or len(selected) != len(modules)
+            or {Path(c["module"]).stem for c in selected} != modules):
         raise ValueError("review the stateless input inventory")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

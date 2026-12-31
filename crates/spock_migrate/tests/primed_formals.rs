@@ -193,3 +193,49 @@ Bad == x < 2
         }
     }
 }
+
+fn check_successor_let(next: &str, invariant: &str, distinct: u64) {
+    let src = format!(
+        r"---- MODULE ReadNext ----
+EXTENDS Integers
+VARIABLES x, y
+Init == x = 0 /\ y = 0
+Next == {next}
+Good == {invariant}
+===="
+    );
+    for optimize in [true, false] {
+        let out = migrate_str(
+            &src,
+            Some("INIT Init NEXT Next INVARIANT Good"),
+            &MigrateOptions { optimize, ..Default::default() },
+        )
+        .unwrap();
+        assert!(out.typecheck_errors.is_empty(), "{:?}\n{}", out.typecheck_errors, out.code);
+        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+        let p = spock_types::load("read_next.spock", &out.code, None).unwrap();
+        let r = check(&p, &Options { workers: 1, max_distinct: Some(8), ..Options::exact() });
+        assert_eq!(r.outcome, Outcome::Ok, "{}", out.code);
+        assert_eq!(r.distinct, distinct, "{}", out.code);
+        assert!(r.unchecked.is_empty());
+    }
+}
+
+#[test]
+fn priming_a_local_state_alias_reads_its_successor() {
+    check_successor_let(
+        r"LET a == x b == a IN x' = 1 - a /\ y' = b' + a",
+        "y = 1 \\/ (x = 0 /\\ y = 0)",
+        3,
+    );
+}
+
+#[test]
+fn a_local_successor_read_follows_both_arms_of_an_action() {
+    check_successor_let(
+        r"/\ IF x = 0 THEN x' = 1 ELSE UNCHANGED <<x>>
+        /\ LET n == x' IN y' = n + x",
+        r"(x = 0 /\ y = 0) \/ (x = 1 /\ y \in 1..2)",
+        3,
+    );
+}

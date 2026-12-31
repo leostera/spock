@@ -78,3 +78,54 @@ Two == Cardinality(DOMAIN pc) = 2
         }
     }
 }
+
+#[test]
+fn string_indexed_except_preserves_the_sibling_and_tags_the_selected_field() {
+    let source = r#"---- MODULE Records ----
+EXTENDS Integers
+CONSTANTS Rids
+VARIABLE rec
+Init == rec = [holder |-> "r1", count |-> 0]
+Next == \E r \in Rids : rec' = [rec EXCEPT !["holder"] = r, !["count"] = 1 - @]
+Good == rec.count \in 0..1
+OnlyString == rec.holder = "r1"
+===="#;
+    for path in [
+        source.to_owned(),
+        source.replace(r#"["holder"]"#, ".holder").replace(r#"["count"]"#, ".count"),
+    ] {
+        for optimize in [true, false] {
+            for inv in ["Good", "OnlyString"] {
+                let cfg =
+                    format!("CONSTANTS Rids = {{r1, r2}}\nINIT Init\nNEXT Next\nINVARIANT {inv}\n");
+                let out = migrate_str(
+                    &path,
+                    Some(&cfg),
+                    &MigrateOptions { optimize, ..Default::default() },
+                )
+                .unwrap();
+                assert!(
+                    out.typecheck_errors.is_empty(),
+                    "{:?}\n{}",
+                    out.typecheck_errors,
+                    out.code
+                );
+                let p = spock_types::load("records.spock", &out.code, None).unwrap();
+                let r =
+                    check(&p, &Options { workers: 1, max_distinct: Some(7), ..Options::exact() });
+                assert!(r.unchecked.is_empty());
+                if inv == "Good" {
+                    assert_eq!(r.outcome, Outcome::Ok, "{}", out.code);
+                    assert_eq!((r.distinct, r.generated), (5, 11), "{}", out.code);
+                } else {
+                    assert!(
+                        matches!(r.outcome, Outcome::InvariantViolated { .. }),
+                        "{:?}\n{}",
+                        r.outcome,
+                        out.code
+                    );
+                }
+            }
+        }
+    }
+}

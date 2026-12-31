@@ -90,3 +90,41 @@ Bad == s[2] = 0
     verify(source, "Bad", |o| matches!(o, Outcome::InvariantViolated { .. }), 2);
     verify(&source.replace("{2, 1}", "{2, 3}"), "Good", |o| matches!(o, Outcome::Error { .. }), 1);
 }
+
+#[test]
+fn literal_tuples_check_every_function_key_and_demand_both_operands() {
+    let source = r#"---- MODULE Finite ----
+EXTENDS Integers, Sequences
+VARIABLE x
+Init == x = 0
+Next == x' = 1-x
+Bounded(S, n) == UNION { [1..i -> S] : i \in 0..n }
+Empty == /\ DOMAIN <<>> = {}
+         /\ <<>> \in Bounded({"a","b"}, x)
+         /\ \A s \in Bounded({"a","b"}, 1) : Len(s) <= 1
+Exact == /\ <<1,2>> \in Bounded(1..2, 2)
+         /\ <<1,2>> \notin Bounded(1..3, 1)
+         /\ <<-1,2>> \notin Bounded(1..3, 2)
+         /\ <<1,2>> \notin [{1,3} -> 1..2]
+Bad == <<1,2>> \in [1..2-x -> 1..2]
+Fails == <<>> \in [1..1 -> {1 \div x}]
+Demand == <<1,1 \div x>> \in [1..1 -> 1..2]
+===="#;
+    for name in ["Empty", "Exact"] {
+        verify(source, name, |o| matches!(o, Outcome::Ok), 2);
+    }
+    verify(
+        source,
+        "Bad",
+        |o| matches!(o, Outcome::InvariantViolated { trace, .. } if trace.len() == 2),
+        2,
+    );
+    for name in ["Fails", "Demand"] {
+        verify(
+            source,
+            name,
+            |o| matches!(o, Outcome::Error {message,..} if message.contains("division by zero")),
+            1,
+        );
+    }
+}

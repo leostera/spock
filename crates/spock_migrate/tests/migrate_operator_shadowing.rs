@@ -8,6 +8,12 @@ const CASES: &[(&str, &str)] = &[
     ("SubSeq(s, a, b) == <<99>>", "SubSeq(<<1, 2, 3>>, 1, 2) = <<1, 2>>"),
 ];
 
+// Each model has at most two states. Bound the individual search, since
+// process-wide memory also includes all the other tests running in parallel.
+fn options() -> Options {
+    Options { workers: 1, max_distinct: Some(3), ..Options::exact() }
+}
+
 fn run(imports: &str, definition: &str, predicate: &str, cfg: &str, optimize: bool) -> Outcome {
     let src = format!(
         r"---- MODULE M ----
@@ -28,8 +34,7 @@ Inv == x # 0 \/ ({predicate})
         result.code
     );
     let p = spock_types::load("operator.spock", &result.code, None).unwrap();
-    let report =
-        check(&p, &Options { workers: 1, max_memory_bytes: Some(200000000), ..Options::exact() });
+    let report = check(&p, &options());
     assert!(report.unchecked.is_empty());
     report.outcome
 }
@@ -233,10 +238,7 @@ TypeOK == {predicate}
                 )
                 .unwrap();
                 let p = spock_types::load("typeok.spock", &result.code, None).unwrap();
-                let report = check(
-                    &p,
-                    &Options { workers: 1, max_memory_bytes: Some(200000000), ..Options::exact() },
-                );
+                let report = check(&p, &options());
                 assert!(report.unchecked.is_empty());
                 assert!(
                     matches!(
@@ -292,7 +294,7 @@ Found == \E AS \in 1..2: AS = x
         .unwrap();
         assert!(out.typecheck_errors.is_empty(), "{:?}\n{}", out.typecheck_errors, out.code);
         let p = spock_types::load("participants.spock", &out.code, None).unwrap();
-        let r = spock_engine::check(&p, &spock_engine::Options::exact());
+        let r = check(&p, &options());
         assert_eq!(r.outcome, spock_engine::Outcome::Ok);
     }
 }

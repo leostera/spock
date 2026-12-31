@@ -7716,6 +7716,102 @@
       "config": "docs/formal/durable-handles/WITNESS-W8.cfg",
       "status": "unreduced-invariant",
       "reference": 12
+    },
+    "db1ce0e207104ead4fed": {
+      "project": "nvidia/stdexec",
+      "module": "formal/tla/StopWhen.tla",
+      "config": "formal/tla/StopWhenOne.cfg",
+      "status": "clean-match",
+      "reference": 0
+    },
+    "8b26048d21cbfaed8710": {
+      "project": "nvidia/stdexec",
+      "module": "formal/tla/StopWhen.tla",
+      "config": "formal/tla/StopWhenPair.cfg",
+      "status": "early-witness",
+      "reference": 12,
+      "extended": true
+    },
+    "b1ad634c060f2f9fe05d": {
+      "project": "nvidia/stdexec",
+      "module": "formal/tla/StopWhen.tla",
+      "config": "formal/tla/StopWhenNoFlag.cfg",
+      "status": "replayed-early-invariant",
+      "reference": 12,
+      "extended": true
+    },
+    "df9c363bff486a9bec66": {
+      "project": "nvidia/stdexec",
+      "module": "formal/tla/StopWhen.tla",
+      "config": "formal/tla/StopWhenSerial.cfg",
+      "status": "replayed-early-invariant",
+      "reference": 12,
+      "extended": true
+    },
+    "8caa09a4a4c76cf4e5fd": {
+      "project": "informalsystems/modelator",
+      "module": "tests/sampleFiles/check/correct/dir1/Hello.tla",
+      "config": "tests/sampleFiles/check/correct/dir1/Hello.cfg",
+      "status": "controlled-declarations",
+      "reference": 0
+    },
+    "b473f3ca8a1a0ae9350d": {
+      "project": "informalsystems/modelator",
+      "module": "modelator/samples/Hello.tla",
+      "config": "modelator/samples/Hello.cfg",
+      "status": "controlled-declarations",
+      "reference": 12
+    },
+    "fb12a8e921a6f580f622": {
+      "project": "informalsystems/modelator-py",
+      "module": "tests/resource/TlcLassoTraceParse.tla",
+      "config": "tests/resource/TlcLassoTraceParse.cfg",
+      "status": "replayed-lasso",
+      "reference": 13
+    },
+    "0c68005120535d4eba05": {
+      "project": "supabase/realtime",
+      "module": "rollcall/tla/Presence3.tla",
+      "config": "rollcall/tla/Presence3_w1.cfg",
+      "status": "replayed-lasso",
+      "reference": 13
+    },
+    "dc94bf5a25dbba1cef44": {
+      "project": "nvidia/stdexec",
+      "module": "formal/tla/TaskScheduler.tla",
+      "config": "formal/tla/TaskSchedulerNever.cfg",
+      "status": "replayed-lasso",
+      "reference": 13
+    },
+    "379208d7ce1e31ea4e94": {
+      "project": "antithesishq/etcd-raft-formalized",
+      "module": "antithesis-fm/spec/MCEtcd.tla",
+      "config": "antithesis-fm/spec/MCMemCount2.cfg",
+      "status": "clean-match",
+      "reference": 0
+    },
+    "c8ac759bf1a6a58739f4": {
+      "project": "antithesishq/etcd-raft-formalized",
+      "module": "antithesis-fm/spec/MCEtcd.tla",
+      "config": "antithesis-fm/spec/MCCount2.cfg",
+      "status": "clean-match",
+      "reference": 0
+    },
+    "67dc3b30a90ab0fce4ca": {
+      "project": "antithesishq/etcd-raft-formalized",
+      "module": "antithesis-fm/spec/MCEtcd.tla",
+      "config": "antithesis-fm/spec/MCMemCount3.cfg",
+      "status": "clean-match",
+      "reference": 0,
+      "extended": true
+    },
+    "c8b428e70b7513704972": {
+      "project": "antithesishq/etcd-raft-formalized",
+      "module": "antithesis-fm/spec/MCEtcd.tla",
+      "config": "antithesis-fm/spec/MCCount3.cfg",
+      "status": "clean-match",
+      "reference": 0,
+      "extended": true
     }
   }
 }

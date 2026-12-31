@@ -264,7 +264,7 @@ class FiniteBinding(NamedTuple):
     integers: str
 
 
-def finite_binding(cfg, source, code, extension):
+def finite_binding(cfg, source, code, extension, *, uniform=False):
     """A finite actor set, integer domain and an explicit total function.
 
     Restrict this to literal definitions in the wrapper and three declared
@@ -323,6 +323,8 @@ def finite_binding(cfg, source, code, extension):
         elif re.fullmatch(r"[A-Za-z]\w* :> \d+(?: @@ [A-Za-z]\w* :> \d+)*", literal):
             pairs = re.findall(r"([A-Za-z]\w*) :> (\d+)", literal)
             if sorted(a for a, _ in pairs) != sorted(atoms):
+                return None
+            if uniform and len({v for _, v in pairs}) != 1:
                 return None
             values["mapping"] = name, "{" + ", ".join(f"{a} -> {v}" for a, v in pairs) + "}"
     if len(values) != 3:

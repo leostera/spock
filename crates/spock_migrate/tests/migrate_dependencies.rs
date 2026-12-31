@@ -282,10 +282,8 @@ Inv == HelperVal = {expected} /\ Tail(<<1,2>>) = <<2>>
             )
             .unwrap();
             let program = spock_types::load("wrapper.spock", &result.code, None).unwrap();
-            let report = check(
-                &program,
-                &Options { workers: 1, max_memory_bytes: Some(200000000), ..Options::exact() },
-            );
+            let report =
+                check(&program, &Options { workers: 1, max_distinct: Some(8), ..Options::exact() });
             assert_eq!(report.outcome, Outcome::Ok, "{}", result.code);
             assert!(report.unchecked.is_empty());
         }
@@ -355,10 +353,8 @@ Inv == {value} = <<{expected}>> /\ Tail(<<1,2>>) = <<{outer}>>
                 )
                 .unwrap();
                 let p = spock_types::load("wrapper.spock", &result.code, None).unwrap();
-                let report = check(
-                    &p,
-                    &Options { workers: 1, max_memory_bytes: Some(200000000), ..Options::exact() },
-                );
+                let report =
+                    check(&p, &Options { workers: 1, max_distinct: Some(8), ..Options::exact() });
                 assert!(report.unchecked.is_empty());
                 assert!(
                     matches!(

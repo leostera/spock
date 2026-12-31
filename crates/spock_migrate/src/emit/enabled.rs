@@ -34,6 +34,16 @@ impl Emitter<'_> {
         scope: &Scope,
         shadowed: &[String],
     ) -> String {
+        self.enabled_search(action, scope, shadowed, None)
+    }
+
+    pub(super) fn enabled_search(
+        &mut self,
+        action: &Expr,
+        scope: &Scope,
+        shadowed: &[String],
+        bare_fair_view: Option<&Expr>,
+    ) -> String {
         let mut inner = scope.clone();
         inner.primed_locals.clear();
         // A LET that refers to the outer n' is call-by-name. Its prior
@@ -46,7 +56,12 @@ impl Emitter<'_> {
         inner.in_step_prop = false;
         inner.in_init = false;
         let mut search = Search { emitter: self, shadowed, remaining: 4096 };
-        match search.visit(vec![Goal::Action(action)], &inner, 0) {
+        let mut goals = Vec::new();
+        if let Some(view) = bare_fair_view {
+            goals.push(Goal::BareFairness(view));
+        }
+        goals.push(Goal::Action(action));
+        match search.visit(goals, &inner, 0) {
             Ok(test) => format!("({test})"),
             Err(reason) => search.emitter.unresolved_expr(format!("ENABLED: {reason}")),
         }
@@ -57,6 +72,7 @@ impl Emitter<'_> {
 enum Goal<'a> {
     Action(&'a Expr),
     Changed(&'a Expr),
+    BareFairness(&'a Expr),
 }
 
 struct Search<'e, 'a> {
@@ -134,6 +150,22 @@ impl<'a> Search<'_, 'a> {
         let depth = depth + 1;
         let expr = match goal {
             Goal::Action(expr) => expr,
+            Goal::BareFairness(view) => {
+                // A free bare field can differ from its current value. Only
+                // use this fact on a successful path, after intersecting all
+                // assignments, choices and guards for the same successor.
+                let fields = match &view.kind {
+                    ExprKind::TupleLit(xs) => xs.as_slice(),
+                    _ => std::slice::from_ref(view),
+                };
+                if !fields.iter().any(|e| {
+                    matches!(&e.kind, ExprKind::Ident(n)
+                    if !scope.primed_locals.contains_key(n))
+                }) {
+                    todo.push(Goal::Changed(view));
+                }
+                return self.visit(todo, scope, depth);
+            }
             Goal::Changed(view) => {
                 // Compare whole views after binding the candidate successor.
                 // A change in the first component must not hide a fault in

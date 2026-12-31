@@ -13,12 +13,12 @@ else:
 
 EXIT = {"ok": 0, "deadlock": 11, "invariant": 12, "property": 13, "step_property": 13}
 REPLAYED = {
-    "replayed-witness": 12, "replayed-deadlock": 11,
+    "replayed-witness": 12, "replayed-deadlock": 11, "replayed-lasso": 13,
     "replayed-early-witness": 11, "replayed-early-invariant": 12,
 }
 UNREDUCED = {11: "unreduced-deadlock", 12: "unreduced-invariant"}
 CONFIRMED = ("clean-match", "witness-match", "early-witness", "controlled-invariant",
-             "controlled-pluscal", *UNREDUCED.values(), *REPLAYED)
+             "controlled-pluscal", "controlled-declarations", "controlled-deadlock", *UNREDUCED.values(), *REPLAYED)
 SUCCESS = "Model checking completed. No error has been found."
 NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
 # Ignore TLC's periodic progress lines. Only the final summary measures the graph.
@@ -115,7 +115,8 @@ def load_check(check: str):
 # sets, tuples, maps or enum labels, so use the generated State field types.
 # A concrete path proves witness agreement, never exhaustive search parity.
 FAILURE = re.compile(
-    r"^Error: (?:Invariant ([A-Za-z_]\w*) is violated\.|Deadlock reached\.)\n"
+    r"^Error: (?:Invariant ([A-Za-z_]\w*) is violated\.\n|Deadlock reached\.\n"
+    r'("[^"\\\x00-\x1f]*"  (?:TRUE|FALSE)\n)?)'
     r"Error: The behavior up to this point is:\n",
     re.MULTILINE,
 )
@@ -288,7 +289,7 @@ def _separate_print_output(body, prefix, source, code):
         return body
     module = _module_body(source) or ""
     literal, value = re.escape(line[1]), line[2]
-    if (not re.search(r"^EXTENDS[ \t]+TLC[ \t]*$", module, re.MULTILINE)
+    if (not re.search(r"^EXTENDS[ \t]+TLC(?:, (?:Naturals|Integers|Sequences|FiniteSets))*[ \t]*$", module, re.MULTILINE)
             or len(re.findall(r"\bPrint\b", module)) != 1
             or not re.search(rf"\bPrint\(\s*{literal}\s*,\s*{value}\s*\)", module)):
         return body
@@ -385,7 +386,12 @@ def _witness(result, report, reference, migration, code, config, source, extensi
         return "incomplete"
     body = reference[header.end():summary.start()]
     if kind in ("deadlock", "invariant"):
-        body = _separate_print_output(body, reference[:header.start()], source, code)
+        states = _separate_print_output(body, reference[:header.start()], source, code)
+        # TLC may also print while reconstructing the deadlock. Require
+        # exactly the same authenticated output before and after the path.
+        if kind == "deadlock" and header[2] and states + header[2] != body:
+            return "failure-header"
+        body = states
     if kind == "property":
         closing = CLOSURE.search(body)
         if not _same_loop(report, closing):

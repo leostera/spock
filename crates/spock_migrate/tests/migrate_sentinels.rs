@@ -30,10 +30,8 @@ fn distinct_absences_cannot_mask_an_invariant_violation() {
                     .unwrap();
             assert!(r.typecheck_errors.is_empty(), "{:?}\n{}", r.typecheck_errors, r.code);
             let program = spock_types::load("sentinels.spock", &r.code, None).unwrap();
-            let report = check(
-                &program,
-                &Options { workers: 1, max_memory_bytes: Some(200000000), ..Options::exact() },
-            );
+            let report =
+                check(&program, &Options { workers: 1, max_distinct: Some(8), ..Options::exact() });
             assert!(
                 matches!(report.outcome, Outcome::InvariantViolated { .. }),
                 "{:?}\n{}",
@@ -44,14 +42,18 @@ fn distinct_absences_cannot_mask_an_invariant_violation() {
         }
     }
 
-    // When distinct sentinels stay in separate domains (`{None}` vs `{NoValue}`), refuse rather
-    // than collapsing both into `Option::None`.
+    // Numeric domains have no atom carrier for their extensions. Keep
+    // refusing these rather than collapsing both values into Option::None.
+    let numeric_cfg = CFG.replace("{a,b}", "{1,2}");
     let separate =
         MODEL.replacen("{None, NoValue}", "{None}", 1).replace("{None, NoValue}", "{NoValue}");
     for optimize in [true, false] {
-        let r =
-            migrate_str(&separate, Some(CFG), &MigrateOptions { optimize, ..Default::default() })
-                .unwrap();
+        let r = migrate_str(
+            &separate,
+            Some(&numeric_cfg),
+            &MigrateOptions { optimize, ..Default::default() },
+        )
+        .unwrap();
         assert!(
             r.typecheck_errors
                 .iter()
@@ -75,10 +77,8 @@ fn an_unused_declaration_does_not_prevent_a_single_absence() {
             .unwrap();
         assert!(r.typecheck_errors.is_empty(), "{:?}", r.typecheck_errors);
         let program = spock_types::load("sentinels.spock", &r.code, None).unwrap();
-        let report = check(
-            &program,
-            &Options { workers: 1, max_memory_bytes: Some(200000000), ..Options::exact() },
-        );
+        let report =
+            check(&program, &Options { workers: 1, max_distinct: Some(8), ..Options::exact() });
         assert_eq!(report.outcome, Outcome::Ok);
         assert!(report.unchecked.is_empty());
         assert_eq!((report.distinct, report.generated), (3, 6));

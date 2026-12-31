@@ -146,3 +146,42 @@ Inv == x = <<>> \/ TailItem(x) = Len(x)
         }
     }
 }
+
+#[test]
+fn sequence_overrides_keep_one_based_keys_and_left_priority() {
+    let source = r"---- MODULE SeqOverride ----
+EXTENDS Naturals, Sequences, TLC
+VARIABLES step, s
+Init == step = 0 /\ s = Append(<<10>>, 20)
+Next == step = 0 /\ step' = 1 /\ s' = (1 :> 99) @@ s
+Left == (1 :> 99) @@ s
+Right == s @@ (1 :> 99)
+Sparse == (0 :> 99) @@ <<10>>
+Good == /\ Len(s) = 2 /\ s[2] = 20
+        /\ Left[1] = 99 /\ Left[2] = 20
+        /\ Right[1] = s[1] /\ Right[2] = 20
+        /\ Sparse[0] = 99 /\ Sparse[1] = 10
+        /\ ((3 :> 99) @@ s)[3] = 99
+        /\ (step = 1 => s[1] = 99)
+Bad == step = 1 => s[1] = 10 /\ s[2] = 99
+====";
+    for optimize in [true, false] {
+        for inv in ["Good", "Bad"] {
+            let cfg = format!("INIT Init\nNEXT Next\nINVARIANT {inv}\nCHECK_DEADLOCK FALSE\n");
+            let opts = MigrateOptions { optimize, ..Default::default() };
+            let out = migrate_str(source, Some(&cfg), &opts).unwrap();
+            assert!(out.typecheck_errors.is_empty(), "{:?}\n{}", out.typecheck_errors, out.code);
+            let p = spock_types::load("seq_override.spock", &out.code, None).unwrap();
+            let r = check(&p, &Options { workers: 1, ..Options::exact() });
+            assert!(r.unchecked.is_empty());
+            assert_eq!((r.distinct, r.generated), (2, 2), "{r:?}\n{}", out.code);
+            if inv == "Good" {
+                assert_eq!(r.outcome, Outcome::Ok);
+            } else {
+                assert!(
+                    matches!(r.outcome, Outcome::InvariantViolated { trace, .. } if trace.len() == 2)
+                );
+            }
+        }
+    }
+}

@@ -685,7 +685,10 @@ Inv == x = 0 /\ PRED
     };
     let recursive = migrate("Fold(Plus, x, {1}) = 1");
     assert!(
-        recursive.typecheck_errors.iter().any(|e| e.to_ascii_lowercase().contains("fold")),
+        recursive
+            .typecheck_errors
+            .iter()
+            .any(|e| e.contains("recursive higher-order operator") && e.contains("Fold")),
         "{:?}",
         recursive.typecheck_errors
     );
@@ -749,4 +752,90 @@ Spec == Init /\ [][Next]_x
     let (code, report) = migrate_and_check(tla, cfg);
     assert_eq!(report.outcome, spock_engine::Outcome::Ok, "{code}");
     assert_eq!(report.distinct, 2, "{code}");
+}
+
+#[test]
+fn union_of_record_literals_and_an_image_checks_the_inbox() {
+    let tla = r#"
+---- MODULE LamportMsg ----
+EXTENDS Naturals, Sequences
+CONSTANTS MaxNat, maxClock
+NatOverride == 0..MaxNat
+Clock == Nat \ {0}
+VARIABLES clock, inbox, last_ack_clock
+vars == <<clock, inbox, last_ack_clock>>
+Req(c) == [type |-> "req", clock |-> c]
+Ack == [type |-> "ack", clock |-> 0]
+Rel == [type |-> "rel", clock |-> 0]
+Message == {Ack, Rel} \cup {Req(c) : c \in Clock}
+TypeOK == /\ clock \in Clock
+          /\ inbox \in Seq(Message)
+          /\ last_ack_clock \in Nat
+ClockConstraint == clock <= maxClock
+Init == /\ clock = 1
+        /\ inbox = <<>>
+        /\ last_ack_clock = 0
+Send == /\ Len(inbox) = 0
+        /\ inbox' = <<Req(clock), Ack, Rel>>
+        /\ clock' = clock + 1
+        /\ UNCHANGED last_ack_clock
+Recv == /\ Len(inbox) > 0
+        /\ LET m == Head(inbox) IN
+           /\ last_ack_clock' = IF m.type = "ack" THEN m.clock ELSE last_ack_clock
+           /\ inbox' = Tail(inbox)
+        /\ UNCHANGED clock
+Next == Send \/ Recv
+Spec == Init /\ [][Next]_vars
+====
+"#;
+    let cfg = "SPECIFICATION Spec\nCONSTANTS MaxNat = 7\nmaxClock = 6\nNat <- NatOverride\nINVARIANT TypeOK\nCONSTRAINT ClockConstraint\nCHECK_DEADLOCK FALSE\n";
+    // Compare against Java TLC independently of the storage chosen for Message.
+    let verify = |source: &str, counts, violation| {
+        for optimize in [false, true] {
+            let opts = MigrateOptions { optimize, ..Default::default() };
+            let result = migrate_str(source, Some(cfg), &opts).unwrap();
+            let context = format!("{source}\noptimize={optimize}\n{}", result.code);
+            assert!(result.typecheck_errors.is_empty(), "{context}\n{:?}", result.typecheck_errors);
+            let program = spock_types::load("messages.spock", &result.code, None).unwrap();
+            let report = check(&program, &Options { workers: 1, ..Options::exact() });
+            assert!(report.unchecked.is_empty(), "{context}\n{:?}", report.unchecked);
+            assert_eq!((report.distinct, report.generated), counts, "{context}");
+            match (violation, report.outcome) {
+                (None, Outcome::Ok) => {}
+                (Some(length), Outcome::InvariantViolated { trace, .. }) => {
+                    assert_eq!(trace.len(), length, "{context}");
+                }
+                (_, outcome) => panic!("{context}\n{outcome:?}"),
+            }
+        }
+    };
+
+    // One initial state and four inbox lengths for each clock in 2..6.
+    verify(tla, (21, 22), None);
+    // The clock-7 successor is checked even though the constraint excludes it
+    // from the queue. Narrow the source domain instead of editing emitted code.
+    verify(&tla.replace(r"Clock == Nat \ {0}", "Clock == 1..6"), (21, 22), Some(22));
+
+    // A request accepts clocks in 1..7. An acknowledgement accepts only
+    // zero, even though its fields are the same as a request's.
+    for (message, valid) in [
+        ("Req(7)", true),
+        ("Req(8)", false),
+        ("Req(0)", false),
+        (r#"[type |-> "ack", clock |-> 0]"#, true),
+        (r#"[type |-> "ack", clock |-> 1]"#, false),
+        (r#"[type |-> "other", clock |-> 0]"#, false),
+    ] {
+        let initial = tla.replace("inbox = <<>>", &format!("inbox = <<{message}>>"));
+        let sent = tla.replace("Req(clock)", message);
+        assert_ne!(initial, tla);
+        assert_ne!(sent, tla);
+        if valid {
+            verify(&initial, (22, 23), None);
+            verify(&sent, (21, 22), None);
+        } else {
+            verify(&initial, (1, 1), Some(1));
+            verify(&sent, (2, 2), Some(2));
+        }
+    }
 }

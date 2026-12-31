@@ -27,6 +27,25 @@ pub struct FairnessSpec {
     pub binders: Vec<QuantBound>,
 }
 
+impl FairnessSpec {
+    pub(crate) fn free_idents(&self) -> HashSet<String> {
+        let mut ids = HashSet::new();
+        free_idents(&self.action, &mut ids);
+        free_idents(&self.vars, &mut ids);
+        if let Some(guard) = &self.instance_guard {
+            free_idents(guard, &mut ids);
+        }
+        // A domain may use earlier binders, but not its own names.
+        for b in self.binders.iter().rev() {
+            for name in b.pats.iter().flat_map(BoundPat::names) {
+                ids.remove(name);
+            }
+            free_idents(&b.domain, &mut ids);
+        }
+        ids
+    }
+}
+
 /// Information about a `Set<TaggedEnum>` state variable split into per-tag sets (optimization).
 #[derive(Clone, Debug)]
 pub struct SplitTagVar {
@@ -245,6 +264,14 @@ fn collect_fairness(expr: &Expr, binders: &mut Vec<QuantBound>, out: &mut Vec<Fa
                 })
             }
             ExprKind::Quant { kind: QuantKind::Forall, bounds, body } => {
+                // A universal over {} contributes no fairness. Only drop
+                // an outermost binder, so earlier domains are still demanded.
+                if binders.is_empty()
+                    && let [b] = bounds.as_slice()
+                    && matches!(&b.domain.kind, ExprKind::SetLit(xs) if xs.is_empty())
+                {
+                    continue;
+                }
                 let outer = binders.len();
                 binders.extend_from_slice(bounds);
                 collect_fairness(body, binders, out);

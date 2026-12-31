@@ -60,7 +60,7 @@ pub(crate) fn expand_record_membership(module: &mut TlaModule, cfg: &TlcConfig) 
     }
     let mut expander = Expander { defs, bound: Vec::new(), variables: &module.variables };
     for def in &mut module.defs {
-        expander.bound = def.params.iter().map(|p| p.name.clone()).collect();
+        expander.bound = def.params.iter().map(|p| (p.name.clone(), p.arity == 0)).collect();
         def.body = expander.walk(&def.body, 0);
     }
     expander.bound.clear();
@@ -71,14 +71,16 @@ pub(crate) fn expand_record_membership(module: &mut TlaModule, cfg: &TlcConfig) 
 
 struct Expander<'a> {
     defs: HashMap<String, &'a OpDef>,
-    bound: Vec<String>,
+    // A quantifier or function argument already has a value here. A
+    // LET operator may still fault when expanded, even with zero args.
+    bound: Vec<(String, bool)>,
     variables: &'a [String],
 }
 
 impl Expander<'_> {
     fn walk(&mut self, expr: &Expr, depth: usize) -> Expr {
         let n = self.bound.len();
-        self.bound.extend(bound_names(expr));
+        self.bound.extend(bindings(expr, &self.defs));
         let result = self.rewrite(expr, depth);
         self.bound.truncate(n);
         result
@@ -103,7 +105,7 @@ impl Expander<'_> {
             && alias.params.is_empty()
             && !alias.is_recursive
             && let ExprKind::Ident(domain) = &alias.body.kind
-            && !self.bound.contains(domain)
+            && !self.bound.iter().any(|(n, _)| n == domain)
             && self.holds_records(&alias.body, 0)
             && let ExprKind::Infix(op @ (InfixOp::In | InfixOp::NotIn), value, set) = &body.kind
             && matches!(&set.kind, ExprKind::Ident(name) if name == &alias.name)
@@ -113,7 +115,7 @@ impl Expander<'_> {
         }
         let result = match &expr.kind {
             ExprKind::Infix(op @ (InfixOp::In | InfixOp::NotIn), value, set)
-                if !self.bound.iter().any(|name| self.defs.contains_key(name))
+                if !self.bound.iter().any(|(name, _)| self.defs.contains_key(name))
                     && self.holds_records(set, 0)
                     && !self.scalar_literal_set(set, 0) =>
             {
@@ -141,7 +143,12 @@ impl Expander<'_> {
     fn simple_value(&self, value: &Expr) -> bool {
         match &value.kind {
             ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Str(_) => true,
-            ExprKind::Ident(n) => self.variables.contains(n) && !self.bound.contains(n),
+            ExprKind::Ident(n) => self
+                .bound
+                .iter()
+                .rev()
+                .find(|(name, _)| name == n)
+                .map_or_else(|| self.variables.contains(n), |(_, evaluated)| *evaluated),
             ExprKind::RecordLit(fs) => fs.iter().all(|(_, v)| self.simple_value(v)),
             ExprKind::SetLit(vs) => vs.iter().all(|v| self.simple_value(v)),
             _ => false,
@@ -156,7 +163,9 @@ impl Expander<'_> {
             }
             ExprKind::RecordSet(_) => self.holds_records(e, depth + 1),
             ExprKind::Ident(_) => {
-                extract_string_set(e, &self.defs).is_some() || self.holds_records(e, depth + 1)
+                self.simple_value(e)
+                    || extract_string_set(e, &self.defs).is_some()
+                    || self.holds_records(e, depth + 1)
             }
             _ => extract_string_set(e, &self.defs).is_some(),
         }
@@ -412,21 +421,37 @@ fn replace_at(expr: &Expr, old: &Expr) -> Expr {
     }
 }
 
-fn bound_names(expr: &Expr) -> Vec<String> {
+fn bindings(expr: &Expr, defs: &HashMap<String, &OpDef>) -> Vec<(String, bool)> {
     let of = |bounds: &[QuantBound]| {
-        bounds.iter().flat_map(|b| &b.pats).flat_map(BoundPat::names).map(String::from).collect()
+        bounds
+            .iter()
+            .flat_map(|b| &b.pats)
+            .flat_map(BoundPat::names)
+            .map(|n| (n.to_owned(), true))
+            .collect()
     };
     match &expr.kind {
         ExprKind::Quant { bounds, .. }
         | ExprKind::SetMap { bounds, .. }
         | ExprKind::FuncLit { bounds, .. } => of(bounds),
         ExprKind::SetFilter { bound, .. } => of(std::slice::from_ref(&**bound)),
-        ExprKind::UnboundedQuant { vars, .. } | ExprKind::TemporalQuant { vars, .. } => {
-            vars.clone()
+        ExprKind::UnboundedQuant { vars, .. }
+        | ExprKind::TemporalQuant { vars, .. }
+        | ExprKind::Lambda { params: vars, .. } => {
+            vars.iter().map(|n| (n.clone(), false)).collect()
         }
-        ExprKind::Lambda { params, .. } => params.clone(),
-        ExprKind::Choose { pat, .. } => pat.names().into_iter().map(String::from).collect(),
-        ExprKind::Let { defs, .. } => defs.iter().map(|d| d.name.clone()).collect(),
+        ExprKind::Choose { pat, .. } => {
+            pat.names().into_iter().map(|n| (n.to_owned(), false)).collect()
+        }
+        ExprKind::Let { defs: local, .. } => local
+            .iter()
+            .map(|d| {
+                let literal = d.params.is_empty()
+                    && !d.is_recursive
+                    && extract_string_set(&d.body, defs).is_some();
+                (d.name.clone(), literal)
+            })
+            .collect(),
         _ => Vec::new(),
     }
 }

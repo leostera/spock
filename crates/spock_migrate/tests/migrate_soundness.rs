@@ -1734,3 +1734,386 @@ Inv == LET M == Msg IN [type |-> "c", x |-> [o |-> owner]] \in M
     let bad = model.replace(r#"owner' = "w2""#, r#"owner' = "none""#);
     assert_ends_as_tlc("nested field outside Pool", &bad, cfg, Tlc::Invariant);
 }
+const PEERS: &str = r#"
+---- MODULE T ----
+EXTENDS Integers
+CONSTANTS N, n1, n2
+VARIABLES d, t
+vars == <<d, t>>
+Init == d = [p \in N \X N |-> FALSE] /\ t = 0
+Do(s, k) == s # k /\ ~d[<<s,k>>] /\ d' = [d EXCEPT ![<<s,k>>] = TRUE] /\ UNCHANGED t
+Peers(s) == N \ {s}
+Tick == t' = 1 - t /\ UNCHANGED d
+Next == (\E s, k \in N : Do(s, k)) \/ Tick
+Spec == Init /\ [][Next]_vars /\ {fair}
+Every == <>(\A s \in N : \A k \in Peers(s) : d[<<s,k>>])
+One == <>(d[<<n1,n2>>])
+====
+"#;
+
+fn assert_peers_end_as_tlc(fair: &str, property: &str, tlc: Tlc) {
+    let tla = PEERS.replace("{fair}", fair);
+    let cfg = format!(
+        "CONSTANTS N = {{n1, n2}} n1 = n1 n2 = n2\nSPECIFICATION Spec\nPROPERTY {property}\n"
+    );
+    assert_ends_as_tlc(&format!("{fair} / {property}"), &tla, &cfg, tlc);
+}
+
+#[test]
+fn a_nested_quantified_fairness_keeps_its_subscript() {
+    let nested = |fair: &str| format!(r"\A s \in N : \A k \in Peers(s) : {fair}(Do(s, k))");
+    // `Do` leaves `t` alone, so fairness over `t` asks for nothing and `Tick` can run forever.
+    assert_peers_end_as_tlc(&nested("WF_t"), "One", Tlc::Liveness);
+    assert_peers_end_as_tlc(&nested("SF_t"), "One", Tlc::Liveness);
+    assert_peers_end_as_tlc(&nested("WF_vars"), "One", Tlc::Ok(8));
+}
+
+#[test]
+fn a_fairness_can_name_what_nothing_else_does() {
+    let domain = r"\A s \in {n1} : \A k \in Peers(s) : WF_vars(Do(s, k))";
+    for (fair, one) in [(domain, Tlc::Ok(8)), ("WF_vars(Do(n1, n2))", Tlc::Ok(8))] {
+        assert_peers_end_as_tlc(fair, "One", one);
+        assert_peers_end_as_tlc(fair, "Every", Tlc::Liveness);
+    }
+    let empty = r"\A s \in {} : WF_vars(Do(s, s))";
+    assert_peers_end_as_tlc(empty, "One", Tlc::Liveness);
+}
+
+#[test]
+fn fairness_subscript_alias_to_vars_does_not_emit_dead_vars_helper() {
+    // Regression for PR #148 review finding 1: an alias `al == vars` used as a
+    // full-state fairness subscript must not mark `al` (and thus a nonexistent
+    // `State::vars` method) reachable.
+    let tla = r#"
+---- MODULE AliasSubscript ----
+EXTENDS Integers
+VARIABLES x, y
+vars == <<x, y>>
+al == vars
+Init == x = 0 /\ y = 0
+A == x < 2 /\ x' = x + 1 /\ UNCHANGED y
+B == y' = 1 - y /\ UNCHANGED x
+Next == A \/ B
+Spec == Init /\ [][Next]_vars /\ WF_al(A)
+Live == <>(x = 2)
+====
+"#;
+    let cfg = "CHECK_DEADLOCK FALSE\nSPECIFICATION Spec\nPROPERTY Live\n";
+    for optimize in [false, true] {
+        let options = MigrateOptions { optimize, ..Default::default() };
+        let m = migrate_str(tla, Some(cfg), &options).unwrap();
+        assert!(
+            m.typecheck_errors.is_empty(),
+            "optimize={optimize}: {:?}\n{}",
+            m.typecheck_errors,
+            m.code
+        );
+        assert!(!m.code.contains("changes:"), "full-state alias needs no projection:\n{}", m.code);
+        let report = check_migrated("alias_subscript.spock", &m.code);
+        assert_eq!(report.outcome, Outcome::Ok, "optimize={optimize}");
+        assert_eq!(report.distinct, 6, "optimize={optimize}");
+    }
+}
+
+#[test]
+fn a_fairness_subscript_keeps_fairness_to_the_steps_that_change_it() {
+    let model = r#"
+---- MODULE T ----
+EXTENDS Integers
+VARIABLES x, y
+sub == <<y>>
+vars == <<x, y>>
+nest == <<x, sub>>
+Positive == y > 0
+Init == x = 0 /\ y = 0
+A == {action}
+Next == A \/ UNCHANGED vars
+Spec == Init /\ [][Next]_vars /\ {fair}
+Live == {live}
+====
+"#;
+    let cfg = "SPECIFICATION Spec\nPROPERTY Live\n";
+    // `A` only ever changes `y` from the states it can reach, as an `IF` or as plain conjuncts.
+    let actions = [
+        "IF x = 0 THEN y' = (y + 1) % 3 /\\ UNCHANGED x ELSE x' = 0 /\\ UNCHANGED y",
+        "y' = (y + 1) % 3 /\\ UNCHANGED x",
+    ];
+    for action in actions {
+        let tla = model.replace("{action}", action).replace("{live}", "<>(y = 1)");
+        // No step of `A` changes `x`, so fairness on `x` asks nothing.
+        for fair in ["WF_x(A)", "SF_x(A)", "WF_<<x>>(A)"] {
+            assert_ends_as_tlc(fair, &tla.replace("{fair}", fair), cfg, Tlc::Liveness);
+        }
+        for fair in ["WF_y(A)", "SF_y(A)", "WF_sub(A)", "WF_Positive(A)"] {
+            assert_ends_as_tlc(fair, &tla.replace("{fair}", fair), cfg, Tlc::Ok(3));
+        }
+        // These hold every variable, so any change counts.
+        for fair in ["WF_vars(A)", "SF_vars(A)", "WF_<<x, y>>(A)", "WF_nest(A)"] {
+            let code = assert_ends_as_tlc(fair, &tla.replace("{fair}", fair), cfg, Tlc::Ok(3));
+            assert!(!code.contains("changes:"), "{fair}:\n{code}");
+        }
+    }
+    // `y > 0` changes on the first step of `y` and not on the second.
+    let tla = model
+        .replace("{action}", actions[1])
+        .replace("{fair}", "WF_Positive(A)")
+        .replace("{live}", "<>(y = 2)");
+    assert_ends_as_tlc("WF_Positive twice", &tla, cfg, Tlc::Liveness);
+}
+
+#[test]
+fn unchanged_aliases_and_computed_views_constrain_an_assigned_successor() {
+    for view in [
+        "<<vars, z>>",
+        r"v /\ UNCHANGED <<y, z>>",
+        r"all_v /\ UNCHANGED z",
+        r"(x + 0) /\ UNCHANGED <<y, z>>",
+        "<<x + 0, y, z>>",
+    ] {
+        let tla = format!(
+            r"---- MODULE Fixed ----
+EXTENDS Integers
+VARIABLES x, y, z
+vars == <<x, y>>
+v == x
+all_v == vars
+Init == x = 0 /\ y = 1 /\ z = 2
+Next == x' = 1 /\ UNCHANGED {view}
+===="
+        );
+        let cfg = "INIT Init\nNEXT Next\n";
+        for optimize in [false, true] {
+            let opts = MigrateOptions { optimize, ..Default::default() };
+            let m = migrate_str(&tla, Some(cfg), &opts).unwrap();
+            assert!(m.typecheck_errors.is_empty(), "{view}: {:?}\n{}", m.typecheck_errors, m.code);
+            let report = check_migrated("unchanged.spock", &m.code);
+            assert!(report.unchecked.is_empty());
+            assert!(matches!(report.outcome, Outcome::Deadlock { trace } if trace.len() == 1));
+            assert_eq!((report.distinct, report.generated), (1, 1));
+        }
+        assert_ends_as_tlc(view, &tla.replace("x' = 1", "x' = 0"), cfg, Tlc::Ok(1));
+    }
+}
+
+#[test]
+fn quantified_fairness_uses_the_same_index_for_enabled_and_taken_steps() {
+    let model = r"---- MODULE Marked ----
+EXTENDS Integers
+CONSTANT Ids
+VARIABLES x, done
+vars == <<x, done>>
+Init == x = 0 /\ done = [i \in Ids |-> FALSE]
+Mark(i) == done' = [done EXCEPT ![i] = TRUE] /\ UNCHANGED x
+Next == (\E i \in Ids : Mark(i)) \/ UNCHANGED vars
+Spec == Init /\ [][Next]_vars /\ FAIR
+Live == \A i \in Ids : <>done[i]
+====";
+    let cfg = "CONSTANT Ids = {1, 2}\nSPECIFICATION Spec\nPROPERTY Live\n";
+    for kw in ["WF", "SF"] {
+        for (view, expected) in [
+            ("<<done[i]>>", Tlc::Ok(4)),
+            ("<<done[i], x>>", Tlc::Ok(4)),
+            ("<<done[3-i]>>", Tlc::Liveness),
+        ] {
+            let fair = format!(r"\A i \in Ids : {kw}_{view}(Mark(i))");
+            assert_ends_as_tlc(&fair, &model.replace("FAIR", &fair), cfg, expected);
+        }
+    }
+}
+
+#[test]
+fn fairness_subscripts_in_properties_can_capture_outer_quantifiers() {
+    let tla = r"---- MODULE Indexed ----
+EXTENDS Integers
+VARIABLES x, y
+vars == <<x, y>>
+Init == x = 0 /\ y = 0
+A == y' = (y + 1) % 3 /\ UNCHANGED x
+Next == A \/ (x' = 1 - x /\ UNCHANGED y)
+Spec == Init /\ [][Next]_vars
+Live == \A i \in {1, 2} : (WF_(<<x, i>>)(A) => <>(y = i))
+====";
+    let cfg = "SPECIFICATION Spec\nPROPERTY Live\n";
+    // A keeps x and i. It cannot force a change to either.
+    assert_ends_as_tlc("WF_x", tla, cfg, Tlc::Liveness);
+    let progress = tla.replace("<<x, i>>", "<<y, i>>");
+    assert_ends_as_tlc("WF_y", &progress, cfg, Tlc::Ok(6));
+}
+
+#[test]
+fn computed_fairness_compares_the_projection_after_a_witness_exists() {
+    let model = r"---- MODULE Partial ----
+EXTENDS Integers
+VARIABLES x, y
+vars == <<x, y>>
+Init == x = 0 /\ y = 0
+A == ACTION
+Next == x' = 1 - x /\ y' = y
+Spec == Init /\ [][Next]_vars
+Live == FAIR => <>(x = 1)
+====";
+    let cfg = "SPECIFICATION Spec\nPROPERTY Live\n";
+    for kw in ["WF", "SF"] {
+        for assumption in [false, true] {
+            let source = if assumption {
+                model.replace(
+                    "Live == FAIR =>",
+                    r"  /\ FAIR
+Live ==",
+                )
+            } else {
+                model.to_string()
+            };
+            let check = |action: &str, view: &str| {
+                source.replace("ACTION", action).replace("FAIR", &format!("{kw}_({view})(A)"))
+            };
+            let flip = "x' = 1 - x";
+            assert_ends_as_tlc(kw, &check(flip, "x % 1"), cfg, Tlc::Liveness);
+            assert_ends_as_tlc(kw, &check(flip, "x + 1"), cfg, Tlc::Ok(2));
+            assert_ends_as_tlc(kw, &check(r"x' \in {}", "x + y"), cfg, Tlc::Liveness);
+            // A supplies no y'. Never report a checked success by looking
+            // only at the change to x, or by copying y from the source.
+            for optimize in [false, true] {
+                let opts = MigrateOptions { optimize, ..Default::default() };
+                let m = migrate_str(&check(flip, "x + y"), Some(cfg), &opts).unwrap();
+                assert!(m.typecheck_errors.is_empty(), "{:?}\n{}", m.typecheck_errors, m.code);
+                let r = check_migrated("partial.spock", &m.code);
+                assert!(matches!(r.outcome, Outcome::Error { .. }), "{:?}\n{}", r.outcome, m.code);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_parameter_named_as_a_variable_gives_it_no_next_value() {
+    let model = r"---- MODULE T ----
+EXTENDS Integers
+---- MODULE Lib ----
+EXTENDS Integers
+Flip(y) == y' = 1 - y
+====
+INSTANCE Lib
+VARIABLES x, y
+vars == <<x, y>>
+Init == x = 0 /\ y = 0
+A == ACTION
+Next == x' = 1 - x /\ y' = y
+Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
+Live == FAIR
+====";
+    // TLC requires y' to be assigned when it reaches the projection.
+    // On this graph y is always zero, so {0,1} supplies both possible
+    // equality outcomes for a free y' and covers every actual edge.
+    for kw in ["WF", "SF"] {
+        for (action, expected) in [
+            (r"Flip(x) /\ x' = 1 - x", Tlc::Liveness),
+            ("x' = x", Tlc::Liveness),
+            (r"x' = x /\ x' = 1 - x", Tlc::Ok(2)),
+            (r"x' \in {}", Tlc::Ok(2)),
+        ] {
+            let tla = model.replace("FAIR", &format!("{kw}_y(A)"));
+            for suffix in ["", r" /\ y' \in {0,1}"] {
+                let src = tla.replace("ACTION", &format!("{action}{suffix}"));
+                assert_ends_as_tlc(&src, &src, LIVE_CFG, expected);
+            }
+            let fixed = tla.replace("ACTION", &format!(r"{action} /\ y' = y"));
+            assert_ends_as_tlc(&fixed, &fixed, LIVE_CFG, Tlc::Ok(2));
+        }
+    }
+}
+
+#[test]
+fn fairness_checks_composite_primes_on_the_same_successor() {
+    let model = r"---- MODULE T ----
+EXTENDS Integers
+VARIABLES x, y
+Init == x = 0 /\ y = 0
+A == ACTION
+Next == y' = 1 - y /\ x' = x
+Spec == Init /\ [][Next]_<<x, y>>
+Live == WF_x(A) => <>(x = 1)
+====";
+    // Each expression rules out the flip of x, even if y' is free.
+    for projection in ["UNCHANGED (x + 0)", "(x % 2)' = x % 2", "{x}' = {x}"] {
+        for frame in ["", r" /\ y' = y"] {
+            let action = format!(r"x' = 1 - x /\ {projection}{frame}");
+            let tla = model.replace("ACTION", &action);
+            assert_ends_as_tlc(&action, &tla, LIVE_CFG, Tlc::Liveness);
+        }
+    }
+    // In an outer fairness clause the two primed expressions also
+    // refer to the same x'. No successor can both flip and keep it.
+    let outer = instanced_model(
+        r"d' = 1 - d /\ UNCHANGED c",
+        "d",
+        "c <- x + 0, d <- x",
+        "x' = 1 - x",
+        "WF_x(L!A)",
+    );
+    assert_ends_as_tlc("outer WF_x", &outer, LIVE_CFG, Tlc::Ok(2));
+}
+
+#[test]
+fn a_coupled_fairness_guard_reads_the_other_prime_only_after_a_choice() {
+    let model = r"---- MODULE T ----
+EXTENDS Integers
+VARIABLES x, y
+Init == x = 0 /\ y = 0
+A == x' \in CHOICES /\ x' > y'
+Next == x' = 1 - x /\ y' = y
+Spec == Init /\ [][Next]_<<x, y>>
+Live == WF_x(A) => <>(x = 1)
+====";
+    for kw in ["WF_", "SF_"] {
+        let source = model.replace("WF_", kw);
+        assert_ends_as_tlc(kw, &source.replace("CHOICES", "{}"), LIVE_CFG, Tlc::Liveness);
+        for optimize in [false, true] {
+            let opts = MigrateOptions { optimize, ..Default::default() };
+            let m =
+                migrate_str(&source.replace("CHOICES", "{0, 1}"), Some(LIVE_CFG), &opts).unwrap();
+            assert!(m.typecheck_errors.is_empty(), "{:?}\n{}", m.typecheck_errors, m.code);
+            let p = spock_types::load("coupled.spock", &m.code, None).unwrap();
+            let r = check(&p, &Options { workers: 1, ..Options::exact() });
+            assert!(
+                matches!(&r.outcome, Outcome::Error { message, .. } if message.contains("choose found no element")),
+                "{:?}\n{}",
+                r.outcome,
+                m.code
+            );
+        }
+    }
+}
+
+#[test]
+fn fairness_in_a_property_keeps_a_variable_a_temporal_quantifier_binds() {
+    // Both with an extra unsaid variable `y` and in a single-variable spec where every state
+    // variable is said, `\EE s` fairness must go through the written-out path cleanly.
+    let two_var = "---- MODULE T ----\nEXTENDS Integers\nVARIABLES x, y\nInit == x = 0 /\\ y = 0\n\
+         Next == x' = 1 - x /\\ y' = y\nSpec == Init /\\ [][Next]_<<x, y>> /\\ WF_x(Next)\n\
+         Live == \\EE s : /\\ s \\in 0..1\n                /\\ s = 0\n\
+         \x20               /\\ [][s' = s /\\ x' = 1 - x]_<<x, s>>\n\
+         \x20               /\\ WF_<<x, s>>(s' = s /\\ x' = 1 - x)\n====\n";
+    let one_var = "---- MODULE T ----\nEXTENDS Integers\nVARIABLE x\nInit == x = 0\n\
+         Next == x' = 1 - x\nSpec == Init /\\ [][Next]_x /\\ WF_x(Next)\n\
+         Live == \\EE s : /\\ s \\in 0..1\n                /\\ s = 0\n\
+         \x20               /\\ [][s' = s /\\ x' = 1 - x]_<<x, s>>\n\
+         \x20               /\\ WF_<<x, s>>(s' = s /\\ x' = 1 - x)\n====\n";
+    for tla in [two_var, one_var] {
+        for optimize in [false, true] {
+            let result = migrate_str(
+                tla,
+                Some(LIVE_CFG),
+                &MigrateOptions { optimize, ..Default::default() },
+            )
+            .unwrap();
+            assert!(
+                result.typecheck_errors.is_empty(),
+                "optimize={optimize}: {:?}\n{}",
+                result.typecheck_errors,
+                result.code
+            );
+            let report = check_migrated("migrated.spock", &result.code);
+            assert_eq!(report.outcome, Outcome::Ok, "optimize={optimize}:\n{}", result.code);
+        }
+    }
+}

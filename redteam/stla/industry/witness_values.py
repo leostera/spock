@@ -11,10 +11,10 @@ import re
 
 if __package__:
     from .pluscal_frames import DEFAULT, frames
-    from .witness_constants import _module_body, atom_unions, conditional_fields, configuration_text, domain_only_member, message_shapes, named_literal
+    from .witness_constants import _module_body, atom_unions, conditional_fields, configuration_text, domain_only_member, literal_overrides, message_shapes, named_literal
 else:
     from pluscal_frames import DEFAULT, frames
-    from witness_constants import _module_body, atom_unions, conditional_fields, configuration_text, domain_only_member, message_shapes, named_literal
+    from witness_constants import _module_body, atom_unions, conditional_fields, configuration_text, domain_only_member, literal_overrides, message_shapes, named_literal
 
 
 IDENT = r"[A-Za-z_][A-Za-z_0-9]*"
@@ -389,9 +389,17 @@ class Schema:
         members[encoded] = '"' + literal + '"'
         return members
 
+    def unverified_overrides(self):
+        # Closed tuples and scalars cannot contribute any bare model value.
+        # Verify their source, config and emitted binding before accepting
+        # the independent atom domains or a sentinel identity.
+        return "<-" in self.config and not literal_overrides(
+            self.config, self.source, self.code, self.labels, self.extension
+        )
+
     def combined_atoms(self, name, model, declared, domain):
         """Validate a generated domain shared by scalar and set constants."""
-        if not self.snake or "<-" in self.config:
+        if not self.snake or self.unverified_overrides():
             raise Unsupported
         sources = {}
         for item in re.finditer(
@@ -492,7 +500,7 @@ class Schema:
 
     def require_identity(self, atom):
         cfg = self.config
-        if "<-" in cfg or atom in ("TRUE", "FALSE"):
+        if self.unverified_overrides() or atom in ("TRUE", "FALSE"):
             raise Unsupported
         binding = re.search(
             rf"^[ \t]*(?:CONSTANTS?[ \t]+)?({atom})[ \t]*=[ \t]*{atom}[ \t]*$", cfg, re.MULTILINE
@@ -515,7 +523,7 @@ class Schema:
         # No decoding of arbitrary None values: demand a single named
         # sentinel and a bare self-binding. Records and quoted enum
         # labels are disjoint from bare atoms by construction.
-        if inner[0] not in ("atom", "record", "enum", "Int") or self.migration.count("sentinel name:") != 1:
+        if inner[0] not in ("atom", "record", "enum", "Int", "String") or self.migration.count("sentinel name:") != 1:
             raise Unsupported
         label = re.search(
             rf"^  - sentinel collapse: lowered None sentinel to Option<T>\n"
@@ -797,6 +805,59 @@ class Schema:
             raise Unsupported
         return ("tagged", variants, ("record", name, fields), "kind")
 
+    def checked_natural_payloads(self, name, field, variants):
+        """Accept signed storage only with the complete checked Nat predicate.
+
+        Keep the source Nat schema for every value in both traces. Require
+        the declared invariant, its generated entry point and each match arm.
+        """
+        keys = self.finite.integers
+        branches, metadata = [], []
+        for ctor, (label, (_, _, payload)) in variants.items():
+            if any(t != ("Nat",) for t in payload.values()):
+                return False
+            metadata.append([name, ctor, ["type", label, list(payload)]])
+            tests = " && ".join(f"({k} >= 0)" for k in payload)
+            branches.append(f"{ctor} {{ {', '.join(payload)} }} => {tests}")
+        labels = re.findall(r"^  - variant labels: (.+)$", self.migration, re.M)
+        if len(labels) != 1 or json.loads(labels[0]) != metadata:
+            return False
+
+        inv = name + "TypeInv"
+        group = re.findall(
+            r"^TypeInvariant[ \t]*==\s*((?:/\\\s*\w+\s+)+)(?=----|====|\w+\s*==)",
+            _module_body(self.extension) or "", re.M,
+        )
+        configured = re.findall(r"\bINVARIANTS?\s+([\w\s]+)\Z", self.config)
+        if len(group) != 1 or len(configured) != 1 or configured[0].split().count("TypeInvariant") != 1:
+            return False
+        names = re.findall(IDENT, group[0])
+        if names.count(inv) != 1:
+            return False
+
+        model = self.code.split("\nmodel probe {")[-1]
+        checks = re.findall(r"\binvariants\s*=\s*\[([^\]]*)\];", model)
+        if len(checks) != 1 or [i.strip() for i in checks[0].split(",")].count("State::type_invariant") != 1:
+            return False
+        def method(n):
+            bodies = re.findall(
+                rf"^    fn {n}\(self\) -> Bool \{{\n(.*?)^    \}}$", self.code, re.M | re.S,
+            )
+            return " ".join(bodies[0].split()) if len(bodies) == 1 else ""
+
+        calls = method("type_invariant").split(" && ")
+        if len(names) != len(calls) or any(
+            call != f"self.{self.snake(op)}()" and (op == inv or call != "true")
+            for op, call in zip(names, calls)
+        ):
+            return False
+        expected = (
+            f"( self.{field}.keys() == {keys} && all _k in {keys} {{ "
+            f"( all _e in self.{field}[_k].elements() {{ ( match _e {{ "
+            + ", ".join(branches) + " } ) } ) } )"
+        )
+        return method(self.snake(inv)) == expected
+
     def tagged_record(self, name, arms):
         # Only a pinned parent can supply the original discriminant. Require
         # both record shapes, both literal tags and the precise payload types.
@@ -828,7 +889,10 @@ class Schema:
             ctor = _constructor(label)
             expected += f"    | {ctor} {{ " + ", ".join(f"{k}: {v[0]}" for k, v in payload.items()) + " }\n"
             variants[ctor] = (label, ("record", ctor, payload))
-        if arms != expected:
+        if arms != expected and not (
+            arms == expected.replace(": Nat", ": Int")
+            and self.checked_natural_payloads(name, field, variants)
+        ):
             raise Unsupported
         return ("tagged", variants, ("record", name, fields), "type")
 
@@ -865,7 +929,9 @@ class Schema:
                 r"    \| VStr \{ val: String \}\n"
                 rf"    \| V({IDENT}) \{{ val: \1 \}}\n", definitions[0],
             )
-            if scalar:
+            if definitions[0] == "    | VInt { val: Int }\n    | VStr { val: String }\n":
+                result = self.mixed_value(name, definitions[0])
+            elif scalar:
                 domain = scalar[1]
                 atoms = self.atoms(domain)
                 if domain in ("Str", "String") or not isinstance(atoms, frozenset):

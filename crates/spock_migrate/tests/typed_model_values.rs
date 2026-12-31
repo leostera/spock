@@ -208,3 +208,49 @@ Inv == n < 7 \/ Cardinality(s) = {}
         }
     }
 }
+
+#[test]
+fn a_configured_string_is_distinct_from_a_model_value_with_the_same_spelling() {
+    let tla = r#"
+---- MODULE ConfiguredMembership ----
+CONSTANTS Missing, Values
+VARIABLE x
+Init == x = FALSE
+Next == UNCHANGED x
+Absent == Missing \notin Values
+Present == Missing \in Values
+Literal == "X" \notin Values
+Guarded == ~x \/ Missing \in Values
+====
+"#;
+    for optimize in [true, false] {
+        for atoms in ["X, Y", "X_1, X_2"] {
+            for inv in ["Absent", "Present", "Literal", "Guarded"] {
+                let cfg = format!(
+                    "CONSTANTS Missing = \"X\" Values = {{{atoms}}}\nINIT Init\nNEXT Next\nINVARIANT {inv}\n"
+                );
+                let opts = MigrateOptions { optimize, ..Default::default() };
+                let result = migrate_str(tla, Some(&cfg), &opts).unwrap();
+                assert!(
+                    result.typecheck_errors.is_empty(),
+                    "{:?}\n{}",
+                    result.typecheck_errors,
+                    result.code
+                );
+                let program =
+                    spock_types::load("configured_membership.spock", &result.code, None).unwrap();
+                let report = check(&program, &Options::exact());
+                assert!(report.unchecked.is_empty());
+                match (inv, atoms, &report.outcome) {
+                    ("Guarded", _, Outcome::Ok) => (),
+                    (_, "X_1, X_2", Outcome::Error { .. }) if inv != "Guarded" => (),
+                    ("Present", "X, Y", Outcome::InvariantViolated { trace, .. }) => {
+                        assert_eq!(trace.len(), 1)
+                    }
+                    ("Absent" | "Literal", "X, Y", Outcome::Ok) => (),
+                    _ => panic!("{cfg}\n{:?}\n{}", report.outcome, result.code),
+                }
+            }
+        }
+    }
+}

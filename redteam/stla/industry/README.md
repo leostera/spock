@@ -2,7 +2,7 @@
 
 The [sTLA+ industry table](https://github.com/vjeux/stlaplus/blob/a610e1d4e7740d89213ead9ecfcbe8edff2cb1c6/BENCHMARKS.md) reports 1,336 results across 60 projects. The [methodology](https://github.com/vjeux/stlaplus/releases/tag/v1.0.0) describes selection and exclusions. At this revision neither source specifies the exact configuration list or all source revisions. This is a pinned reconstruction. A candidate is a module paired with a configuration, including fault injections, intentional errors, timeouts and inputs that may not work in sTLA+. Do not divide a Spock result by 1,336.
 
-See the [current comparison](ROUND9.md) for verified configurations and remaining gaps. The [eighth pass](ROUND8.md) covers KRaft safety models and symmetry controls. The [seventh pass](ROUND7.md) covers LedgerProtocol and FastAddIndex. The [sixth pass](ROUND6.md) covers MongoDB and LangGraph. The [fifth pass](ROUND5.md) covers DurableHandles and Apalache. The [fourth pass](ROUND4.md) includes the most recent performance results and timing methodology. The [first](RESULTS.md), [second](ROUND2.md) and [third](ROUND3.md) passes are preserved for comparison.
+See the [current comparison](ROUND10.md) for verified configurations and remaining gaps. The [ninth pass](ROUND9.md) covers PlusCal controls and symmetry checks. The [eighth pass](ROUND8.md) covers KRaft safety models and symmetry controls. The [seventh pass](ROUND7.md) covers LedgerProtocol and FastAddIndex. The [sixth pass](ROUND6.md) covers MongoDB and LangGraph. The [fifth pass](ROUND5.md) covers DurableHandles and Apalache. The [fourth pass](ROUND4.md) includes the most recent performance results and timing methodology. The [first](RESULTS.md), [second](ROUND2.md) and [third](ROUND3.md) passes are preserved for comparison.
 
 ## Run from the Spock root
 
@@ -57,11 +57,17 @@ Use `--workers 8` to give both tools eight workers. With `--repeats 3`, each eli
 
 When sTLA+ reports only that it renamed symbols while parsing a PlusCal algorithm, `--check-advisories` runs both tools again on a scratch copy. The control replaces the two dashes inside the opening `(*--algorithm` comment with spaces. It keeps the generated TLA+ translation, configuration and line positions unchanged. Spock must emit the same code and migration messages. Both searches must succeed without warnings and reproduce the original nonempty state counts and depth. The `controlled-pluscal` verdict records this evidence separately and excludes it from timings. Violations, unchecked properties and multiple warnings remain under review.
 
+### Inherited variable declarations
+
+With `--check-advisories` the runner can confirm duplicate variable declarations in a module that extends one user module. It checks the exact warning for each name and source location against both declarations. The two complete variable lists must agree. The control removes only the local declaration block and reruns both tools. Spock must emit identical code and migration output. A successful search must reproduce every count. An initial invariant violation must reproduce the target and every typed field. The original and warning-free reference logs are both retained. The `controlled-declarations` result gets no timing credit.
+
 ### Constant invariant advisories
 
-sTLA+ warns when a configured invariant contains no state variables and evaluates to true. The default comparison keeps that case under review. Pass `--check-advisories` to run two further checks on temporary copies. The original warning must be the only one, the model must complete a nonempty search with identical counts and depth, and the importer must have no diagnostics.
+sTLA+ warns when a configured invariant contains no state variables and evaluates to true. The default comparison keeps that case under review. Pass `--check-advisories` to run two further checks on temporary copies. The original warning must be the only one, both tools must complete the same nonempty search or reproduce an identical deadlock with matching counts and depth, and the importer must have no diagnostics.
 
 The positive control conjoins the original invariant with equality of a state variable to itself. Both tools must finish the same search without warnings. The negative control conjoins it with the opposite comparison. Both tools must fail the new invariant at the same typed initial state. The `controlled-invariant` result retains the original advisory and both control logs. It certifies that the original verdicts agree and both tools detect the injected failure. A constant true invariant imposes no restriction on reachable states. These runs cannot earn timing credit.
+
+For a deadlock the positive control must reproduce every typed state, the original failure and all three graph metrics. The negative control must still fail in the first state. This produces `controlled-deadlock`. If TLC repeats a literal `Print` while reconstructing a deadlock, the line between its two error headers must match the initial and trailing output, the source expression and the generated Spock expression.
 
 ### Alternate invariant witnesses
 
@@ -75,9 +81,19 @@ A successful replay gives a `replayed-witness` result. If both searches stopped 
 
 For a deadlock or invariant violation with one standalone `SYMMETRY` directive, the replay option can rerun the full sTLA+ search without that directive. The translated Spock code and migration messages must stay identical, apart from an optional notice that Spock already disabled that reduction because fixed atoms share a model-value type. Both reference traces must match the complete Spock trace and the same failure, including the invariant name where applicable. The unreduced sTLA+ run must also match the generated and distinct counts and depth. These cases are marked `unreduced-deadlock` or `unreduced-invariant` and excluded from timing comparisons. The check does not establish the validity of a symmetry reduction.
 
+When both tools reduce a finite actor domain, the deadlock check also accepts a literal wrapper with a uniform integer assignment to all actors. It verifies the complete domain, the assignment, and the matching permutation in both configurations. It then removes just the symmetry directive, checks that the rest of the generated code and migration output stayed identical, and repeats both searches on the full graph. Generated and distinct counts and depth must agree between tools separately for each graph. All four runs must report the same typed deadlock trace. This remains an unreduced-deadlock result with no timing credit.
+
 For simple specifications using `Init` and a tuple of all state variables, the replay option can also check a second deadlock path. A temporary module restricts initial states and intermediate steps to the projected path. Outside the terminal projection it always enables a self-loop. At every state in the terminal projection it checks the entire original transition relation. Thus no earlier state can appear deadlocked due to filtering, and a terminal deadlock has no original successor. Replay still needs the complete typed trace. The temporary configuration changes only the specification name, preserving constants, fairness and checks. The validator rejects overrides, symmetry and user constraints.
 
 These cases report `replayed-deadlock` or `replayed-early-witness` when liveness remains unchecked. The output retains both logs and the generated replay module and configuration. Offline regressions store both logs. Replay cannot certify successful searches or liveness and never earns timing credit.
+
+### Alternate temporal counterexamples
+
+Two exhaustive searches can visit the same graph and find different violating cycles. For a temporal property with matching counts, target, path length and loop closure but different state values, `--replay-witnesses` can ask sTLA+ for Spock's path. This replay supports up to twelve states to bound the cost of temporal checks.
+
+The wrapper extends the unchanged module. It conjoins a requirement to the entire original specification, including its fairness clauses. For example, `Spec /\ <>(P /\ []<>Q)` asks for a behavior that visits `P` and then visits `Q` infinitely often. Every such behavior still satisfies `Spec`. No transition is added, removed or replaced. The extra condition selects a finite prefix and a recurring state from Spock's proposed trace. A temporary constant can name a model value that is already in a verified finite domain.
+
+The `replayed-lasso` result requires two complete reference graph summaries with identical generated counts, distinct counts and depth, no warnings, and no pending checks. The replay must fail the original property and match every typed state, including fields omitted from the selection predicate. The closing action and loop index, or the final stutter, must also match. Neither run earns timing credit.
 
 ### Memory for large runs
 

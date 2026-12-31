@@ -11,6 +11,7 @@ from compare import CONFIRMED, REPLAYED, UNREDUCED, classify
 from witness_constants import constant_extension
 from controls import check_advisory, CONTROLS, pluscal_control, symmetry_control
 from corpus import BASE, cases, read_manifest, stage
+from declarations import declaration_control
 from runner import execute, key
 from replay import confirmed, replay_status
 
@@ -58,7 +59,7 @@ def main():
                         and result.get("witness_review") in ("configuration", "diagnostics")
                         and symmetry_control(case, root, exe, timeout, reference, log, model,
                                              captured=oracles.read(k + ".unreduced.log").decode(),
-                                             expected=rc)):
+                                             expected=rc, spock_gib=8 if opts.extended else 4)):
                     status = UNREDUCED[rc]
                 if oracle["status"] in REPLAYED and confirmed(
                     result, REPLAYED[oracle["status"]], oracles.read(k + ".replay.log").decode(), rc, log, **model,
@@ -70,15 +71,24 @@ def main():
                     spock_gib=8 if opts.extended else 4,
                 )):
                     status = "controlled-pluscal"
-                if oracle["status"] == "controlled-invariant":
+                if (oracle["status"] == "controlled-declarations" and rc == oracle["reference"]
+                        and declaration_control(
+                            case, root, exe, timeout, reference, log, model, expected=rc,
+                            captured=oracles.read(f"{k}.declarations.log").decode(),
+                            spock_gib=8 if opts.extended else 4,
+                        )):
+                    status = "controlled-declarations"
+                if (oracle["status"] in ("controlled-invariant", "controlled-deadlock")
+                        and rc == oracle["reference"] == (11 if oracle["status"] == "controlled-deadlock" else 0)):
                     captured = {
                         name: oracles.read(f"{k}.{name}.log").decode() for name in CONTROLS
                     }
                     if check_advisory(
                         case, root, exe, timeout, result, reference, model,
                         captured=captured, spock_gib=8 if opts.extended else 4,
+                        deadlock_check=log if rc == 11 else None,
                     ):
-                        status = "controlled-invariant"
+                        status = oracle["status"]
                 output = log
             if status != oracle["status"] or status not in CONFIRMED:
                 print(case["project"], case["config"], status, output[:450])
