@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from assumption_controls import mutations, verify
+from assumption_controls import controls, mutations, verify
 from compare import SUCCESS
 
 
@@ -20,6 +20,24 @@ class TestAssumptionControls(unittest.TestCase):
             list(mutations(source, 1))
         with self.assertRaises(ValueError):
             list(mutations("====", 0))
+
+    def test_aliases_are_checked_individually_with_two_configurations(self):
+        source = "---- MODULE test65a ----\nCONSTANT c\nbar == c\nfoo == bar\n====\n"
+        config = 'CONSTANT c = "a"\n'
+        original, *rest = controls("test65a", source, config)
+        self.assertEqual(original, (0, 0, 0, source, config))
+        self.assertEqual(len(rest), 6)
+        for offset, value in [(0, '"a"'), (3, '"b"')]:
+            positive, first, second = rest[offset:offset + 3]
+            self.assertEqual(positive[:3], (2, 0, 0))
+            self.assertEqual(positive[4], f"CONSTANT c = {value}\n")
+            self.assertIn(f"ASSUME bar = {value}\nASSUME foo = {value}", positive[3])
+            self.assertEqual(first[:3], (2, 1, 5))
+            self.assertEqual(second[:3], (2, 2, 6))
+            self.assertEqual(first[4], positive[4])
+            self.assertEqual(second[4], positive[4])
+        with self.assertRaises(ValueError):
+            list(controls("test65a", source, config.replace('"a"', '"b"')))
 
     def test_control_requires_the_exact_failed_assumption(self):
         code = "    assumptions = [assumption_1, assumption_2];"
