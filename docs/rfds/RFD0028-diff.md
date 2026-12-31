@@ -75,7 +75,7 @@ spock diff [OPTIONS] [ARGS...]
 
 Environment variables:
 
-- `SPOCK_CACHE_DIR` — overrides the base cache directory (`<dir>/migrate/v1`).
+- `SPOCK_CACHE_DIR` — overrides the base cache directory (`<dir>/migrate/v2`).
 - `SPOCK_NO_CACHE=1` — equivalent to `--no-cache`.
 - `SPOCK_TIMINGS=1` — emits per-phase timings (migration cache hit/miss, lowering, side A/B
   exploration, comparison, total) on `stderr`, leaving `stdout` untouched so `--json` stays pure
@@ -165,18 +165,21 @@ Any `.tla` or `.qnt` side is lowered through `spock_migrate::migrate_file_with_o
 that is then parsed, typechecked, and explored identically to native `.spock` specs.
 
 Migrated outputs (including exact `typecheck_errors`, diagnostics, and optimization metadata)
-are cached in a content-addressed `spock_cache` store under `<cache-root>/migrate/v1` unless
+are cached in a content-addressed `spock_cache` store under `<cache-root>/migrate/v2` unless
 `--no-cache` or `SPOCK_NO_CACHE=1` is set:
 
 - Cache keys discriminate disk mode vs git mode and incorporate the running binary's
   `BuildId`, source path (and git revision in git mode), migration options, and BLAKE3 content
   digests.
 - Disk-mode cache hits verify a serial content-digest manifest covering the root spec, `.cfg`,
-  all transitively read `EXTENDS`/`INSTANCE`/Quint import dependencies, negative candidate
-  probes (preventing stale hits when a shadowing module appears in an earlier search directory),
-  and scanned directory listings.
+  all transitively read `EXTENDS`/`INSTANCE`/Quint import dependencies, each file's canonical
+  (symlink-resolved) identity, and negative candidate probes (preventing stale hits when a
+  previously missing import or `.cfg` appears, or a symlink is re-pointed).
 - Store commits are guarded by a short-lived advisory file lock around atomic temp+rename
   writes; missing, corrupt, or truncated entries always degrade silently to a cache miss.
+- Caching is enabled by `DiffOptions::default()`, so library callers of `diff_pair_paths` /
+  `diff_git`, integration tests, and the `spock_diff` MCP tool write to the user's cache
+  directory unless `no_cache` is set or `SPOCK_NO_CACHE=1`.
 
 ### Decision pipeline and verification
 

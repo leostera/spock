@@ -55,13 +55,17 @@ spock diff --base HEAD~1 --json
 
 When either side is a TLA+ (`.tla` + `.cfg`) or Quint (`.qnt`) specification, `spock diff`
 caches the migrated `.spock` output in a content-addressed `spock_cache` store under
-`<cache-root>/migrate/v1` (respecting `SPOCK_CACHE_DIR`, keyed by mode, running binary
+`<cache-root>/migrate/v2` (respecting `SPOCK_CACHE_DIR`, keyed by mode, running binary
 `BuildId`, source path/git ref, migration options, and BLAKE3 content digests). Every cache hit
-serially verifies the content digests of the root file and all transitively read dependencies
-(`EXTENDS`, `INSTANCE`, `.cfg`, Quint `from "..."` imports), the continued absence of every
-negative resolution probe (earlier search-directory shadowing), and directory listings when
-module search scans a directory. Corrupted or unreadable cache entries fall back silently to a
+serially verifies the content digests and canonical (symlink-resolved) identity of the root
+file and all transitively read dependencies (`EXTENDS`, `INSTANCE`, `.cfg`, Quint `from "..."`
+imports), and the continued absence of every negative missing-path resolution probe (previously
+absent imports or `.cfg` files). Corrupted or unreadable cache entries fall back silently to a
 fresh migration.
+
+Caching is enabled by `DiffOptions::default()`: library callers of `diff_pair_paths`/`diff_git`,
+integration tests, and the `spock_diff` MCP tool read and write the user's cache directory unless
+`no_cache` is set or `SPOCK_NO_CACHE=1`.
 
 Set `SPOCK_TIMINGS=1` to print per-phase timings (migration cache hit/miss time, lowering, side
 A/B exploration, comparison, and total wall time) on `stderr` without modifying `stdout` (so

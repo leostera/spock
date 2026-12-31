@@ -35,7 +35,6 @@ impl Drop for TempDir {
 struct TestObserver {
     reads: Vec<(PathBuf, String)>,
     missing: Vec<PathBuf>,
-    listings: Vec<(PathBuf, Vec<String>)>,
     incomplete: bool,
 }
 
@@ -46,10 +45,6 @@ impl MigrateObserver for TestObserver {
 
     fn on_missing_probe(&mut self, path: &Path) {
         self.missing.push(path.to_path_buf());
-    }
-
-    fn on_dir_listing(&mut self, dir: &Path, entries: &[String]) {
-        self.listings.push((dir.to_path_buf(), entries.to_vec()));
     }
 
     fn on_incomplete_observation(&mut self) {
@@ -104,7 +99,6 @@ fn tla_observer_records_root_extends_cfg_and_negative_probes() {
         "expected negative probe for absent Main.cfg, got {:?}",
         obs.missing
     );
-    assert!(obs.listings.is_empty(), "exact-filename resolution must not scan directories");
 }
 
 #[test]
@@ -142,7 +136,6 @@ fn tla_observer_records_missing_exact_filename_without_sibling_search() {
     assert!(!obs.incomplete);
     assert!(obs.missing.contains(&spec_dir.join("SubMod.tla")));
     assert!(!obs.reads.iter().any(|(path, _)| path == &lib_path));
-    assert!(obs.listings.is_empty());
 }
 
 #[test]

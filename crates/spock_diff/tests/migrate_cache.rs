@@ -458,7 +458,7 @@ fn corrupted_and_truncated_cache_files_fallback_cleanly_and_heal() {
     assert_eq!(cold.timings.side_a_loads[0].cache_status, MigrationCacheStatus::Miss);
     assert_eq!(cold.reports[0].verdict, Verdict::Identical);
 
-    let store_path = cache_dir.join("migrate/v1/store");
+    let store_path = cache_dir.join("migrate/v2/store");
     assert!(store_path.exists(), "expected store file at {}", store_path.display());
 
     // 1. Flip a byte in `store` (corrupt checksum/payload).
@@ -486,7 +486,7 @@ fn corrupted_and_truncated_cache_files_fallback_cleanly_and_heal() {
     assert_eq!(after_trunc.reports, cold.reports);
 
     // 3. Corrupt `builds` file as well.
-    let builds_path = cache_dir.join("migrate/v1/builds");
+    let builds_path = cache_dir.join("migrate/v2/builds");
     fs::write(&builds_path, b"not-valid-postcard-or-checksum").expect("corrupt builds");
     let after_builds =
         diff_pair_paths_with_timings(&tla_path, Some(&cfg_path), &spock_path, None, &opts);
@@ -718,4 +718,68 @@ fn quint_repointing_symlink_alias_invalidates_cache() {
     let warm_after = diff_pair_paths_with_timings(&main, None, &spock_path, None, &opts);
     assert_eq!(warm_after.timings.side_a_loads[0].cache_status, MigrationCacheStatus::Hit);
     assert_eq!(warm_after.reports, repointed.reports);
+}
+
+#[cfg(unix)]
+#[test]
+fn quint_repointing_symlink_onto_already_visited_file_invalidates_cache() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache_dir = tmp.path().join("cache");
+    let (d1, d2, other) = (tmp.path().join("d1"), tmp.path().join("d2"), tmp.path().join("other"));
+    for d in [&d1, &d2, &other] {
+        fs::create_dir_all(d).expect("mkdir");
+    }
+    // `d1/x.qnt` and `other/x.qnt` are distinct files with identical content; each imports the
+    // `./y` beside its *lexical* path. Only `d2/y.qnt` defines `W`.
+    let x = "module X {\n  import Y.* from \"./y\"\n}\n";
+    fs::write(d1.join("x.qnt"), x).expect("write d1/x.qnt");
+    fs::write(other.join("x.qnt"), x).expect("write other/x.qnt");
+    fs::write(d1.join("y.qnt"), "module Y {\n  pure val UNUSED = 0\n}\n").expect("write d1/y");
+    fs::write(
+        d2.join("y.qnt"),
+        "module Y {\n  pure val UNUSED = 0\n}\nmodule W {\n  pure val LIMIT = 4\n}\n",
+    )
+    .expect("write d2/y");
+    symlink(other.join("x.qnt"), d2.join("x.qnt")).expect("symlink d2/x.qnt -> other/x.qnt");
+
+    let main = tmp.path().join("main.qnt");
+    fs::write(
+        &main,
+        "module main {\n\
+           import X.* from \"./d2/x\"\n\
+           import X.* from \"./d1/x\"\n\
+           import W.*\n\
+           var x: int\n\
+           action init = { x' = 0 }\n\
+           action step = { x' = if (x < LIMIT) x + 1 else 0 }\n\
+         }\n",
+    )
+    .expect("write main.qnt");
+    let spock_path = tmp.path().join("counter.spock");
+    fs::write(&spock_path, COUNTER_SPOCK_MAX4).expect("write counter.spock");
+
+    let opts = opts_with_cache(&cache_dir);
+    let cold = diff_pair_paths_with_timings(&main, None, &spock_path, None, &opts);
+    assert_eq!(cold.timings.side_a_loads[0].cache_status, MigrationCacheStatus::Miss);
+    assert_eq!(cold.reports[0].verdict, Verdict::Identical, "notes: {:?}", cold.reports[0].notes);
+    let warm = diff_pair_paths_with_timings(&main, None, &spock_path, None, &opts);
+    assert_eq!(warm.timings.side_a_loads[0].cache_status, MigrationCacheStatus::Hit);
+
+    // Re-point `d2/x.qnt` at the already-visited `d1/x.qnt`: every lexical path keeps identical
+    // bytes, but canonical-path dedup now skips `d2/x.qnt`, so `d2/y.qnt` (and `W`) is never loaded.
+    fs::remove_file(d2.join("x.qnt")).expect("remove symlink");
+    symlink(d1.join("x.qnt"), d2.join("x.qnt")).expect("re-point d2/x.qnt -> d1/x.qnt");
+
+    let fresh = diff_pair_paths_with_timings(
+        &main,
+        None,
+        &spock_path,
+        None,
+        &DiffOptions { no_cache: true, ..opts.clone() },
+    );
+    let cached = diff_pair_paths_with_timings(&main, None, &spock_path, None, &opts);
+    assert_ne!(cached.timings.side_a_loads[0].cache_status, MigrationCacheStatus::Hit);
+    assert_eq!(cached.reports, fresh.reports, "cache must never diverge from a fresh migration");
 }

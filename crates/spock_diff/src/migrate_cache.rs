@@ -2,10 +2,14 @@
 //! performed by `spock diff`.
 //!
 //! Uses `spock_cache` (`CacheDir`, `Store`, `Digest`, `BuildId`) with a **serial content-digest
-//! manifest**: every cache hit verifies the exact BLAKE3 content hashes of the root file and all
-//! transitively read dependencies, the continued absence of every negative resolution probe
-//! (earlier search-dir shadowing), and exact directory listings when directory scans occurred.
-//! No mtime/stat shortcut is trusted, eliminating same-second mtime races.
+//! manifest**: every cache hit verifies the exact BLAKE3 content hashes and canonical
+//! (symlink-resolved) identity of the root file and all transitively read dependencies, and the
+//! continued absence of every negative missing-path resolution probe (previously absent imports
+//! or `.cfg` files). No mtime/stat shortcut is trusted, eliminating same-second mtime races.
+//!
+//! Caching is enabled by [`crate::DiffOptions::default()`], so library callers of
+//! `diff_pair_paths`/`diff_git`, integration tests, and the `spock_diff` MCP tool read and write
+//! the user's cache directory unless `no_cache` is set or `SPOCK_NO_CACHE=1`.
 //!
 //! Store commits are serialized across threads and processes with an in-process mutex plus a
 //! short-lived advisory file lock (`store.lock`) around `CacheDir`'s atomic temp+rename commit.
@@ -25,12 +29,12 @@ use spock_migrate::{Diagnostic, MigrateObserver, MigrateOptions, MigrateResult, 
 use crate::MigrationCacheStatus;
 
 /// On-disk layout version. Bump whenever serialized key/value layout or semantics change.
-const FORMAT: &str = "v1";
-/// Subdirectory under the spock cache root (`<spock-cache-root>/migrate/v1`).
+const FORMAT: &str = "v2";
+/// Subdirectory under the spock cache root (`<spock-cache-root>/migrate/v2`).
 const SUBDIR: &str = "migrate";
 /// Remembered binary digests for [`BuildId::current`].
 const BUILDS: &str = "builds";
-/// Content-addressed store filename inside `<cache-root>/migrate/v1`.
+/// Content-addressed store filename inside `<cache-root>/migrate/v2`.
 const STORE: &str = "store";
 /// Advisory lock file serializing read-modify-write commits to [`STORE`].
 const STORE_LOCK: &str = "store.lock";
@@ -88,11 +92,13 @@ struct MigrateOptsKey<'a> {
 
 impl<'a> From<&'a MigrateOptions> for MigrateOptsKey<'a> {
     fn from(opts: &'a MigrateOptions) -> Self {
+        // Destructure exhaustively so adding an emit option cannot silently fall out of the key.
+        let MigrateOptions { model_name, optimize, keep_typeok, source_name } = opts;
         Self {
-            model_name: opts.model_name.as_deref(),
-            optimize: opts.optimize,
-            keep_typeok: opts.keep_typeok,
-            source_name: opts.source_name.as_deref(),
+            model_name: model_name.as_deref(),
+            optimize: *optimize,
+            keep_typeok: *keep_typeok,
+            source_name: source_name.as_deref(),
         }
     }
 }
@@ -124,20 +130,19 @@ struct GitKey<'a> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct FileDigestEntry {
     path: String,
+    /// Symlink-resolved identity at read time: Quint import dedup is keyed by canonical path.
+    canonical: Option<String>,
     digest: Digest,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct DirListingEntry {
-    dir: String,
-    entries: Vec<String>,
+fn canonical_of(path: &Path) -> Option<String> {
+    fs::canonicalize(path).ok()?.into_os_string().into_string().ok()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct DiskManifest {
     files: Vec<FileDigestEntry>,
     missing_probes: Vec<String>,
-    dir_listings: Vec<DirListingEntry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,6 +269,9 @@ struct DiskIdentity<'a> {
 
 fn verify_disk_manifest(manifest: &DiskManifest, id: &DiskIdentity<'_>) -> bool {
     for entry in &manifest.files {
+        if canonical_of(Path::new(&entry.path)) != entry.canonical {
+            return false;
+        }
         if entry.path == id.norm_root {
             if entry.digest != id.root_digest {
                 return false;
@@ -295,23 +303,14 @@ fn verify_disk_manifest(manifest: &DiskManifest, id: &DiskIdentity<'_>) -> bool 
         }
     }
 
-    for listing in &manifest.dir_listings {
-        let Ok(current) = spock_migrate::observe::scan_dir_entries(Path::new(&listing.dir)) else {
-            return false;
-        };
-        if current != listing.entries {
-            return false;
-        }
-    }
-
     true
 }
 
 #[derive(Default)]
 struct ManifestRecorder {
     files: BTreeMap<String, Digest>,
+    canonicals: BTreeMap<String, Option<String>>,
     missing_probes: BTreeSet<String>,
-    dir_listings: BTreeMap<String, Vec<String>>,
     incomplete: bool,
 }
 
@@ -321,14 +320,12 @@ impl ManifestRecorder {
             files: self
                 .files
                 .into_iter()
-                .map(|(path, digest)| FileDigestEntry { path, digest })
+                .map(|(path, digest)| {
+                    let canonical = self.canonicals.get(&path).cloned().flatten();
+                    FileDigestEntry { path, canonical, digest }
+                })
                 .collect(),
             missing_probes: self.missing_probes.into_iter().collect(),
-            dir_listings: self
-                .dir_listings
-                .into_iter()
-                .map(|(dir, entries)| DirListingEntry { dir, entries })
-                .collect(),
         }
     }
 }
@@ -344,6 +341,12 @@ impl MigrateObserver for ManifestRecorder {
             return;
         }
         let digest = Digest::of_bytes(content.as_bytes());
+        let canonical = canonical_of(path);
+        if let Some(prev) = self.canonicals.insert(norm.clone(), canonical.clone())
+            && prev != canonical
+        {
+            self.incomplete = true;
+        }
         if let Some(prev) = self.files.insert(norm, digest)
             && prev != digest
         {
@@ -361,18 +364,6 @@ impl MigrateObserver for ManifestRecorder {
             return;
         }
         self.missing_probes.insert(norm);
-    }
-
-    fn on_dir_listing(&mut self, dir: &Path, entries: &[String]) {
-        let Some(norm) = normalize_path(dir) else {
-            self.incomplete = true;
-            return;
-        };
-        if let Some(prev) = self.dir_listings.insert(norm, entries.to_vec())
-            && prev != entries
-        {
-            self.incomplete = true;
-        }
     }
 
     fn on_incomplete_observation(&mut self) {

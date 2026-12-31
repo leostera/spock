@@ -1,30 +1,34 @@
 // Formal model of the `spock diff` content-addressed migration cache.
 //
-// Models root spec content, transitive EXTENDS/import dependency content, earlier-search-dir
-// shadowing (negative probe), running binary BuildId, --no-cache bypass, and on-disk corruption.
+// Models root spec content, transitive EXTENDS/import dependency content, canonical
+// (symlink-resolved) identity of dependencies, negative missing-path probes (previously absent
+// imports/cfg), running binary BuildId, --no-cache bypass, and on-disk corruption.
 // Proves CacheHitExact, NoCacheBypass, and CorruptFallback via both exhaustive model checking
-// (`spock check`) and inductive SMT proof (`spock prove --solver z3`), plus a negative model
-// proving that omitting negative-probe verification breaks CacheHitExact when a shadow appears.
+// (`spock check`) and inductive SMT proof (`spock prove --solver z3`), plus negative models
+// proving that omitting negative-probe or canonical-identity verification breaks CacheHitExact.
 
 const CHECK_NEGATIVE_PROBES: Bool;
+const CHECK_CANONICAL: Bool;
 
 fn expected_result(
     root_ver: Int,
     dep_ver: Int,
+    canonical_id: Int,
     shadow_present: Bool,
     shadow_ver: Int,
     build_id: Int,
 ) -> Int {
     if shadow_present {
-        build_id * 1000 + root_ver * 100 + 10 + shadow_ver
+        build_id * 10000 + root_ver * 1000 + canonical_id * 100 + 50 + shadow_ver
     } else {
-        build_id * 1000 + root_ver * 100 + dep_ver
+        build_id * 10000 + root_ver * 1000 + canonical_id * 100 + dep_ver
     }
 }
 
 struct MigrateCache {
     root_ver: 0..=1,
     dep_ver: 0..=1,
+    canonical_id: 0..=1,
     shadow_present: Bool,
     shadow_ver: 0..=1,
     build_id: 0..=1,
@@ -33,6 +37,7 @@ struct MigrateCache {
     entry_build: 0..=1,
     entry_root_ver: 0..=1,
     entry_dep_ver: 0..=1,
+    entry_canonical_id: 0..=1,
     entry_shadow_was_absent: Bool,
     entry_shadow_ver: 0..=1,
     entry_result: Int,
@@ -49,6 +54,7 @@ impl MigrateCache {
         MigrateCache {
             root_ver: 0,
             dep_ver: 0,
+            canonical_id: 0,
             shadow_present: false,
             shadow_ver: 0,
             build_id: 0,
@@ -57,6 +63,7 @@ impl MigrateCache {
             entry_build: 0,
             entry_root_ver: 0,
             entry_dep_ver: 0,
+            entry_canonical_id: 0,
             entry_shadow_was_absent: true,
             entry_shadow_ver: 0,
             entry_result: 0,
@@ -71,9 +78,13 @@ impl MigrateCache {
 
     fn manifest_matches(self) -> Bool {
         if self.entry_shadow_was_absent {
-            self.entry_dep_ver == self.dep_ver && (!CHECK_NEGATIVE_PROBES || !self.shadow_present)
+            self.entry_dep_ver == self.dep_ver
+            && (!CHECK_CANONICAL || self.entry_canonical_id == self.canonical_id)
+            && (!CHECK_NEGATIVE_PROBES || !self.shadow_present)
         } else {
-            self.shadow_present && self.entry_shadow_ver == self.shadow_ver
+            self.shadow_present
+            && self.entry_shadow_ver == self.shadow_ver
+            && (!CHECK_CANONICAL || self.entry_canonical_id == self.canonical_id)
         }
     }
 
@@ -89,6 +100,7 @@ impl MigrateCache {
         let exp = expected_result(
             self.root_ver,
             self.dep_ver,
+            self.canonical_id,
             self.shadow_present,
             self.shadow_ver,
             self.build_id,
@@ -112,6 +124,7 @@ impl MigrateCache {
                 entry_build: self.build_id,
                 entry_root_ver: self.root_ver,
                 entry_dep_ver: self.dep_ver,
+                entry_canonical_id: self.canonical_id,
                 entry_shadow_was_absent: !self.shadow_present,
                 entry_shadow_ver: self.shadow_ver,
                 entry_result: exp,
@@ -129,6 +142,7 @@ impl MigrateCache {
         let exp = expected_result(
             self.root_ver,
             self.dep_ver,
+            self.canonical_id,
             self.shadow_present,
             self.shadow_ver,
             self.build_id,
@@ -163,6 +177,20 @@ impl MigrateCache {
         MigrateCache {
             ..self,
             dep_ver: ver,
+            last_was_hit: false,
+            last_no_cache: false,
+            last_corrupt_seen: false,
+            last_panicked: false,
+            last_output: 0,
+            last_expected: 0,
+        }
+    }
+
+    action edit_canonical(self, ver: 0..=1) -> MigrateCache {
+        require ver != self.canonical_id;
+        MigrateCache {
+            ..self,
+            canonical_id: ver,
             last_was_hit: false,
             last_no_cache: false,
             last_corrupt_seen: false,
@@ -254,6 +282,7 @@ impl MigrateCache {
             entry_build: 0,
             entry_root_ver: 0,
             entry_dep_ver: 0,
+            entry_canonical_id: 0,
             entry_shadow_was_absent: true,
             entry_shadow_ver: 0,
             entry_result: 0,
@@ -277,6 +306,9 @@ impl MigrateCache {
                 self.edit_dep(v)
             },
             any v in 0..=1 {
+                self.edit_canonical(v)
+            },
+            any v in 0..=1 {
                 self.add_shadow(v)
             },
             any v in 0..=1 {
@@ -296,6 +328,7 @@ impl MigrateCache {
         ==> self.entry_result == expected_result(
             self.entry_root_ver,
             self.entry_dep_ver,
+            self.entry_canonical_id,
             !self.entry_shadow_was_absent,
             self.entry_shadow_ver,
             self.entry_build,
@@ -306,6 +339,7 @@ impl MigrateCache {
         let cur_exp = expected_result(
             self.root_ver,
             self.dep_ver,
+            self.canonical_id,
             self.shadow_present,
             self.shadow_ver,
             self.build_id,
@@ -320,6 +354,7 @@ impl MigrateCache {
         && self.entry_build == self.build_id
         && self.entry_root_ver == self.root_ver
         && self.entry_dep_ver == self.dep_ver
+        && self.entry_canonical_id == self.canonical_id
         && self.entry_shadow_was_absent == !self.shadow_present
         && self.entry_shadow_ver == self.shadow_ver;
         (!self.shadow_present ==> self.shadow_ver == 0)
@@ -331,6 +366,7 @@ impl MigrateCache {
                 && self.entry_build == 0
                 && self.entry_root_ver == 0
                 && self.entry_dep_ver == 0
+                && self.entry_canonical_id == 0
                 && self.entry_shadow_was_absent
                 && self.entry_shadow_ver == 0
                 && self.entry_result == 0
@@ -360,6 +396,7 @@ impl MigrateCache {
 
 model spock_migrate_cache_sound {
     const CHECK_NEGATIVE_PROBES = true;
+    const CHECK_CANONICAL = true;
     init = MigrateCache::init;
     next = MigrateCache::next;
     invariants = [
@@ -375,5 +412,11 @@ model spock_migrate_cache_sound {
 model spock_migrate_cache_bug_no_neg_probe {
     ..spock_migrate_cache_sound;
     const CHECK_NEGATIVE_PROBES = false;
+    expect = invariant(MigrateCache::cache_hit_exact);
+}
+
+model spock_migrate_cache_bug_no_canonical {
+    ..spock_migrate_cache_sound;
+    const CHECK_CANONICAL = false;
     expect = invariant(MigrateCache::cache_hit_exact);
 }

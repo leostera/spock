@@ -77,6 +77,9 @@ pub(crate) fn resolve_file_with_observer(
         },
     );
 
+    // Traversal order is deterministic (LIFO pending stack). If every processed candidate keeps
+    // the same bytes and canonical identity and every missing probe remains absent, resolution
+    // replays exactly; the parent/parse heuristics below are belt-and-braces for any edge case.
     let mut missing_diags = Vec::new();
     while let Some((dir, rel)) = pending_files.pop() {
         let mut candidate = dir.join(&rel);
