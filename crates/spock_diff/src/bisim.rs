@@ -39,28 +39,27 @@ pub enum BisimResult {
 
 /// Outcome of Paige–Tarjan bisimulation analysis that defers HML witness synthesis until needed.
 #[derive(Debug)]
-pub enum BisimOutcome {
+pub enum BisimOutcome<'a> {
     /// Independently verified observable bisimulation between `a` and `b`.
     Bisimilar,
     /// Independently verified non-bisimulation carrying the verified partition and compact
     /// `O(n)` split tree for lazy HML synthesis.
-    NotBisimilar(Box<NonBisimAnalysis>),
+    NotBisimilar(Box<NonBisimAnalysis<'a>>),
     /// Exceeded state or memory budget, or internal verification failed.
     Unknown(String),
 }
 
 /// Verified coarsest strong-bisimulation partition and compact `O(n)` immutable split history
-/// for a non-bisimilar pair `(a, b)`.
+/// for a non-bisimilar pair `(a, b)`, bound to the exact [`DisjointUnionView`] it was verified on.
 #[derive(Debug)]
-pub struct NonBisimAnalysis {
-    na: usize,
-    nb: usize,
+pub struct NonBisimAnalysis<'a> {
+    view: DisjointUnionView<'a>,
     block_of: Vec<u32>,
     num_blocks: usize,
     split_tree: SplitTree,
 }
 
-impl NonBisimAnalysis {
+impl<'a> NonBisimAnalysis<'a> {
     /// Final strong-bisimulation block ID for every state in `A ⊔ B` (`0..na` for A,
     /// `na..na+nb` for B).
     pub fn block_of(&self) -> &[u32] {
@@ -74,63 +73,39 @@ impl NonBisimAnalysis {
 
     /// Materializes the shared strong-bisimulation quotient pair `(Q_A, Q_B)` once from the
     /// already-verified partition so both simulation directions (`A ⊑ B` and `B ⊑ A`) reuse it.
-    pub fn build_quotients(
-        &self,
-        a: &ExploredGraph,
-        b: &ExploredGraph,
-        a_labels: &[u32],
-        b_labels: &[u32],
-    ) -> Option<SharedQuotients> {
-        if a.state_count() != self.na
-            || b.state_count() != self.nb
-            || a_labels.len() != self.na
-            || b_labels.len() != self.nb
-        {
-            return None;
-        }
+    /// Returns `None` for unlabeled analyses so callers cannot silently attach detached labels.
+    pub fn build_quotients(&self) -> Option<SharedQuotients> {
+        let (a_labels, b_labels) = (self.view.a_labels?, self.view.b_labels?);
         let qa = QuotientGraph::from_verified_partition(
-            a,
+            self.view.a,
             a_labels,
-            &self.block_of[..self.na],
+            &self.block_of[..self.view.na],
             self.num_blocks,
         );
         let qb = QuotientGraph::from_verified_partition(
-            b,
+            self.view.b,
             b_labels,
-            &self.block_of[self.na..],
+            &self.block_of[self.view.na..],
             self.num_blocks,
         );
         Some(SharedQuotients { qa, qb })
     }
 
     /// Lazily reconstructs and independently verifies a distinguishing HML formula from the
-    /// compact `O(n)` split tree.
-    pub fn synthesize_hml_witness(
+    /// compact `O(n)` split tree using a custom label renderer.
+    pub fn synthesize_hml_witness_with(
         &self,
-        a: &ExploredGraph,
-        b: &ExploredGraph,
-        labels: Option<BisimLabels<'_>>,
+        render_label: &dyn Fn(u32) -> String,
     ) -> Option<HmlWitness> {
-        if a.state_count() != self.na || b.state_count() != self.nb {
-            return None;
-        }
-        let fallback_render = |id: u32| format!("label#{id}");
-        let render_label: &dyn Fn(u32) -> String =
-            labels.as_ref().map_or(&fallback_render, |l| l.render_label);
-        let a_lbls = labels.as_ref().map(|l| l.a_labels);
-        let b_lbls = labels.as_ref().map(|l| l.b_labels);
-        if let Some(al) = a_lbls
-            && al.len() != self.na
-        {
-            return None;
-        }
-        if let Some(bl) = b_lbls
-            && bl.len() != self.nb
-        {
-            return None;
-        }
-        let view = DisjointUnionView::new(a, b, a_lbls, b_lbls);
-        synthesize_hml_from_split_tree(&view, render_label, &self.block_of, &self.split_tree)
+        synthesize_hml_from_split_tree(&self.view, render_label, &self.block_of, &self.split_tree)
+    }
+
+    /// Lazily reconstructs and independently verifies a distinguishing HML formula from the
+    /// compact `O(n)` split tree.
+    pub fn synthesize_hml_witness(&self, preds: &[String]) -> Option<HmlWitness> {
+        self.synthesize_hml_witness_with(&|id| {
+            preds.get(id as usize).cloned().unwrap_or_else(|| format!("label#{id}"))
+        })
     }
 }
 
@@ -256,6 +231,7 @@ pub fn verify_hml_distinguisher(
 }
 
 /// Zero-copy view of the disjoint union `S_A ⊔ S_B` borrowing `ExploredGraph::successors`.
+#[derive(Clone, Copy)]
 struct DisjointUnionView<'a> {
     a: &'a ExploredGraph,
     b: &'a ExploredGraph,
@@ -263,6 +239,16 @@ struct DisjointUnionView<'a> {
     nb: usize,
     a_labels: Option<&'a [u32]>,
     b_labels: Option<&'a [u32]>,
+}
+
+impl std::fmt::Debug for DisjointUnionView<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DisjointUnionView")
+            .field("na", &self.na)
+            .field("nb", &self.nb)
+            .field("labeled", &self.a_labels.is_some())
+            .finish()
+    }
 }
 
 impl<'a> DisjointUnionView<'a> {
@@ -901,14 +887,27 @@ fn paige_tarjan_refine(view: &DisjointUnionView<'_>) -> PaigeTarjanOutput {
     }
 }
 
+/// Runs budget checks, `O((n + m) log n)` Paige–Tarjan refinement, and independent partition
+/// verification for `view`.
+fn refine_and_verify_partition(view: &DisjointUnionView<'_>) -> Result<PaigeTarjanOutput, String> {
+    check_bisim_budget(view.total(), view.total_edges())?;
+    let output = paige_tarjan_refine(view);
+    // Independently verify that `output.block_of` is a valid strong bisimulation partition on
+    // `A ⊔ B` (every block has uniform label, deadlock status, and successor-block set).
+    if !verify_partition_is_bisimulation(view, &output.block_of, output.num_blocks) {
+        return Err("internal bisimulation partition verification failed".to_owned());
+    }
+    Ok(output)
+}
+
 /// Runs `O((n + m) log n)` Paige–Tarjan partition refinement on `S_A ⊔ S_B`, independently
 /// verifies the resulting strong-bisimulation partition, and defers HML witness synthesis
 /// until requested via [`NonBisimAnalysis::synthesize_hml_witness`].
-pub fn analyze_bisimulation(
-    a: &ExploredGraph,
-    b: &ExploredGraph,
-    labels: Option<(&[u32], &[u32])>,
-) -> BisimOutcome {
+pub fn analyze_bisimulation<'a>(
+    a: &'a ExploredGraph,
+    b: &'a ExploredGraph,
+    labels: Option<(&'a [u32], &'a [u32])>,
+) -> BisimOutcome<'a> {
     let na = a.state_count();
     let nb = b.state_count();
     let total = na + nb;
@@ -920,21 +919,12 @@ pub fn analyze_bisimulation(
     {
         return BisimOutcome::Unknown("observable label length mismatch".to_owned());
     }
-    let total_edges = a.edge_count() + b.edge_count();
-    if let Err(reason) = check_bisim_budget(total, total_edges) {
-        return BisimOutcome::Unknown(reason);
-    }
 
     let view = DisjointUnionView::new(a, b, labels.map(|(al, _)| al), labels.map(|(_, bl)| bl));
-    let output = paige_tarjan_refine(&view);
-
-    // Independently verify that `output.block_of` is a valid strong bisimulation partition on
-    // `A ⊔ B` (every block has uniform label, deadlock status, and successor-block set).
-    if !verify_partition_is_bisimulation(&view, &output.block_of, output.num_blocks) {
-        return BisimOutcome::Unknown(
-            "internal bisimulation partition verification failed".to_owned(),
-        );
-    }
+    let output = match refine_and_verify_partition(&view) {
+        Ok(out) => out,
+        Err(reason) => return BisimOutcome::Unknown(reason),
+    };
 
     let a_init_blocks: BTreeSet<u32> = (0..a.initial_count).map(|i| output.block_of[i]).collect();
     let b_init_blocks: BTreeSet<u32> =
@@ -945,8 +935,7 @@ pub fn analyze_bisimulation(
     }
 
     BisimOutcome::NotBisimilar(Box::new(NonBisimAnalysis {
-        na,
-        nb,
+        view,
         block_of: output.block_of,
         num_blocks: output.num_blocks,
         split_tree: output.split_tree,
@@ -964,7 +953,10 @@ pub fn check_bisimulation(
     match analyze_bisimulation(a, b, labels.as_ref().map(|l| (l.a_labels, l.b_labels))) {
         BisimOutcome::Bisimilar => BisimResult::Bisimilar,
         BisimOutcome::NotBisimilar(analysis) => {
-            let distinguishing = analysis.synthesize_hml_witness(a, b, labels);
+            let fallback_render = |id: u32| format!("label#{id}");
+            let render_label: &dyn Fn(u32) -> String =
+                labels.as_ref().map_or(&fallback_render, |l| l.render_label);
+            let distinguishing = analysis.synthesize_hml_witness_with(render_label);
             BisimResult::NotBisimilar { distinguishing }
         }
         BisimOutcome::Unknown(reason) => BisimResult::Unknown(reason),
@@ -1387,10 +1379,14 @@ pub struct QuotientGraph {
 }
 
 impl QuotientGraph {
-    /// Builds a quotient graph directly from a raw `ExploredGraph` (1-to-1 identity quotient).
-    pub fn from_raw(g: &ExploredGraph, labels: &[u32]) -> Self {
+    /// Builds a quotient graph directly from a raw `ExploredGraph` (1-to-1 identity quotient),
+    /// returning `None` if `labels` is too short or the edge count exceeds `u32::MAX`.
+    pub fn try_from_raw(g: &ExploredGraph, labels: &[u32]) -> Option<Self> {
         let n = g.state_count();
         let m = g.edge_count();
+        if m > u32::MAX as usize || labels.len() < n {
+            return None;
+        }
         let mut head = Vec::with_capacity(n + 1);
         let mut succs = Vec::with_capacity(m);
         head.push(0);
@@ -1399,6 +1395,32 @@ impl QuotientGraph {
             row.sort_unstable();
             row.dedup();
             succs.extend_from_slice(&row);
+            head.push(u32::try_from(succs.len()).ok()?);
+        }
+        Some(Self {
+            initial_count: g.initial_count,
+            labels: labels[..n].to_vec(),
+            head,
+            succs,
+            global_block: Vec::new(),
+        })
+    }
+
+    /// Builds a quotient graph directly from a raw `ExploredGraph` (1-to-1 identity quotient).
+    pub fn from_raw(g: &ExploredGraph, labels: &[u32]) -> Self {
+        let n = g.state_count();
+        let m = g.edge_count();
+        assert!(m <= u32::MAX as usize, "quotient edge count exceeds u32::MAX");
+        assert!(labels.len() >= n, "label slice shorter than state count");
+        let mut head = Vec::with_capacity(n + 1);
+        let mut succs = Vec::with_capacity(m);
+        head.push(0);
+        for u in 0..n {
+            let mut row = g.successors(u).to_vec();
+            row.sort_unstable();
+            row.dedup();
+            succs.extend_from_slice(&row);
+            assert!(succs.len() <= u32::MAX as usize, "quotient edge count exceeds u32::MAX");
             head.push(succs.len() as u32);
         }
         Self {
@@ -2169,16 +2191,12 @@ pub fn compute_shared_quotients(
     let total = na + nb;
     if total == 0 {
         return Some(SharedQuotients {
-            qa: QuotientGraph::from_raw(a, a_labels),
-            qb: QuotientGraph::from_raw(b, b_labels),
+            qa: QuotientGraph::try_from_raw(a, a_labels)?,
+            qb: QuotientGraph::try_from_raw(b, b_labels)?,
         });
     }
-    check_bisim_budget(total, a.edge_count() + b.edge_count()).ok()?;
     let view = DisjointUnionView::new(a, b, Some(a_labels), Some(b_labels));
-    let output = paige_tarjan_refine(&view);
-    if !verify_partition_is_bisimulation(&view, &output.block_of, output.num_blocks) {
-        return None;
-    }
+    let output = refine_and_verify_partition(&view).ok()?;
     let qa = QuotientGraph::from_verified_partition(
         a,
         a_labels,
@@ -2225,8 +2243,8 @@ pub fn check_completed_simulation(
     match compute_shared_quotients(src, dst, src_labels, dst_labels) {
         Some(quots) => check_completed_simulation_quotient(&quots.qa, &quots.qb, allow_stutter),
         None => {
-            let raw_src = QuotientGraph::from_raw(src, src_labels);
-            let raw_dst = QuotientGraph::from_raw(dst, dst_labels);
+            let raw_src = QuotientGraph::try_from_raw(src, src_labels)?;
+            let raw_dst = QuotientGraph::try_from_raw(dst, dst_labels)?;
             check_completed_simulation_quotient(&raw_src, &raw_dst, allow_stutter)
         }
     }

@@ -774,9 +774,7 @@ fn scale_bisimulation_and_quotient_simulation_exceed_legacy_ceilings() {
         BisimOutcome::NotBisimilar(a) => a,
         other => panic!("expected NotBisimilar on 1M-state chain vs cycle, got {other:?}"),
     };
-    let quots = analysis
-        .build_quotients(&chain, &cycle, &all_zero, &all_zero)
-        .expect("build 1M-state quotients");
+    let quots = analysis.build_quotients().expect("build 1M-state quotients");
     assert_eq!(quots.qa.state_count(), n);
     assert_eq!(quots.qb.state_count(), 1);
 

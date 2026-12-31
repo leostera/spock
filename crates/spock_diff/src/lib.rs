@@ -21,8 +21,8 @@ pub use witness::{PropertyStatus, PropertyVerdict, Witness};
 
 use crate::{
     bisim::{
-        BisimLabels, BisimOutcome, BisimResult, NonBisimAnalysis, analyze_bisimulation,
-        check_bisimulation, check_completed_simulation, check_completed_simulation_quotient,
+        BisimOutcome, BisimResult, NonBisimAnalysis, QuotientGraph, SharedQuotients,
+        analyze_bisimulation, check_bisimulation, check_completed_simulation_quotient,
     },
     canonical::{CommonFields, project_labels},
     isomorphism::{
@@ -461,7 +461,7 @@ pub fn diff_programs_with_iso_budget(
     };
 
     let both_complete = !ga.truncated && !gb.truncated;
-    let mut deferred_bisim: Option<Box<NonBisimAnalysis>> = None;
+    let mut deferred_bisim: Option<Box<NonBisimAnalysis<'_>>> = None;
     let mut iso_undecided = false;
 
     // 1. Proven isomorphism -> Identical.
@@ -522,39 +522,32 @@ pub fn diff_programs_with_iso_budget(
                 }
             }
 
-            let (a_refines_b, b_refines_a) = if let Some(quots) = deferred_bisim
-                .as_deref()
-                .and_then(|analysis| analysis.build_quotients(&ga, &gb, &proj.a_labels, &proj.b_labels))
-            {
-                (
-                    check_completed_simulation_quotient(
-                        &quots.qa,
-                        &quots.qb,
-                        common.a_has_extra_fields,
-                    ),
-                    check_completed_simulation_quotient(
-                        &quots.qb,
-                        &quots.qa,
-                        common.b_has_extra_fields,
-                    ),
-                )
+            let (a_refines_b, b_refines_a) = if ga.initial_count == 0 || gb.initial_count == 0 {
+                (Some(ga.initial_count == 0), Some(gb.initial_count == 0))
             } else {
-                (
-                    check_completed_simulation(
-                        &ga,
-                        &gb,
-                        &proj.a_labels,
-                        &proj.b_labels,
-                        common.a_has_extra_fields,
+                let quots = deferred_bisim
+                    .as_deref()
+                    .and_then(NonBisimAnalysis::build_quotients)
+                    .or_else(|| {
+                        let qa = QuotientGraph::try_from_raw(&ga, &proj.a_labels)?;
+                        let qb = QuotientGraph::try_from_raw(&gb, &proj.b_labels)?;
+                        Some(SharedQuotients { qa, qb })
+                    });
+                match quots {
+                    Some(quots) => (
+                        check_completed_simulation_quotient(
+                            &quots.qa,
+                            &quots.qb,
+                            common.a_has_extra_fields,
+                        ),
+                        check_completed_simulation_quotient(
+                            &quots.qb,
+                            &quots.qa,
+                            common.b_has_extra_fields,
+                        ),
                     ),
-                    check_completed_simulation(
-                        &gb,
-                        &ga,
-                        &proj.b_labels,
-                        &proj.a_labels,
-                        common.b_has_extra_fields,
-                    ),
-                )
+                    None => (None, None),
+                }
             };
             match (a_refines_b, b_refines_a) {
                 (Some(true), Some(false)) => {
@@ -647,15 +640,7 @@ pub fn diff_programs_with_iso_budget(
     // 5. Verified distinguishing HML formula (lazily reconstructed only after trace search fails).
     if let (Some(analysis), Some(proj)) = (deferred_bisim, &projected) {
         let render_label = |id: u32| proj.render_predicate(id, &common, prog_a, &ga, prog_b, &gb);
-        if let Some(hml) = analysis.synthesize_hml_witness(
-            &ga,
-            &gb,
-            Some(BisimLabels {
-                a_labels: &proj.a_labels,
-                b_labels: &proj.b_labels,
-                render_label: &render_label,
-            }),
-        ) {
+        if let Some(hml) = analysis.synthesize_hml_witness_with(&render_label) {
         notes.push("distinguished by verified Hennessy-Milner modal formula".into());
         return DiffReport {
             a: info_a,
