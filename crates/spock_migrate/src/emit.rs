@@ -687,6 +687,18 @@ fn emit_layout(
             return retry;
         }
     }
+    // An overridden definition may itself enumerate an infinite domain.
+    // Check its selected implementation with only the reachable callers.
+    if original.is_some()
+        && (!typecheck_errors.is_empty() || !em.unsupported_errors.is_empty())
+        && let Some(used) = em.selected_helpers()
+    {
+        let env = crate::infer::infer_with_string_enums(&used, cfg, false);
+        let retry = emit_layout(&used, cfg, &env, opts, None);
+        if retry.typecheck_errors.is_empty() && retry.diagnostics.is_empty() {
+            return retry;
+        }
+    }
     // A helper outside the configured specification can impose a type
     // on a state variable that conflicts with its actual use. Retry the
     // same reachable operators without those unused definitions. Keep
@@ -1417,6 +1429,56 @@ impl<'a> Emitter<'a> {
         }
 
         skip
+    }
+
+    // The configured calls already dispatch to their targets in emit_apply.
+    // Use the same signatures and definitions in the inference pass, without
+    // letting an unused implementation alter a shared helper's key type.
+    fn selected_helpers(&self) -> Option<TlaModule> {
+        let cfg = self.cfg;
+        if cfg.constants.is_empty()
+            || cfg.init.is_none()
+            || cfg.next.is_none()
+            || cfg.specification.is_some()
+            || cfg.symmetry.is_some()
+            || cfg.alias.is_some()
+            || cfg.postcondition.is_some()
+            || cfg.view.is_some()
+            || !self.module.instances.is_empty()
+        {
+            return None;
+        }
+        let live = self.compute_reachable_ops(&HashSet::new());
+        let mut replaced = HashSet::new();
+        for assign in &cfg.constants {
+            let crate::cfg::AssignKind::Override(name) = &assign.kind else { return None };
+            let old = *self.defs.get(assign.name.as_str())?;
+            let new = *self.defs.get(name.as_str())?;
+            if assign.module.is_some()
+                || old.params.is_empty()
+                || old.params.len() != new.params.len()
+                || self.env.cfg_overrides.contains_key(name)
+                || !live.contains(name)
+                || !live.contains(&assign.name)
+                || !replaced.insert(&assign.name)
+            {
+                return None;
+            }
+            for d in [old, new] {
+                let sig = self.env.ops.get(&d.name)?;
+                if d.is_recursive
+                    || d.params.iter().any(|p| p.arity != 0)
+                    || sig.is_action
+                    || sig.is_temporal
+                    || sig.uses_state
+                {
+                    return None;
+                }
+            }
+        }
+        let mut used = self.module.clone();
+        used.defs.retain(|d| live.contains(&d.name) && !replaced.contains(&d.name));
+        Some(used)
     }
 
     fn compute_reachable_ops(&self, pre_skipped: &HashSet<String>) -> HashSet<String> {
