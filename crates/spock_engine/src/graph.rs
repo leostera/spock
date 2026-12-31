@@ -12,9 +12,10 @@ use std::{
     cell::UnsafeCell,
     collections::BTreeMap,
     fmt,
+    num::NonZeroU32,
     panic::AssertUnwindSafe,
     sync::{
-        Arc, Barrier, Condvar, Mutex,
+        Arc, Barrier, Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering},
     },
 };
@@ -558,6 +559,7 @@ enum LevelInsert {
     New(LevelId),
     Seen(LevelId),
     NeedGrow(usize),
+    Full,
 }
 
 struct LevelWriter<'t> {
@@ -750,18 +752,27 @@ impl Drop for LevelTable {
 
 impl LevelWriter<'_> {
     #[inline]
-    fn stage(&mut self, state: &[Word], key: &[Word], hash: u64, pos: u64, packed_action: u32) {
+    fn stage(
+        &mut self,
+        state: &[Word],
+        key: &[Word],
+        hash: u64,
+        pos: u64,
+        packed_action: u32,
+    ) -> bool {
         let table = self.table;
         let chunk_idx = self.len / LEVEL_CHUNK_LEN;
         let offset = self.len % LEVEL_CHUNK_LEN;
         let chunk_ptr = if !self.cur_chunk.is_null() && self.cur_chunk_idx == chunk_idx {
             self.cur_chunk
         } else {
+            if chunk_idx >= MAX_LEVEL_CHUNKS {
+                return false;
+            }
             let arena = &table.arenas[self.worker];
             let cell = &arena.chunks[chunk_idx];
             let mut ptr = cell.load(Ordering::Acquire);
             if ptr.is_null() {
-                assert!(chunk_idx < MAX_LEVEL_CHUNKS, "parallel level table arena full");
                 ptr = Box::into_raw(Box::new(LevelChunk::new(
                     table.word_width,
                     table.keyed,
@@ -795,6 +806,7 @@ impl LevelWriter<'_> {
             chunk.actions.add(offset).write(packed_action);
             chunk.marks[offset].store(pos, Ordering::Relaxed);
         }
+        true
     }
 
     #[inline]
@@ -820,7 +832,9 @@ impl LevelWriter<'_> {
             let mut slot = slots[i].load(Ordering::Acquire);
             if slot == 0 {
                 if !copied {
-                    self.stage(state, key, hash, pos, packed_action);
+                    if !self.stage(state, key, hash, pos, packed_action) {
+                        return LevelInsert::Full;
+                    }
                     copied = true;
                 }
                 let id = LevelId::new(self.worker, self.len);
@@ -907,11 +921,47 @@ impl WorkerLevelOut {
     }
 }
 
+/// One-shot startup gate so already-spawned workers exit cleanly without touching
+/// `PoolShared::start` when spawning a later worker fails.
+struct StartupGate {
+    ready: Mutex<Option<bool>>,
+    cv: Condvar,
+}
+
+impl StartupGate {
+    fn new() -> Self {
+        Self { ready: Mutex::new(None), cv: Condvar::new() }
+    }
+
+    fn set_ready(&self, ok: bool) {
+        let mut ready = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
+        *ready = Some(ok);
+        self.cv.notify_all();
+    }
+
+    fn wait_ready(&self) -> bool {
+        let mut ready = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            match *ready {
+                Some(ok) => return ok,
+                None => ready = self.cv.wait(ready).unwrap_or_else(PoisonError::into_inner),
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct GateState {
+    active: usize,
+    parked: usize,
+    generation: u64,
+    aborted: bool,
+}
+
 struct GrowGate {
     requested: AtomicBool,
     target_cap: AtomicUsize,
-    /// `(active_in_level, parked_waiting, generation)`
-    state: Mutex<(usize, usize, u64)>,
+    state: Mutex<GateState>,
     cv: Condvar,
 }
 
@@ -920,7 +970,7 @@ impl GrowGate {
         Self {
             requested: AtomicBool::new(false),
             target_cap: AtomicUsize::new(0),
-            state: Mutex::new((0, 0, 0)),
+            state: Mutex::new(GateState { active: 0, parked: 0, generation: 0, aborted: false }),
             cv: Condvar::new(),
         }
     }
@@ -928,7 +978,8 @@ impl GrowGate {
     fn reset(&self, active_workers: usize) {
         self.requested.store(false, Ordering::Release);
         self.target_cap.store(0, Ordering::Release);
-        *self.state.lock().expect("grow gate") = (active_workers, 0, 0);
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner) =
+            GateState { active: active_workers, parked: 0, generation: 0, aborted: false };
     }
 
     fn request(&self, min_cap: usize) {
@@ -936,39 +987,92 @@ impl GrowGate {
         self.requested.store(true, Ordering::Release);
     }
 
-    fn park(&self, level_table: &LevelTable, threads: usize) {
-        let mut state = self.state.lock().expect("grow gate");
+    fn abort(&self) {
+        self.requested.store(false, Ordering::Release);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.aborted = true;
+        state.parked = 0;
+        state.generation = state.generation.wrapping_add(1);
+        self.cv.notify_all();
+    }
+
+    fn run_grow(
+        &self,
+        state: &mut GateState,
+        level_table: &LevelTable,
+        threads: usize,
+    ) -> std::thread::Result<()> {
+        let target = self.target_cap.load(Ordering::Acquire);
+        // SAFETY: every other active worker in the level is parked here and the rest left.
+        let res = std::panic::catch_unwind(AssertUnwindSafe(|| unsafe {
+            level_table.grow_to(target, threads);
+        }));
+        self.requested.store(false, Ordering::Release);
+        state.parked = 0;
+        state.generation = state.generation.wrapping_add(1);
+        if res.is_err() {
+            state.aborted = true;
+        }
+        self.cv.notify_all();
+        res
+    }
+
+    /// Parks until a pending table grow completes. Returns `false` if the gate was aborted.
+    fn park(&self, level_table: &LevelTable, threads: usize) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.aborted {
+            return false;
+        }
         if !self.requested.load(Ordering::Acquire) {
-            return;
+            return true;
         }
-        state.1 += 1;
-        if state.1 == state.0 {
-            let target = self.target_cap.load(Ordering::Acquire);
-            // SAFETY: every other active worker in the level is parked here and the rest left.
-            unsafe { level_table.grow_to(target, threads) };
-            self.requested.store(false, Ordering::Release);
-            state.1 = 0;
-            state.2 += 1;
-            self.cv.notify_all();
-        } else {
-            let generation = state.2;
-            while state.2 == generation {
-                state = self.cv.wait(state).expect("grow gate");
+        state.parked += 1;
+        if state.parked == state.active {
+            let res = self.run_grow(&mut state, level_table, threads);
+            drop(state);
+            if let Err(payload) = res {
+                std::panic::resume_unwind(payload);
             }
+            return true;
         }
+        let generation = state.generation;
+        while state.generation == generation && !state.aborted {
+            state = self.cv.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+        !state.aborted
     }
 
     fn leave(&self, level_table: &LevelTable, threads: usize) {
-        let mut state = self.state.lock().expect("grow gate");
-        state.0 -= 1;
-        if self.requested.load(Ordering::Acquire) && state.0 > 0 && state.1 == state.0 {
-            let target = self.target_cap.load(Ordering::Acquire);
-            // SAFETY: every remaining active worker in the level is parked in `park`.
-            unsafe { level_table.grow_to(target, threads) };
-            self.requested.store(false, Ordering::Release);
-            state.1 = 0;
-            state.2 += 1;
-            self.cv.notify_all();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.aborted {
+            return;
+        }
+        state.active = state.active.saturating_sub(1);
+        if self.requested.load(Ordering::Acquire)
+            && state.active > 0
+            && state.parked == state.active
+        {
+            let res = self.run_grow(&mut state, level_table, threads);
+            drop(state);
+            if let Err(payload) = res {
+                std::panic::resume_unwind(payload);
+            }
+        }
+    }
+}
+
+struct LeaveGuard<'a> {
+    grow: &'a GrowGate,
+    level_table: &'a LevelTable,
+    threads: usize,
+}
+
+impl Drop for LeaveGuard<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.grow.abort();
+        } else {
+            self.grow.leave(self.level_table, self.threads);
         }
     }
 }
@@ -1048,6 +1152,7 @@ struct PoolShared<'a, H: Fn(&[Word]) -> u64 + Sync> {
     compiled: &'a Compiled,
     store: &'a Store,
     hash_fn: &'a H,
+    startup: StartupGate,
     start: Barrier,
     end: Barrier,
     done: AtomicBool,
@@ -1065,6 +1170,7 @@ impl<'a, H: Fn(&[Word]) -> u64 + Sync> PoolShared<'a, H> {
             compiled,
             store,
             hash_fn,
+            startup: StartupGate::new(),
             start: Barrier::new(workers + 1),
             end: Barrier::new(workers + 1),
             done: AtomicBool::new(false),
@@ -1089,6 +1195,9 @@ fn parallel_worker_loop<H: Fn(&[Word]) -> u64 + Sync>(
     shared: &PoolShared<'_, H>,
     worker_idx: usize,
 ) {
+    if !shared.startup.wait_ready() {
+        return;
+    }
     let mut heap = Heap::new(shared.store.writer(worker_idx + 1));
     let mut walk = Vm::new(&shared.compiled.code, shared.compiled.vars);
     let mut checks = Vm::new(&shared.compiled.code, shared.compiled.vars);
@@ -1101,12 +1210,18 @@ fn parallel_worker_loop<H: Fn(&[Word]) -> u64 + Sync>(
             return;
         }
         let task = {
-            let guard = shared.task.lock().expect("parallel level task");
+            let guard = shared.task.lock().unwrap_or_else(PoisonError::into_inner);
             guard.clone()
         };
         if let Some(task) = task {
             let res = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                let mut out = shared.outs[worker_idx].lock().expect("worker level out");
+                let _leave = LeaveGuard {
+                    grow: &shared.grow,
+                    level_table: &task.level_table,
+                    threads: shared.workers,
+                };
+                let mut out =
+                    shared.outs[worker_idx].lock().unwrap_or_else(PoisonError::into_inner);
                 out.clear();
                 expand_level_worker(
                     shared,
@@ -1123,8 +1238,8 @@ fn parallel_worker_loop<H: Fn(&[Word]) -> u64 + Sync>(
             if res.is_err() {
                 shared.panicked.store(true, Ordering::Release);
                 task.cut.store(0, Ordering::Release);
+                shared.grow.abort();
             }
-            shared.grow.leave(&task.level_table, shared.workers);
         }
         shared.end.wait();
     }
@@ -1156,8 +1271,10 @@ fn expand_level_worker<'s, H: Fn(&[Word]) -> u64 + Sync>(
     let claim = (eff / (shared.workers * 8)).clamp(1, 32);
 
     loop {
-        if shared.grow.requested.load(Ordering::Relaxed) {
-            shared.grow.park(&task.level_table, shared.workers);
+        if shared.grow.requested.load(Ordering::Relaxed)
+            && !shared.grow.park(&task.level_table, shared.workers)
+        {
+            return;
         }
         let start = task.claim.fetch_add(claim, Ordering::Relaxed);
         if start >= task.frontier_len || start > task.cut.load(Ordering::Acquire) {
@@ -1169,8 +1286,10 @@ fn expand_level_worker<'s, H: Fn(&[Word]) -> u64 + Sync>(
             if p > task.cut.load(Ordering::Acquire) {
                 return;
             }
-            if shared.grow.requested.load(Ordering::Relaxed) {
-                shared.grow.park(&task.level_table, shared.workers);
+            if shared.grow.requested.load(Ordering::Relaxed)
+                && !shared.grow.park(&task.level_table, shared.workers)
+            {
+                return;
             }
 
             let u_usize = task.level_start + p;
@@ -1185,8 +1304,11 @@ fn expand_level_worker<'s, H: Fn(&[Word]) -> u64 + Sync>(
             let mut unconditional_err = false;
 
             let step_res = walk.run(heap, &compiled.next, cur, &mut |heap, succ, emit| {
-                if shared.grow.requested.load(Ordering::Relaxed) {
-                    shared.grow.park(&task.level_table, shared.workers);
+                if shared.grow.requested.load(Ordering::Relaxed)
+                    && !shared.grow.park(&task.level_table, shared.workers)
+                {
+                    stop = ParentStop::Incomplete;
+                    return Ok(false);
                 }
                 let succ_idx = raw_succs;
                 raw_succs += 1;
@@ -1249,13 +1371,20 @@ fn expand_level_worker<'s, H: Fn(&[Word]) -> u64 + Sync>(
 
                         let inserted = loop {
                             match writer.try_insert(succ, key, h, pos, packed_action) {
-                                LevelInsert::New(id) => break Ok(id),
-                                LevelInsert::Seen(id) => break Err(id),
+                                LevelInsert::New(id) => break Some(Ok(id)),
+                                LevelInsert::Seen(id) => break Some(Err(id)),
                                 LevelInsert::NeedGrow(min_cap) => {
                                     shared.grow.request(min_cap);
-                                    shared.grow.park(&task.level_table, shared.workers);
+                                    if !shared.grow.park(&task.level_table, shared.workers) {
+                                        break None;
+                                    }
                                 }
+                                LevelInsert::Full => break None,
                             }
+                        };
+                        let Some(inserted) = inserted else {
+                            stop = ParentStop::Incomplete;
+                            return Ok(false);
                         };
 
                         match inserted {
@@ -1765,6 +1894,21 @@ fn expand_single_parent<'s>(
     Ok(ParentStepOutcome::Continue)
 }
 
+fn commit_state_global_id(global_id: u32) -> Result<NonZeroU32, String> {
+    NonZeroU32::new(global_id).ok_or_else(|| "parallel level state id must be non-zero".to_owned())
+}
+
+fn merge_first_violation(
+    map: &mut BTreeMap<String, u32>,
+    name: String,
+    mapped: Option<NonZeroU32>,
+) {
+    if let Some(id) = mapped {
+        let global_id = id.get();
+        map.entry(name).and_modify(|prev| *prev = (*prev).min(global_id)).or_insert(global_id);
+    }
+}
+
 /// Evaluates all invariants not yet violated prior to this level on `words`.
 /// Returns `Err(())` if any invariant raises a runtime error (triggering exact sequential replay
 /// of the owning parent in Phase B).
@@ -1974,10 +2118,10 @@ fn commit_parallel_level<'s>(
 
     // 4. Phase A: Commit all new states for `level_start .. level_start + fast_end` in exact
     //    `(parent_idx, succ_idx)` discovery order.
-    let mut level_to_global: Vec<Vec<u32>> = if new_states.is_empty() {
+    let mut level_to_global: Vec<Vec<Option<NonZeroU32>>> = if new_states.is_empty() {
         Vec::new()
     } else {
-        (0..worker_outs.len()).map(|w| vec![u32::MAX; level_table.arena_len(w)]).collect()
+        (0..worker_outs.len()).map(|w| vec![None; level_table.arena_len(w)]).collect()
     };
 
     if !new_states.is_empty() {
@@ -1995,7 +2139,8 @@ fn commit_parallel_level<'s>(
 
         for &(pos, id) in &new_states {
             let global_id = st.state_depth.len() as u32;
-            level_to_global[id.worker()][id.index()] = global_id;
+            let nz_id = commit_state_global_id(global_id)?;
+            level_to_global[id.worker()][id.index()] = Some(nz_id);
             let words = kept_words
                 .get(&id)
                 .map(Vec::as_slice)
@@ -2019,47 +2164,39 @@ fn commit_parallel_level<'s>(
                 if replaced_type_ids.contains(&id) {
                     continue;
                 }
-                let global_id = level_to_global[w][*local_idx as usize];
-                if global_id != u32::MAX {
-                    st.type_violations
-                        .entry(name.clone())
-                        .and_modify(|prev| *prev = (*prev).min(global_id))
-                        .or_insert(global_id);
-                }
+                merge_first_violation(
+                    &mut st.type_violations,
+                    name.clone(),
+                    level_to_global[w][*local_idx as usize],
+                );
             }
             for &(local_idx, inv_idx) in &wout.inv_fails {
                 let id = LevelId::new(w, local_idx as usize);
                 if replaced_inv_ids.contains(&id) {
                     continue;
                 }
-                let global_id = level_to_global[w][local_idx as usize];
-                if global_id != u32::MAX {
-                    let inv_name = &compiled.invariants[inv_idx as usize].name;
-                    st.invariant_violations
-                        .entry(inv_name.clone())
-                        .and_modify(|prev| *prev = (*prev).min(global_id))
-                        .or_insert(global_id);
-                }
+                let inv_name = &compiled.invariants[inv_idx as usize].name;
+                merge_first_violation(
+                    &mut st.invariant_violations,
+                    inv_name.clone(),
+                    level_to_global[w][local_idx as usize],
+                );
             }
         }
         for (id, name) in override_type_fails {
-            let global_id = level_to_global[id.worker()][id.index()];
-            if global_id != u32::MAX {
-                st.type_violations
-                    .entry(name)
-                    .and_modify(|prev| *prev = (*prev).min(global_id))
-                    .or_insert(global_id);
-            }
+            merge_first_violation(
+                &mut st.type_violations,
+                name,
+                level_to_global[id.worker()][id.index()],
+            );
         }
         for (id, inv_idx) in override_inv_fails {
-            let global_id = level_to_global[id.worker()][id.index()];
-            if global_id != u32::MAX {
-                let inv_name = &compiled.invariants[inv_idx as usize].name;
-                st.invariant_violations
-                    .entry(inv_name.clone())
-                    .and_modify(|prev| *prev = (*prev).min(global_id))
-                    .or_insert(global_id);
-            }
+            let inv_name = &compiled.invariants[inv_idx as usize].name;
+            merge_first_violation(
+                &mut st.invariant_violations,
+                inv_name.clone(),
+                level_to_global[id.worker()][id.index()],
+            );
         }
     }
 
@@ -2083,7 +2220,9 @@ fn commit_parallel_level<'s>(
         let edges = &wout.edges[rec.edge_start..rec.edge_start + rec.edge_len];
         for &e in edges {
             let target = match e.as_level() {
-                Some(id) => level_to_global[id.worker()][id.index()],
+                Some(id) => level_to_global[id.worker()][id.index()]
+                    .map(NonZeroU32::get)
+                    .ok_or_else(|| "missing global id for committed level state".to_owned())?,
                 None => e.as_prior(),
             };
             out.push(target);
@@ -2098,7 +2237,9 @@ fn commit_parallel_level<'s>(
                 &wout.step_prop_fails[rec.step_fail_start..rec.step_fail_start + rec.step_fail_len];
             for (name, e) in fails {
                 let target = match e.as_level() {
-                    Some(id) => level_to_global[id.worker()][id.index()],
+                    Some(id) => level_to_global[id.worker()][id.index()]
+                        .map(NonZeroU32::get)
+                        .ok_or_else(|| "missing global id for committed level state".to_owned())?,
                     None => e.as_prior(),
                 };
                 st.step_property_violations.entry(name.clone()).or_insert((u, target));
@@ -2371,37 +2512,46 @@ fn explore_here_with_hash_stats(
 
             if run_inline {
                 let coord_heap = heap.as_mut().expect("coordinator heap");
-                for u_usize in level_start..level_end {
-                    if u_usize > level_start {
-                        maybe_promote_native(
-                            &compiled.code,
-                            coord_heap.store,
-                            st.state_depth.len(),
-                            st.generated,
-                            started,
-                        );
+                let inline_res = (|| -> Result<(), String> {
+                    for u_usize in level_start..level_end {
+                        if u_usize > level_start {
+                            maybe_promote_native(
+                                &compiled.code,
+                                coord_heap.store,
+                                st.state_depth.len(),
+                                st.generated,
+                                started,
+                            );
+                        }
+                        match expand_single_parent(
+                            &compiled,
+                            options,
+                            &hash_fn,
+                            &mut st,
+                            coord_heap,
+                            &mut walk,
+                            &mut checks,
+                            &mut renamer,
+                            &mut view_slot,
+                            &mut cur,
+                            &mut out,
+                            u_usize,
+                            cur_depth,
+                            depth_cap,
+                            &mut level_truncated,
+                        )? {
+                            ParentStepOutcome::Continue => {}
+                            ParentStepOutcome::BreakLevel => break,
+                        }
                     }
-                    match expand_single_parent(
-                        &compiled,
-                        options,
-                        &hash_fn,
-                        &mut st,
-                        coord_heap,
-                        &mut walk,
-                        &mut checks,
-                        &mut renamer,
-                        &mut view_slot,
-                        &mut cur,
-                        &mut out,
-                        u_usize,
-                        cur_depth,
-                        depth_cap,
-                        &mut level_truncated,
-                    )? {
-                        ParentStepOutcome::Continue => {}
-                        ParentStepOutcome::BreakLevel => break,
-                    }
+                    Ok(())
+                })();
+                if pool_guard.is_some() {
+                    // SAFETY: all parallel workers are parked at `start.wait()` during inline
+                    // levels, so any tables retired by `grow_live` can be reclaimed now.
+                    unsafe { store.reclaim_old_tables() };
                 }
+                inline_res?;
             } else {
                 let shared = pool_shared.as_ref().expect("pool shared when max_workers > 1");
                 if pool_guard.is_none() {
@@ -2411,12 +2561,16 @@ fn explore_here_with_hash_stats(
                     store.set_single_threaded(false);
                     heap = Some(Heap::new(store.writer(0)));
                     for w in 0..max_workers {
-                        std::thread::Builder::new()
+                        let spawned = std::thread::Builder::new()
                             .name(format!("spock-graph-{w}"))
                             .stack_size(WORKER_STACK_BYTES)
-                            .spawn_scoped(scope, move || parallel_worker_loop(shared, w))
-                            .map_err(|e| format!("failed to spawn graph worker {w}: {e}"))?;
+                            .spawn_scoped(scope, move || parallel_worker_loop(shared, w));
+                        if let Err(e) = spawned {
+                            shared.startup.set_ready(false);
+                            return Err(format!("failed to spawn graph worker {w}: {e}"));
+                        }
                     }
+                    shared.startup.set_ready(true);
                     pool_guard = Some(PoolShutdown(shared));
                 }
 
@@ -2472,7 +2626,7 @@ fn explore_here_with_hash_stats(
                 });
 
                 shared.grow.reset(max_workers);
-                *shared.task.lock().expect("parallel level task") = Some(task);
+                *shared.task.lock().unwrap_or_else(PoisonError::into_inner) = Some(task);
                 shared.start.wait();
                 shared.end.wait();
 
@@ -2480,16 +2634,20 @@ fn explore_here_with_hash_stats(
                 let completed_task = shared
                     .task
                     .lock()
-                    .expect("parallel level task")
+                    .unwrap_or_else(PoisonError::into_inner)
                     .take()
-                    .expect("completed parallel level task");
+                    .ok_or_else(|| "missing completed parallel level task".to_owned())?;
 
                 // Reclaim any `Store::old_tables` retired during mid-level `grow_live` and
                 // proactively grow `Store` in parallel while workers are parked.
                 if store.len() * 2 > store.capacity() {
                     let next_log2 = store.capacity().trailing_zeros() + 1;
                     // SAFETY: all parallel workers are parked at the level barrier.
-                    let _ = unsafe { store.try_grow(next_log2, max_workers) };
+                    if let Err(no) = unsafe { store.try_grow(next_log2, max_workers) } {
+                        // SAFETY: all parallel workers are parked at the level barrier.
+                        unsafe { store.reclaim_old_tables() };
+                        return Err(no.to_string());
+                    }
                 } else {
                     // SAFETY: all parallel workers are parked at the level barrier.
                     unsafe { store.reclaim_old_tables() };
@@ -2501,10 +2659,13 @@ fn explore_here_with_hash_stats(
 
                 let owned_task = Arc::try_unwrap(completed_task)
                     .map_err(|_| "parallel level task still referenced".to_owned())?;
-                let mut worker_outs: Vec<_> =
-                    shared.outs.iter().map(|m| m.lock().expect("worker level out")).collect();
+                let mut worker_outs: Vec<_> = shared
+                    .outs
+                    .iter()
+                    .map(|m| m.lock().unwrap_or_else(PoisonError::into_inner))
+                    .collect();
 
-                commit_parallel_level(
+                let commit_res = commit_parallel_level(
                     &compiled,
                     options,
                     &hash_fn,
@@ -2525,7 +2686,11 @@ fn explore_here_with_hash_stats(
                     owned_task.level_table,
                     &mut worker_outs,
                     &mut level_truncated,
-                )?;
+                );
+                // SAFETY: all parallel workers remain parked at `start.wait()` during Phase B
+                // sequential replay, so any tables retired by `grow_live` can be reclaimed now.
+                unsafe { store.reclaim_old_tables() };
+                commit_res?;
             }
 
             if !level_truncated {
