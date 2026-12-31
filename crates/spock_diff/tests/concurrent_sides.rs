@@ -36,7 +36,7 @@ fn assert_pair_workers_parity(
     let seq_json = to_json_lines(&seq_reports);
     let seq_exit = worst_exit_code(&seq_reports);
 
-    for workers in [Some(2), Some(8), None] {
+    for workers in [Some(2), Some(4), Some(8), None] {
         let mut opts = base_opts.clone();
         opts.workers = workers;
         let reports = diff_pair_paths(path_a, cfg_a, path_b, cfg_b, &opts);
@@ -62,7 +62,7 @@ fn assert_str_workers_parity(
     let seq_json = to_json_lines(&seq_reports);
     let seq_exit = worst_exit_code(&seq_reports);
 
-    for workers in [Some(2), Some(8), None] {
+    for workers in [Some(2), Some(4), Some(8), None] {
         let mut opts = base_opts.clone();
         opts.workers = workers;
         let reports = diff_spock_strs(src_a, src_b, &opts);
@@ -91,6 +91,10 @@ fn diff_options_worker_budget_resolution_and_split() {
     let three = DiffOptions { workers: Some(3), ..DiffOptions::default() };
     assert_eq!(three.effective_workers(), 3);
     assert_eq!(three.side_worker_budgets(), SideWorkerBudgets { a: 2, b: 1 });
+
+    let four = DiffOptions { workers: Some(4), ..DiffOptions::default() };
+    assert_eq!(four.effective_workers(), 4);
+    assert_eq!(four.side_worker_budgets(), SideWorkerBudgets { a: 2, b: 2 });
 
     let eight = DiffOptions { workers: Some(8), ..DiffOptions::default() };
     assert_eq!(eight.effective_workers(), 8);
@@ -428,7 +432,7 @@ model m {
 
     // Repeat across multiple runs to catch any timing-dependent race between threads.
     for _ in 0..8 {
-        for workers in [Some(2), Some(8)] {
+        for workers in [Some(2), Some(4), Some(8)] {
             let opts = DiffOptions { workers, ..DiffOptions::default() };
             let conc = diff_spock_strs(slow_fail_a, instant_fail_b, &opts);
             assert_eq!(
@@ -535,7 +539,141 @@ fn one_sided_git_diff_json_unchanged_across_workers() {
     assert_eq!(seq.len(), 2);
     let seq_json = to_json_lines(&seq);
 
-    for workers in [Some(2), Some(8)] {
+    for workers in [Some(2), Some(4), Some(8)] {
+        let conc = diff_git(root, Some("HEAD"), &DiffOptions { workers, ..DiffOptions::default() })
+            .expect("diff_git concurrent");
+        assert_eq!(
+            to_json_lines(&conc),
+            seq_json,
+            "one-sided JSON changed for workers={workers:?}"
+        );
+    }
+}
+
+#[test]
+fn byte_identical_json_across_workers_on_wide_parallel_concurrent_sides() {
+    // 200 initial states (> INLINE_FRONTIER_MAX=128) so workers=4 (2+2) and workers=8 (4+4)
+    // run BOTH sides concurrently AND multi-worker parallel BFS inside each side!
+    let wide_a = r#"
+struct State { x: Int, phase: Int }
+impl State {
+    action init() -> State {
+        any x in 0..=199 {
+            State { x: x, phase: 0 }
+        }
+    }
+    action next(self) -> State {
+        if self.phase == 0 {
+            any {
+                State { x: self.x, phase: 0 },
+                State { x: (self.x * 3 + 1) % 240, phase: 1 },
+                State { x: (self.x * 5 + 2) % 240, phase: 1 },
+            }
+        } else {
+            require self.x < 120;
+            State { x: self.x, phase: 2 }
+        }
+    }
+    fn inv_ok(self) -> Bool { self.phase < 2 || self.x < 90 }
+}
+model m {
+    init = State::init;
+    next = State::next;
+    invariants = [State::inv_ok];
+}
+"#;
+    let wide_b = r#"
+struct State { x: Int, phase: Int }
+impl State {
+    action init() -> State {
+        any x in 0..=199 {
+            State { x: x, phase: 0 }
+        }
+    }
+    action next(self) -> State {
+        if self.phase == 0 {
+            any {
+                State { x: self.x, phase: 0 },
+                State { x: (self.x * 3 + 1) % 240, phase: 1 },
+                State { x: (self.x * 5 + 2) % 240, phase: 1 },
+            }
+        } else {
+            require self.x < 100;
+            State { x: self.x, phase: 2 }
+        }
+    }
+    fn inv_ok(self) -> Bool { self.phase < 2 || self.x < 90 }
+}
+model m {
+    init = State::init;
+    next = State::next;
+    invariants = [State::inv_ok];
+}
+"#;
+
+    let same = assert_str_workers_parity(wide_a, wide_a, &DiffOptions::default());
+    assert_eq!(same[0].verdict, Verdict::Identical);
+
+    let diff = assert_str_workers_parity(wide_a, wide_b, &DiffOptions::default());
+    assert_eq!(diff[0].verdict, Verdict::Differs);
+    assert!(matches!(diff[0].witness, Some(Witness::Trace { .. })));
+
+    // Mid-level max_states truncation parity across concurrent parallel sides.
+    let capped = assert_str_workers_parity(
+        wide_a,
+        wide_a,
+        &DiffOptions { max_states: 315, ..DiffOptions::default() },
+    );
+    assert_eq!(capped[0].verdict, Verdict::Unknown);
+    assert!(capped[0].behaviour.as_ref().expect("behaviour").a.truncated);
+}
+
+#[test]
+fn one_sided_git_diff_json_unchanged_across_workers_including_parallel_bfs() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let root = dir.path();
+
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git").current_dir(root).args(args).output().expect("run git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    run_git(&["config", "user.name", "Test"]);
+
+    let wide_src = r#"
+struct State { x: Int, step: Int }
+impl State {
+    action init() -> State {
+        any x in 0..=159 { State { x: x, step: 0 } }
+    }
+    action next(self) -> State {
+        require self.step == 0;
+        State { x: (self.x + 1) % 160, step: 1 }
+    }
+}
+model m { init = State::init; next = State::next; }
+"#;
+    fs::write(root.join("removed.spock"), wide_src).expect("write removed.spock");
+    run_git(&["add", "removed.spock"]);
+    run_git(&["commit", "-m", "initial"]);
+
+    fs::remove_file(root.join("removed.spock")).expect("remove removed.spock");
+    fs::write(root.join("added.spock"), wide_src).expect("write added.spock");
+
+    let seq =
+        diff_git(root, Some("HEAD"), &DiffOptions { workers: Some(1), ..DiffOptions::default() })
+            .expect("diff_git sequential");
+    assert_eq!(seq.len(), 2);
+    let seq_json = to_json_lines(&seq);
+
+    for workers in [Some(2), Some(4), Some(8)] {
         let conc = diff_git(root, Some("HEAD"), &DiffOptions { workers, ..DiffOptions::default() })
             .expect("diff_git concurrent");
         assert_eq!(

@@ -297,7 +297,7 @@ fn mcp_spock_diff_tool_pair_git_and_containment() {
     );
     assert_eq!(escape_resp["result"]["isError"], true, "expected containment error: {escape_resp}");
 
-    // 5. MCP `workers` parameter produces byte-identical JSON across 1, 2, 8 and rejects 0.
+    // 5. MCP `workers` parameter produces byte-identical JSON across 1, 2, 4, 8 and rejects 0.
     let mcp_diff_workers = |stdin: &mut std::process::ChildStdin,
                             stdout: &mut BufReader<std::process::ChildStdout>,
                             id: i64,
@@ -319,12 +319,12 @@ fn mcp_spock_diff_tool_pair_git_and_containment() {
     };
     let w1_resp = mcp_diff_workers(&mut stdin, &mut stdout, 6, 1);
     let w1_text = w1_resp["result"]["content"][0]["text"].as_str().expect("workers=1 text");
-    for (id, w) in [(7, 2), (8, 8)] {
+    for (id, w) in [(7, 2), (8, 4), (9, 8)] {
         let resp = mcp_diff_workers(&mut stdin, &mut stdout, id, w);
         let text = resp["result"]["content"][0]["text"].as_str().expect("workers=N text");
         assert_eq!(text, w1_text, "MCP spock_diff JSON mismatch for workers={w}");
     }
-    let w0_resp = mcp_diff_workers(&mut stdin, &mut stdout, 9, 0);
+    let w0_resp = mcp_diff_workers(&mut stdin, &mut stdout, 10, 0);
     assert_eq!(w0_resp["result"]["isError"], true, "expected workers=0 error: {w0_resp}");
 
     drop(stdin);
@@ -353,7 +353,7 @@ fn cli_workers_flag_env_vm_parity_and_validation() {
             String::from_utf8_lossy(&w1.stderr)
         );
 
-        for workers in ["2", "8"] {
+        for workers in ["2", "4", "8"] {
             let wn = spock()
                 .args(["diff", "--json", "--workers", workers])
                 .arg(a)
@@ -364,16 +364,16 @@ fn cli_workers_flag_env_vm_parity_and_validation() {
             assert_eq!(wn.stdout, w1.stdout, "stdout JSON mismatch for --workers {workers}");
         }
 
-        // SPOCK_VM=1 parity with --workers 2.
-        let vm2 = spock()
+        // SPOCK_VM=1 parity with --workers 4 (concurrent A||B + parallel BFS per side).
+        let vm4 = spock()
             .env("SPOCK_VM", "1")
-            .args(["diff", "--json", "--workers", "2"])
+            .args(["diff", "--json", "--workers", "4"])
             .arg(a)
             .arg(b)
             .output()
-            .expect("run spock diff with SPOCK_VM=1 --workers 2");
-        assert_eq!(vm2.status.code(), Some(*expected_code));
-        assert_eq!(vm2.stdout, w1.stdout, "SPOCK_VM=1 --workers 2 stdout mismatch");
+            .expect("run spock diff with SPOCK_VM=1 --workers 4");
+        assert_eq!(vm4.status.code(), Some(*expected_code));
+        assert_eq!(vm4.stdout, w1.stdout, "SPOCK_VM=1 --workers 4 stdout mismatch");
     }
 
     // --workers 0 rejected with CLI usage exit code 2.
@@ -394,12 +394,12 @@ fn cli_workers_flag_env_vm_parity_and_validation() {
         .output()
         .expect("run --workers 1");
     let env_ok = spock()
-        .env("SPOCK_WORKERS", "2")
+        .env("SPOCK_WORKERS", "4")
         .args(["diff", "--json"])
         .arg(fixture("counter_base.spock"))
         .arg(fixture("counter_base.spock"))
         .output()
-        .expect("run SPOCK_WORKERS=2");
+        .expect("run SPOCK_WORKERS=4");
     assert_eq!(env_ok.status.code(), Some(0));
     assert_eq!(env_ok.stdout, w1.stdout);
 
@@ -414,11 +414,11 @@ fn cli_workers_flag_env_vm_parity_and_validation() {
 
     let flag_wins = spock()
         .env("SPOCK_WORKERS", "not_a_number")
-        .args(["diff", "--json", "--workers", "2"])
+        .args(["diff", "--json", "--workers", "4"])
         .arg(fixture("counter_base.spock"))
         .arg(fixture("counter_base.spock"))
         .output()
-        .expect("run --workers 2 overriding invalid SPOCK_WORKERS");
+        .expect("run --workers 4 overriding invalid SPOCK_WORKERS");
     assert_eq!(flag_wins.status.code(), Some(0));
     assert_eq!(flag_wins.stdout, w1.stdout);
 }

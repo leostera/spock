@@ -51,10 +51,10 @@ pub struct DiffOptions {
     pub structural_only: bool,
     /// Optional model name filter.
     pub model: Option<String>,
-    /// Worker budget for concurrent exploration (`None` or `Some(0)` = auto
+    /// Worker budget for parallel exploration (`None` or `Some(0)` = auto
     /// `std::thread::available_parallelism()`, `Some(1)` = strictly sequential on the current
-    /// thread). Retains the full requested budget so side-level A||B parallelism and per-side
-    /// engine workers can split it (`ceil(N/2)` / `floor(N/2)`).
+    /// thread). Split cleanly as `(ceil(N/2), floor(N/2))` across concurrent A || B sides when
+    /// `N >= 2`, and passed in full to one-sided exploration and single-sided temporal rechecks.
     pub workers: Option<usize>,
 }
 
@@ -219,34 +219,41 @@ struct ExploredSides {
 }
 
 /// Explores side A and side B transition systems, running them concurrently under
-/// `std::thread::scope` when `effective_workers >= 2` and strictly sequentially on the current
-/// thread when `effective_workers <= 1`.
+/// `std::thread::scope` when `options.effective_workers() >= 2` with per-side worker budgets
+/// `(ceil(N/2), floor(N/2))` passed into `GraphOptions::workers`, and strictly sequentially on
+/// the current thread with `workers = 1` when `effective_workers <= 1`.
 ///
 /// Always enforces deterministic A-first error precedence after joining both sides so errors
 /// match sequential execution even if side B fails before side A in wall time.
 fn explore_both_sides(
     prog_a: &Program,
     prog_b: &Program,
-    graph_opts: &GraphOptions,
-    effective_workers: usize,
+    base_opts: &GraphOptions,
+    options: &DiffOptions,
 ) -> Result<ExploredSides, SideExploreError> {
-    let sequential = || -> Result<ExploredSides, SideExploreError> {
-        let a = explore_graph(prog_a, graph_opts).map_err(SideExploreError::SideA)?;
-        let b = explore_graph(prog_b, graph_opts).map_err(SideExploreError::SideB)?;
+    let sequential = |workers: usize| -> Result<ExploredSides, SideExploreError> {
+        let opts = GraphOptions { workers, ..base_opts.clone() };
+        let a = explore_graph(prog_a, &opts).map_err(SideExploreError::SideA)?;
+        let b = explore_graph(prog_b, &opts).map_err(SideExploreError::SideB)?;
         Ok(ExploredSides { a, b })
     };
 
-    if effective_workers <= 1 {
-        return sequential();
+    let total = options.effective_workers();
+    if total <= 1 {
+        return sequential(1);
     }
+
+    let budgets = options.side_worker_budgets();
+    let opts_a = GraphOptions { workers: budgets.a, ..base_opts.clone() };
+    let opts_b = GraphOptions { workers: budgets.b, ..base_opts.clone() };
 
     std::thread::scope(|s| {
         let spawned = std::thread::Builder::new()
             .name("spock-diff-b".into())
-            .spawn_scoped(s, || explore_graph(prog_b, graph_opts));
+            .spawn_scoped(s, || explore_graph(prog_b, &opts_b));
         match spawned {
             Ok(handle_b) => {
-                let res_a = explore_graph(prog_a, graph_opts);
+                let res_a = explore_graph(prog_a, &opts_a);
                 let res_b = handle_b.join().unwrap_or_else(|_| {
                     Err("the engine panicked during graph exploration".to_owned())
                 });
@@ -255,7 +262,7 @@ fn explore_both_sides(
                 let b = res_b.map_err(SideExploreError::SideB)?;
                 Ok(ExploredSides { a, b })
             }
-            Err(_) => sequential(),
+            Err(_) => sequential(total),
         }
     })
 }
@@ -344,7 +351,7 @@ pub fn diff_programs(
     };
 
     let ExploredSides { a: ga, b: gb } =
-        match explore_both_sides(prog_a, prog_b, &graph_opts, options.effective_workers()) {
+        match explore_both_sides(prog_a, prog_b, &graph_opts, options) {
             Ok(sides) => sides,
             Err(err) => {
                 match err {
@@ -810,6 +817,7 @@ fn diff_one_sided(
     let graph_opts = GraphOptions {
         max_states: options.max_states,
         max_depth: options.depth,
+        workers: options.effective_workers(),
         ..Default::default()
     };
     let g = match explore_graph(&loaded.program, &graph_opts) {
