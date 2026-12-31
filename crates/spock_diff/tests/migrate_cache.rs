@@ -654,4 +654,3 @@ fn concurrent_migrations_into_shared_cache_do_not_corrupt_store() {
         assert_eq!(warm.reports[0].verdict, Verdict::Identical);
     }
 }
-

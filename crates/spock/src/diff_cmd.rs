@@ -73,23 +73,16 @@ fn fmt_ms(d: Duration) -> String {
 
 fn print_timings(timings: &DiffTimings) {
     eprintln!("[spock diff timings]");
-    for load in &timings.side_a_loads {
-        eprintln!(
-            "  load side a ({}): migrate={} (cache={}), total={}",
-            load.path,
-            fmt_ms(load.migrate_duration),
-            load.cache_status.as_str(),
-            fmt_ms(load.total_load_duration),
-        );
-    }
-    for load in &timings.side_b_loads {
-        eprintln!(
-            "  load side b ({}): migrate={} (cache={}), total={}",
-            load.path,
-            fmt_ms(load.migrate_duration),
-            load.cache_status.as_str(),
-            fmt_ms(load.total_load_duration),
-        );
+    for (side, loads) in [("a", &timings.side_a_loads), ("b", &timings.side_b_loads)] {
+        for load in loads {
+            eprintln!(
+                "  load side {side} ({}): migrate={} (cache={}), total={}",
+                load.path,
+                fmt_ms(load.migrate_duration),
+                load.cache_status.as_str(),
+                fmt_ms(load.total_load_duration),
+            );
+        }
     }
     for pair in &timings.pairs {
         let ma = pair.model_a.as_deref().unwrap_or("-");

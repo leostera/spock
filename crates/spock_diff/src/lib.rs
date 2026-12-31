@@ -1014,13 +1014,11 @@ fn diff_one_sided(
         if present_is_a { (present_info, absent_info) } else { (absent_info, present_info) };
 
     let t_lower = Instant::now();
-    let loaded = match lower_model(present, Some(model_name)) {
-        Ok(l) => {
-            timing.lower_duration = t_lower.elapsed();
-            l
-        }
+    let lower_res = lower_model(present, Some(model_name));
+    timing.lower_duration = t_lower.elapsed();
+    let loaded = match lower_res {
+        Ok(l) => l,
         Err(err) => {
-            timing.lower_duration = t_lower.elapsed();
             notes.push(format!("failed to load model `{model_name}`: {err}"));
             return error_report(info_a, info_b, notes);
         }
@@ -1059,21 +1057,16 @@ fn diff_one_sided(
         ..Default::default()
     };
     let t_exp = Instant::now();
-    let g = match explore_graph(&loaded.program, &graph_opts) {
-        Ok(g) => {
-            if present_is_a {
-                timing.explore_a_duration = t_exp.elapsed();
-            } else {
-                timing.explore_b_duration = t_exp.elapsed();
-            }
-            g
-        }
+    let explore_res = explore_graph(&loaded.program, &graph_opts);
+    let exp_dur = t_exp.elapsed();
+    if present_is_a {
+        timing.explore_a_duration = exp_dur;
+    } else {
+        timing.explore_b_duration = exp_dur;
+    }
+    let g = match explore_res {
+        Ok(g) => g,
         Err(err) => {
-            if present_is_a {
-                timing.explore_a_duration = t_exp.elapsed();
-            } else {
-                timing.explore_b_duration = t_exp.elapsed();
-            }
             notes.push(format!("error exploring `{model_name}`: {err}"));
             return error_report(info_a, info_b, notes);
         }
@@ -1214,8 +1207,8 @@ pub fn diff_git_with_timings(
             l.timing.path = rel.clone();
             l
         } else {
-            crate::load::LoadedSideWithTiming {
-                side: InspectedSide {
+            crate::load::LoadedSideWithTiming::without_migration(
+                InspectedSide {
                     path: rel.clone(),
                     cfg: None,
                     is_tla: rel.ends_with(".tla"),
@@ -1223,13 +1216,8 @@ pub fn diff_git_with_timings(
                     models: Ok(Vec::new()),
                     source: LoadedSource::Absent,
                 },
-                timing: SideLoadTiming {
-                    path: rel.clone(),
-                    cache_status: MigrationCacheStatus::NotApplicable,
-                    migrate_duration: Duration::ZERO,
-                    total_load_duration: Duration::ZERO,
-                },
-            }
+                Duration::ZERO,
+            )
         };
 
         timings.side_a_loads.push(loaded_a.timing);

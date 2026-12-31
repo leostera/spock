@@ -235,11 +235,30 @@ fn digest_file(path: &Path) -> Option<Digest> {
     Some(Digest::of_bytes(&bytes))
 }
 
+#[derive(Clone, Copy)]
+struct CfgIdentity<'a> {
+    path: &'a str,
+    digest: Digest,
+}
+
+fn resolve_cfg_identity<'a>(
+    norm_cfg: Option<&'a Option<String>>,
+    digest_of: impl FnOnce(&'a str) -> Option<Digest>,
+) -> Option<Option<CfgIdentity<'a>>> {
+    match norm_cfg {
+        None => Some(None),
+        Some(Some(cfg_str)) => {
+            let digest = digest_of(cfg_str.as_str())?;
+            Some(Some(CfgIdentity { path: cfg_str.as_str(), digest }))
+        }
+        Some(None) => None,
+    }
+}
+
 struct DiskIdentity<'a> {
     norm_root: &'a str,
     root_digest: Digest,
-    norm_cfg: Option<&'a str>,
-    cfg_digest: Option<Digest>,
+    cfg: Option<CfgIdentity<'a>>,
     opts: &'a MigrateOptions,
 }
 
@@ -251,10 +270,10 @@ fn verify_disk_manifest(manifest: &DiskManifest, id: &DiskIdentity<'_>) -> bool 
             }
             continue;
         }
-        if let (Some(cfg_p), Some(cfg_d)) = (id.norm_cfg, id.cfg_digest)
-            && entry.path == cfg_p
+        if let Some(cfg) = id.cfg
+            && entry.path == cfg.path
         {
-            if entry.digest != cfg_d {
+            if entry.digest != cfg.digest {
                 return false;
             }
             continue;
@@ -412,8 +431,8 @@ impl MigrateCacheSession {
             build: self.build,
             path: id.norm_root,
             root_digest: id.root_digest,
-            cfg_path: id.norm_cfg,
-            cfg_digest: id.cfg_digest,
+            cfg_path: id.cfg.map(|c| c.path),
+            cfg_digest: id.cfg.map(|c| c.digest),
             opts: MigrateOptsKey::from(id.opts),
         })
     }
@@ -467,29 +486,15 @@ impl MigrateCacheSession {
 
         if let Some(root_str) = norm_root.as_deref()
             && let Some(root_digest) = digest_file(path)
+            && let Some(cfg) =
+                resolve_cfg_identity(norm_cfg.as_ref(), |_| effective_cfg.and_then(digest_file))
         {
-            let (cfg_ok, cfg_str, cfg_digest) = match (effective_cfg, &norm_cfg) {
-                (None, _) => (true, None, None),
-                (Some(cp), Some(Some(cs))) => match digest_file(cp) {
-                    Some(cd) => (true, Some(cs.as_str()), Some(cd)),
-                    None => (false, None, None),
-                },
-                (Some(_), _) => (false, None, None),
-            };
-            if cfg_ok {
-                let id = DiskIdentity {
-                    norm_root: root_str,
-                    root_digest,
-                    norm_cfg: cfg_str,
-                    cfg_digest,
-                    opts,
+            let id = DiskIdentity { norm_root: root_str, root_digest, cfg, opts };
+            if let Some(hit) = self.lookup_disk(&id) {
+                return MigrationOutcome {
+                    result: Ok(hit),
+                    cache_status: MigrationCacheStatus::Hit,
                 };
-                if let Some(hit) = self.lookup_disk(&id) {
-                    return MigrationOutcome {
-                        result: Ok(hit),
-                        cache_status: MigrationCacheStatus::Hit,
-                    };
-                }
             }
         }
 
@@ -499,26 +504,13 @@ impl MigrateCacheSession {
             && !recorder.incomplete
             && let Some(root_str) = norm_root.as_deref()
             && let Some(actual_root_digest) = recorder.files.get(root_str).copied()
+            && let Some(cfg) =
+                resolve_cfg_identity(norm_cfg.as_ref(), |cs| recorder.files.get(cs).copied())
         {
-            let (cfg_ok, cfg_str, actual_cfg_digest) = match &norm_cfg {
-                None => (true, None, None),
-                Some(Some(cs)) => match recorder.files.get(cs).copied() {
-                    Some(cd) => (true, Some(cs.as_str()), Some(cd)),
-                    None => (false, None, None),
-                },
-                Some(None) => (false, None, None),
-            };
-            if cfg_ok {
-                let manifest = recorder.into_manifest();
-                let id = DiskIdentity {
-                    norm_root: root_str,
-                    root_digest: actual_root_digest,
-                    norm_cfg: cfg_str,
-                    cfg_digest: actual_cfg_digest,
-                    opts,
-                };
-                self.store_disk(&id, manifest, res);
-            }
+            let manifest = recorder.into_manifest();
+            let id =
+                DiskIdentity { norm_root: root_str, root_digest: actual_root_digest, cfg, opts };
+            self.store_disk(&id, manifest, res);
         }
 
         MigrationOutcome { result, cache_status: MigrationCacheStatus::Miss }
@@ -596,35 +588,44 @@ impl Drop for MigrateCacheSession {
     }
 }
 
+#[derive(Debug)]
+enum CacheState {
+    Disabled,
+    Unopened(Option<PathBuf>),
+    Ready(MigrateCacheSession),
+    Unavailable,
+}
+
 /// Lazily initialized migration cache session so `.spock <-> .spock` diffs pay zero cache setup
 /// cost (no `BuildId` lookup, no `CacheDir` creation, no `Store` read).
 #[derive(Debug)]
 pub(crate) struct LazyMigrateCache {
-    disabled: bool,
-    cache_dir: Option<PathBuf>,
-    initialized: bool,
-    session: Option<MigrateCacheSession>,
+    state: CacheState,
 }
 
 impl LazyMigrateCache {
     pub(crate) fn new(no_cache: bool, cache_dir: Option<&Path>) -> Self {
-        Self {
-            disabled: no_cache || env_no_cache(),
-            cache_dir: cache_dir.map(PathBuf::from),
-            initialized: false,
-            session: None,
-        }
+        let state = if no_cache || env_no_cache() {
+            CacheState::Disabled
+        } else {
+            CacheState::Unopened(cache_dir.map(PathBuf::from))
+        };
+        Self { state }
     }
 
-    fn session_mut(&mut self) -> Option<&mut MigrateCacheSession> {
-        if self.disabled {
-            return None;
+    fn session_or_status(&mut self) -> Result<&mut MigrateCacheSession, MigrationCacheStatus> {
+        if let CacheState::Unopened(dir) = &mut self.state {
+            let dir = dir.take();
+            self.state = match MigrateCacheSession::open(dir.as_deref()) {
+                Some(sess) => CacheState::Ready(sess),
+                None => CacheState::Unavailable,
+            };
         }
-        if !self.initialized {
-            self.initialized = true;
-            self.session = MigrateCacheSession::open(self.cache_dir.as_deref());
+        match &mut self.state {
+            CacheState::Ready(sess) => Ok(sess),
+            CacheState::Disabled => Err(MigrationCacheStatus::Bypassed),
+            CacheState::Unavailable | CacheState::Unopened(_) => Err(MigrationCacheStatus::Miss),
         }
-        self.session.as_mut()
     }
 
     pub(crate) fn migrate_file(
@@ -633,17 +634,11 @@ impl LazyMigrateCache {
         cfg_path: Option<&Path>,
         opts: &MigrateOptions,
     ) -> MigrationOutcome {
-        if self.disabled {
-            return MigrationOutcome {
+        match self.session_or_status() {
+            Ok(sess) => sess.migrate_file(path, cfg_path, opts),
+            Err(cache_status) => MigrationOutcome {
                 result: spock_migrate::migrate_file(path, cfg_path, opts),
-                cache_status: MigrationCacheStatus::Bypassed,
-            };
-        }
-        match self.session_mut() {
-            Some(sess) => sess.migrate_file(path, cfg_path, opts),
-            None => MigrationOutcome {
-                result: spock_migrate::migrate_file(path, cfg_path, opts),
-                cache_status: MigrationCacheStatus::Miss,
+                cache_status,
             },
         }
     }
@@ -656,17 +651,11 @@ impl LazyMigrateCache {
         cfg_content: Option<&str>,
         opts: &MigrateOptions,
     ) -> MigrationOutcome {
-        if self.disabled {
-            return MigrationOutcome {
+        match self.session_or_status() {
+            Ok(sess) => sess.migrate_git_tla(rev, rel_path, content, cfg_content, opts),
+            Err(cache_status) => MigrationOutcome {
                 result: spock_migrate::migrate_str(content, cfg_content, opts),
-                cache_status: MigrationCacheStatus::Bypassed,
-            };
-        }
-        match self.session_mut() {
-            Some(sess) => sess.migrate_git_tla(rev, rel_path, content, cfg_content, opts),
-            None => MigrationOutcome {
-                result: spock_migrate::migrate_str(content, cfg_content, opts),
-                cache_status: MigrationCacheStatus::Miss,
+                cache_status,
             },
         }
     }
