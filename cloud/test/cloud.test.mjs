@@ -8515,4 +8515,66 @@ test t {
       });
     });
   });
+  it("MCP OAuth discovery: RFC 9728 bearer-only metadata and explicit no-OAuth responses", async () => {
+    await withWorkerModule(async (mod) => {
+      const env = {};
+      const ctx = { waitUntil() {} };
+      for (const app of [mod.publicApp, mod.app]) {
+        for (const path of [
+          "/.well-known/oauth-protected-resource",
+          "/.well-known/oauth-protected-resource/mcp",
+        ]) {
+          const res = await app.fetch(
+            new Request(`https://cloud.spocklang.dev${path}`),
+            env,
+            ctx,
+          );
+          assert.equal(res.status, 200, path);
+          assert.match(res.headers.get("content-type") ?? "", /application\/json/);
+          const body = await res.json();
+          assert.equal(body.resource, "https://cloud.spocklang.dev/mcp");
+          assert.deepEqual(body.bearer_methods_supported, ["header"]);
+          assert.equal("authorization_servers" in body, false);
+        }
+        for (const path of [
+          "/.well-known/oauth-authorization-server",
+          "/.well-known/openid-configuration",
+        ]) {
+          const res = await app.fetch(
+            new Request(`https://cloud.spocklang.dev${path}`),
+            env,
+            ctx,
+          );
+          assert.equal(res.status, 404, path);
+          assert.match(res.headers.get("content-type") ?? "", /application\/json/);
+          const body = await res.json();
+          assert.match(body.error, /does not expose an OAuth authorization server/);
+          assert.match(body.detail, /Authorization: Bearer/);
+        }
+      }
+
+      const unauth = await mod.publicApp.fetch(
+        new Request("https://cloud.spocklang.dev/mcp", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        }),
+        env,
+        ctx,
+      );
+      assert.equal(unauth.status, 401);
+      assert.equal(
+        unauth.headers.get("www-authenticate"),
+        'Bearer realm="spock-cloud", resource_metadata="https://cloud.spocklang.dev/.well-known/oauth-protected-resource"',
+      );
+      const body = await unauth.json();
+      assert.match(body.error, /Authorization: Bearer <token>/);
+      assert.match(body.error, /no OAuth/);
+
+      // The worker routing config must send /.well-known/* to the Worker, not the SPA.
+      const configSrc = readFileSync(resolve(import.meta.dirname, "../cloudflare.config.ts"), "utf8");
+      assert.match(configSrc, /"\/\.well-known\/\*"/);
+    });
+  });
+
 });

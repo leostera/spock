@@ -2078,6 +2078,44 @@ const handleAppError = (err: Error, c: AppContext) => {
   return c.json({ error: "internal server error" }, 500);
 };
 
+// RFC 9728 protected-resource metadata for /mcp. Spock Cloud MCP is a bearer-token
+// endpoint (device tokens minted under Onboard your agent); it does not run an OAuth
+// authorization server, so the metadata advertises bearer auth only and never points
+// clients at a nonexistent authorization server.
+const MCP_PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource";
+const MCP_AUTH_DOC =
+  "Spock Cloud MCP uses Authorization: Bearer <MCP token> (device token), not OAuth. " +
+  "Mint a token in Spock Cloud under Onboard your agent, then connect from mcpfs with " +
+  "API Key / Headers mode (or `mcpfs add spock-cloud https://cloud.spocklang.dev/mcp --auth`).";
+
+function mcpResourceMetadataUrl(requestUrl: string): string {
+  return `${new URL(requestUrl).origin}${MCP_PROTECTED_RESOURCE_PATH}`;
+}
+
+function handleMcpProtectedResourceMetadata(c: AppContext): Response {
+  const origin = new URL(c.req.url).origin;
+  return c.json(
+    {
+      resource: `${origin}/mcp`,
+      resource_name: "Spock Cloud MCP",
+      bearer_methods_supported: ["header"],
+      scopes_supported: [],
+      resource_documentation: `${origin}/`,
+    },
+    200,
+  );
+}
+
+function handleMcpNoOAuthMetadata(c: AppContext): Response {
+  return c.json(
+    {
+      error: "spock-cloud does not expose an OAuth authorization server",
+      detail: MCP_AUTH_DOC,
+    },
+    404,
+  );
+}
+
 // Security headers, CSRF defense on cookie-authenticated mutations, and sanitized JSON 500s.
 app.use("*", securityHeadersMiddleware);
 app.use("*", csrfProtectionMiddleware);
@@ -3682,10 +3720,13 @@ async function handlePublicMcpRequest(c: AppContext): Promise<Response> {
   if (!rawToken) {
     return c.json(
       {
-        error: "missing Authorization: Bearer <token> header; generate an MCP token in Spock Cloud under Onboard your agent",
+        error:
+          "missing Authorization: Bearer <token> header; generate an MCP token in Spock Cloud under Onboard your agent (bearer token auth only, no OAuth)",
       },
       401,
-      { "WWW-Authenticate": 'Bearer realm="spock-cloud"' },
+      {
+        "WWW-Authenticate": `Bearer realm="spock-cloud", resource_metadata="${mcpResourceMetadataUrl(c.req.url)}"`,
+      },
     );
   }
   const storage = openStorage(c.env, (p) => c.executionCtx.waitUntil(p));
@@ -3693,7 +3734,7 @@ async function handlePublicMcpRequest(c: AppContext): Promise<Response> {
   const rec = await storage.lookupDeviceTokenFull(tokenHash);
   if (!rec || rec.revoked) {
     return c.json({ error: "invalid or revoked MCP bearer token" }, 401, {
-      "WWW-Authenticate": 'Bearer realm="spock-cloud", error="invalid_token"',
+      "WWW-Authenticate": `Bearer realm="spock-cloud", error="invalid_token", resource_metadata="${mcpResourceMetadataUrl(c.req.url)}"`,
     });
   }
   const allowedList = Array.isArray(rec.allowedRepos) ? rec.allowedRepos : [];
@@ -4312,6 +4353,14 @@ portalApi.post("/findings/:id/acknowledge", async (c) => {
   });
   return c.json({ finding: updated ?? existing });
 });
+
+// Public OAuth discovery endpoints: /mcp is bearer-token-only, so advertise bearer
+// metadata and answer authorization-server probes with an explicit JSON 404 instead
+// of falling through to the SPA HTML.
+app.get(MCP_PROTECTED_RESOURCE_PATH, handleMcpProtectedResourceMetadata);
+app.get(`${MCP_PROTECTED_RESOURCE_PATH}/mcp`, handleMcpProtectedResourceMetadata);
+app.get("/.well-known/oauth-authorization-server", handleMcpNoOAuthMetadata);
+app.get("/.well-known/openid-configuration", handleMcpNoOAuthMetadata);
 
 // Public health probe (validates credentials when present).
 app.get("/health", async (c) => {
@@ -7754,6 +7803,10 @@ export const publicApp = new Hono<AppEnv>();
 publicApp.use("*", securityHeadersMiddleware);
 publicApp.use("*", csrfProtectionMiddleware);
 publicApp.onError(handleAppError);
+publicApp.get(MCP_PROTECTED_RESOURCE_PATH, handleMcpProtectedResourceMetadata);
+publicApp.get(`${MCP_PROTECTED_RESOURCE_PATH}/mcp`, handleMcpProtectedResourceMetadata);
+publicApp.get("/.well-known/oauth-authorization-server", handleMcpNoOAuthMetadata);
+publicApp.get("/.well-known/openid-configuration", handleMcpNoOAuthMetadata);
 publicApp.get("/health", async (c) => {
   const version = c.env.SPOCK_CLOUD_VERSION ?? DEFAULT_SPOCK_CLOUD_VERSION;
   const authHeader = c.req.header("authorization");

@@ -81,6 +81,7 @@ export default defineConfig(({ mode }) => {
           "/portal/api/*",
           "/mcp",
           "/mcp/*",
+          "/.well-known/*",
           "/webhooks/*",
         ],
       },

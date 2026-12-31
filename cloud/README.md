@@ -30,6 +30,32 @@ mode is an explicit opt-in:
 The implementation lives in `src/network_policy.ts`; the UI checkbox is in
 `web/NewCampaignView.tsx`.
 
+## Connecting agents to MCP (`/mcp`)
+
+`https://cloud.spocklang.dev/mcp` is a Streamable HTTP MCP server authenticated
+with a Spock Cloud device bearer token (`Authorization: Bearer <token>`), minted
+in the web UI under **Onboard your agent** (`POST /api/tokens`). Spock Cloud does
+not run an OAuth authorization server; the login UI uses GitHub OAuth for the
+portal session only.
+
+- `/.well-known/oauth-protected-resource` (and `/mcp` suffix) publishes RFC 9728
+  protected-resource metadata with `bearer_methods_supported: ["header"]` and no
+  `authorization_servers`.
+- `/.well-known/oauth-authorization-server` and `/.well-known/openid-configuration`
+  return an explicit JSON `404` instead of the SPA HTML.
+- Unauthenticated `/mcp` responses return `401` with
+  `WWW-Authenticate: Bearer realm="spock-cloud", resource_metadata="https://cloud.spocklang.dev/.well-known/oauth-protected-resource"`.
+
+In mcpfs, add the connection in **API Key / Headers** mode (the OAuth mode will
+not work because there is no OAuth AS), or from the CLI:
+
+```sh
+mcpfs add spock-cloud https://cloud.spocklang.dev/mcp --auth
+# or non-interactively:
+printf 'Authorization=Bearer %s\n' "$SPOCK_MCP_TOKEN" | \
+  mcpfs add spock-cloud https://cloud.spocklang.dev/mcp --header-stdin
+```
+
 ## Checks
 
 Run from `cloud/`:
