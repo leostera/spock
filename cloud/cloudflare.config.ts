@@ -14,6 +14,8 @@ const WORKER_NAME = process.env.SPOCK_WORKER_NAME?.trim() || "spock-cloud";
 const PORTAL_ONLY = process.env.SPOCK_PORTAL_ONLY === "1" || process.env.SPOCK_PORTAL_ONLY === "true";
 const NO_CONTAINERS = process.env.SPOCK_NO_CONTAINERS === "1" || process.env.SPOCK_NO_CONTAINERS === "true";
 const R2_BUCKET_NAME = process.env.SPOCK_R2_BUCKET?.trim() || "spock-cloud-snapshots";
+const CAMPAIGN_LOGS_BUCKET_NAME =
+  process.env.SPOCK_CAMPAIGN_LOGS_BUCKET?.trim() || "spock-campaign-logs";
 const ARTIFACTS_NAMESPACE = process.env.SPOCK_ARTIFACTS_NAMESPACE?.trim() ?? "spock-findings";
 const RUNNER_CONTAINER_NAME =
   process.env.SPOCK_RUNNER_CONTAINER_NAME?.trim() ||
@@ -107,6 +109,7 @@ export default defineConfig(({ mode }) => {
         AI: bindings.ai(),
         LOADER: bindings.workerLoader(),
         SNAPSHOTS: bindings.r2({ name: R2_BUCKET_NAME }),
+        CAMPAIGN_LOGS: bindings.r2({ name: CAMPAIGN_LOGS_BUCKET_NAME }),
         ...(ARTIFACTS_NAMESPACE && ARTIFACTS_NAMESPACE !== "none"
           ? { FINDING_REPOS: bindings.artifacts({ namespace: ARTIFACTS_NAMESPACE }) }
           : {}),

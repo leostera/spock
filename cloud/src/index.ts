@@ -85,6 +85,16 @@ import {
   sanitizeCampaignLogMessageForUser,
   sanitizeCampaignSummaryForUser,
 } from "./campaign_agent.ts";
+import {
+  type CampaignLogsBucket,
+  campaignArchiveIdentity,
+  campaignArchiveKeys,
+  listCampaignArchiveObjects,
+  readCampaignArchiveManifest,
+  readCampaignArchiveObject,
+  readCampaignLogsFromArchive,
+  resolveCampaignArchiveObjectKey,
+} from "./campaign_log_archive.ts";
 import { type CloudEvent, EventHub } from "./events.ts";
 import {
   handleMcpRequest,
@@ -293,6 +303,7 @@ export interface Env extends KeystoneServiceEnv, AuthEnv {
   AI?: AiBindingLike;
   LOADER?: WorkerLoaderBindingLike;
   SNAPSHOTS?: R2Bucket;
+  CAMPAIGN_LOGS?: R2Bucket;
   FINDING_REPOS?: ArtifactsBindingLike;
   SPOCK_RUNNER?: DurableObjectNamespace<SpockRunner>;
   VERIFIER_SANDBOX?: DurableObjectNamespace<VerifierSandbox>;
@@ -1296,6 +1307,12 @@ export class CampaignAgent extends DurableObject<Env> {
         recordInferenceCooldown: async (untilMs, reason) => {
           await storage.recordAiCooldown(untilMs, reason);
         },
+      },
+      undefined,
+      {
+        archiveBucket: (env.CAMPAIGN_LOGS ?? env.SNAPSHOTS) as unknown as
+          | CampaignLogsBucket
+          | undefined,
       },
     );
   }
@@ -4031,7 +4048,10 @@ async function handlePublicMcpRequest(c: AppContext): Promise<Response> {
         enforceTierForUser: { githubUserId: ghUserId, login: rec.user },
       }),
     getCampaignStatus: (id) => getCampaignStatusService(c.env, storage, id),
-    getCampaignLogs: (id, limit, afterSeq) => getCampaignLogsService(c.env, id, limit, afterSeq),
+    getCampaignLogs: async (id, limit, afterSeq, opts) => {
+      const camp = await storage.getCampaign(id);
+      return getCampaignLogsService(c.env, id, limit, afterSeq, camp, opts);
+    },
     submitFinding: (input) => submitFindingService(c.env, storage, identity, publish, input),
     verifyFinding: (id, opts) => verifyFindingService(c.env, storage, publish, id, opts ?? {}),
     publishFinding: async (id, opts) => {
@@ -4290,11 +4310,9 @@ portalApi.get("/campaigns/:id", async (c) => {
   let agentState: Record<string, unknown> | null = null;
   let logs: Array<Record<string, unknown>> = [];
   if (c.env.CAMPAIGN_AGENT) {
-    const stub = c.env.CAMPAIGN_AGENT.getByName(id);
-    const [statusResp, logsResp] = await Promise.all([
-      stub.fetch("http://campaign/status").catch(() => null),
-      stub.fetch("http://campaign/logs?limit=150").catch(() => null),
-    ]);
+    const statusResp = await c.env.CAMPAIGN_AGENT.getByName(id)
+      .fetch("http://campaign/status")
+      .catch(() => null);
     if (statusResp?.ok) {
       const s = (await statusResp.json().catch(() => null)) as {
         state?: Record<string, unknown>;
@@ -4322,32 +4340,28 @@ portalApi.get("/campaigns/:id", async (c) => {
         };
       }
     }
-    if (logsResp?.ok) {
-      const l = (await logsResp.json().catch(() => null)) as {
-        logs?: Array<Record<string, unknown>>;
-      } | null;
-      const rawLogs = Array.isArray(l?.logs) ? l.logs : [];
-      logs = rawLogs.map((entry) => ({
-        seq: entry.seq,
-        ts: entry.ts,
-        level: entry.level,
-        kind: entry.kind,
-        tool: entry.tool,
-        message:
-          !isAdmin && typeof entry.message === "string"
-            ? sanitizeCampaignLogMessageForUser(entry.message)
-            : entry.message,
-        summary:
-          !isAdmin && typeof entry.summary === "string"
-            ? sanitizeCampaignSummaryForUser(entry.summary)
-            : entry.summary,
-        text:
-          !isAdmin && typeof entry.text === "string"
-            ? sanitizeCampaignLogMessageForUser(entry.text)
-            : entry.text,
-      }));
-    }
   }
+  const logsOut = await getCampaignLogsService(c.env, id, 150, 0, campaign);
+  const rawLogs = logsOut.logs as unknown as Array<Record<string, unknown>>;
+  logs = rawLogs.map((entry) => ({
+    seq: entry.seq,
+    ts: entry.ts,
+    level: entry.level,
+    kind: entry.kind,
+    tool: entry.tool,
+    message:
+      !isAdmin && typeof entry.message === "string"
+        ? sanitizeCampaignLogMessageForUser(entry.message)
+        : entry.message,
+    summary:
+      !isAdmin && typeof entry.summary === "string"
+        ? sanitizeCampaignSummaryForUser(entry.summary)
+        : entry.summary,
+    text:
+      !isAdmin && typeof entry.text === "string"
+        ? sanitizeCampaignLogMessageForUser(entry.text)
+        : entry.text,
+  }));
 
   return c.json({
     campaign: {
@@ -6250,26 +6264,19 @@ async function handleGetCampaign(c: AppContext) {
   if (!campaign) return c.json({ error: "campaign not found" }, 404);
   const findings = await c.get("storage").listFindings({ campaignId: id, limit: 100 });
   let agent: CampaignAgentState | null = null;
-  let logs: CampaignLogEntry[] = [];
   if (c.env.CAMPAIGN_AGENT) {
-    const stub = c.env.CAMPAIGN_AGENT.getByName(id);
-    const [statusResp, logsResp] = await Promise.all([
-      stub.fetch("http://campaign/status").catch(() => null),
-      stub.fetch("http://campaign/logs?limit=150").catch(() => null),
-    ]);
+    const statusResp = await c.env.CAMPAIGN_AGENT.getByName(id)
+      .fetch("http://campaign/status")
+      .catch(() => null);
     if (statusResp?.ok) {
       const s = (await statusResp.json().catch(() => null)) as {
         state?: CampaignAgentState;
       } | null;
       agent = s?.state ?? null;
     }
-    if (logsResp?.ok) {
-      const l = (await logsResp.json().catch(() => null)) as {
-        logs?: CampaignLogEntry[];
-      } | null;
-      logs = Array.isArray(l?.logs) ? l.logs : [];
-    }
   }
+  const logsOut = await getCampaignLogsService(c.env, id, 150, 0, campaign);
+  const logs = logsOut.logs;
   return c.json({ campaign, findings, agent, logs });
 }
 async function handlePatchCampaign(c: AppContext) {
@@ -6412,6 +6419,7 @@ export async function startCampaignService(
       maxIterations: opts.maxIterations ?? defaults.maxIterations,
       initialDelayMs,
       ...(campaign.notes ? { notes: campaign.notes } : {}),
+      user: campaign.user,
       startedBy: campaign.startedBy ?? campaign.user,
       attributedTo: campaign.attributedTo ?? campaign.startedBy ?? campaign.user,
       ...(opts.nodeOwnerKey ? { nodeOwnerKey: opts.nodeOwnerKey } : {}),
@@ -6552,13 +6560,86 @@ async function getCampaignStatusService(
   return { campaign: campaign as unknown as Record<string, unknown>, state, findings };
 }
 
-async function getCampaignLogsService(
+type CampaignLogsReadOpts = {
+  includeArchive?: boolean;
+  object?: string;
+};
+
+function campaignLogsArchiveBucket(env: Env): CampaignLogsBucket | null {
+  const bucket = env.CAMPAIGN_LOGS ?? env.SNAPSHOTS;
+  return bucket ? (bucket as unknown as CampaignLogsBucket) : null;
+}
+
+function archiveIdentityForCampaign(campaign: CampaignRecord) {
+  return campaignArchiveIdentity({
+    campaignId: campaign.id,
+    user: campaign.user,
+    startedBy: campaign.startedBy,
+    attributedTo: campaign.attributedTo,
+    repo: campaign.repo,
+  });
+}
+
+function canReadCampaignLogs(
+  identity: AuthIdentity | undefined,
+  campaign: CampaignRecord,
+): boolean {
+  if (!identity) return false;
+  if (identity.scope !== "user" || identity.isAdmin === true) return true;
+  const allowed = new Set((identity.allowedRepos ?? []).map((r) => r.trim().toLowerCase()));
+  if (allowed.has(campaign.repo.trim().toLowerCase())) return true;
+  return campaign.user === identity.user;
+}
+
+export async function getCampaignLogsService(
   env: Env,
   campaignId: string,
   limit = 150,
   afterSeq = 0,
-): Promise<{ logs: CampaignLogEntry[] }> {
-  if (!env.CAMPAIGN_AGENT) return { logs: [] };
+  campaign?: CampaignRecord | null,
+  opts?: CampaignLogsReadOpts,
+): Promise<Record<string, unknown> & { logs: CampaignLogEntry[] }> {
+  const bucket = campaignLogsArchiveBucket(env);
+  const identity = campaign ? archiveIdentityForCampaign(campaign) : null;
+  if (bucket && identity) {
+    try {
+      if (opts?.object) {
+        const obj = await readCampaignArchiveObject(bucket, identity, opts.object);
+        return {
+          logs: [],
+          source: "r2",
+          ...(obj
+            ? { object: obj }
+            : { object: null, error: `archive object not found: ${opts.object}` }),
+        };
+      }
+      const archived = await readCampaignLogsFromArchive(bucket, identity, limit, afterSeq);
+      if (archived) {
+        const extra: Record<string, unknown> = {};
+        if (opts?.includeArchive) {
+          const [manifest, objects] = await Promise.all([
+            readCampaignArchiveManifest(bucket, identity),
+            listCampaignArchiveObjects(bucket, identity),
+          ]);
+          extra.archive = {
+            prefix: campaignArchiveKeys(identity).prefix,
+            manifest,
+            objects,
+            download_url_template: `/v1/campaigns/${encodeURIComponent(campaignId)}/logs/download?object=<relative_key>`,
+          };
+        }
+        return {
+          logs: archived.logs,
+          source: archived.source,
+          ...(archived.manifest ? { manifest: archived.manifest } : {}),
+          ...extra,
+        };
+      }
+    } catch {
+      // Fall back to live DO logs below.
+    }
+  }
+  if (!env.CAMPAIGN_AGENT) return { logs: [], source: "none" };
   const qs = new URLSearchParams({
     limit: String(Math.min(400, Math.max(1, limit))),
   });
@@ -6566,8 +6647,9 @@ async function getCampaignLogsService(
   const res = await env.CAMPAIGN_AGENT.getByName(campaignId).fetch(
     `http://campaign/logs?${qs.toString()}`,
   );
-  if (!res.ok) return { logs: [] };
-  return (await res.json()) as { logs: CampaignLogEntry[] };
+  if (!res.ok) return { logs: [], source: "none" };
+  const live = (await res.json()) as { logs?: CampaignLogEntry[] };
+  return { logs: Array.isArray(live.logs) ? live.logs : [], source: "live" };
 }
 
 async function handleStartCampaign(c: AppContext) {
@@ -6670,10 +6752,84 @@ async function handleGetCampaignStatus(c: AppContext) {
 
 async function handleGetCampaignLogs(c: AppContext) {
   const id = c.req.param("id") ?? "";
+  const storage = c.get("storage");
+  const campaign = await storage.getCampaign(id);
+  if (!campaign) return c.json({ error: "campaign not found" }, 404);
+  if (!canReadCampaignLogs(c.get("identity"), campaign)) {
+    return c.json({ error: "campaign not found" }, 404);
+  }
   const limit = Math.min(400, Math.max(1, Number(c.req.query("limit") ?? "150") || 150));
   const afterSeq = Math.max(0, Number(c.req.query("after_seq") ?? "0") || 0);
-  const out = await getCampaignLogsService(c.env, id, limit, afterSeq);
+  const includeArchive =
+    c.req.query("include_archive") === "1" || c.req.query("include_archive") === "true";
+  const out = await getCampaignLogsService(c.env, id, limit, afterSeq, campaign, {
+    includeArchive,
+  });
   return c.json(out);
+}
+
+async function handleGetCampaignArchive(c: AppContext) {
+  const id = c.req.param("id") ?? "";
+  const storage = c.get("storage");
+  const campaign = await storage.getCampaign(id);
+  if (!campaign) return c.json({ error: "campaign not found" }, 404);
+  if (!canReadCampaignLogs(c.get("identity"), campaign)) {
+    return c.json({ error: "campaign not found" }, 404);
+  }
+  const identity = archiveIdentityForCampaign(campaign);
+  const keys = campaignArchiveKeys(identity);
+  const bucket = campaignLogsArchiveBucket(c.env);
+  if (!bucket) {
+    return c.json({
+      campaign_id: id,
+      source: "none",
+      prefix: keys.prefix,
+      manifest: null,
+      objects: [],
+    });
+  }
+  const [manifest, objects] = await Promise.all([
+    readCampaignArchiveManifest(bucket, identity),
+    listCampaignArchiveObjects(bucket, identity),
+  ]);
+  return c.json({
+    campaign_id: id,
+    source: manifest ? "r2" : "none",
+    prefix: keys.prefix,
+    manifest,
+    objects,
+    download_url_template: `/v1/campaigns/${encodeURIComponent(id)}/logs/download?object=<relative_key>`,
+  });
+}
+
+async function handleDownloadCampaignArchiveObject(c: AppContext) {
+  const id = c.req.param("id") ?? "";
+  const storage = c.get("storage");
+  const campaign = await storage.getCampaign(id);
+  if (!campaign) return c.json({ error: "campaign not found" }, 404);
+  if (!canReadCampaignLogs(c.get("identity"), campaign)) {
+    return c.json({ error: "campaign not found" }, 404);
+  }
+  const relative = c.req.query("object") ?? "log.jsonl";
+  const identity = archiveIdentityForCampaign(campaign);
+  const key = resolveCampaignArchiveObjectKey(identity, relative);
+  if (!key) return c.json({ error: "invalid archive object" }, 400);
+  const bucket = campaignLogsArchiveBucket(c.env);
+  if (!bucket) return c.json({ error: "campaign log archive is not configured" }, 404);
+  const obj = await bucket.get(key).catch(() => null);
+  if (!obj) return c.json({ error: "archive object not found" }, 404);
+  const contentType = relative.endsWith(".jsonl")
+    ? "application/x-ndjson"
+    : relative.endsWith(".json")
+      ? "application/json"
+      : "text/plain; charset=utf-8";
+  const filename = `${id}-${relative.replace(/[^A-Za-z0-9._-]/g, "_")}`;
+  const headers = new Headers({
+    "content-type": contentType,
+    "content-disposition": `attachment; filename="${filename}"`,
+  });
+  const body = obj.body ?? (await obj.text());
+  return new Response(body, { status: 200, headers });
 }
 
 app.get("/v1/campaigns", handleListCampaigns);
@@ -6685,6 +6841,8 @@ app.post("/v1/campaigns/:id/pause", makeCampaignControlHandler("pause"));
 app.post("/v1/campaigns/:id/resume", makeCampaignControlHandler("resume"));
 app.post("/v1/campaigns/:id/stop", makeCampaignControlHandler("stop"));
 app.get("/v1/campaigns/:id/status", handleGetCampaignStatus);
+app.get("/v1/campaigns/:id/logs/archive", handleGetCampaignArchive);
+app.get("/v1/campaigns/:id/logs/download", handleDownloadCampaignArchiveObject);
 app.get("/v1/campaigns/:id/logs", handleGetCampaignLogs);
 app.get("/api/campaigns", handleListCampaigns);
 app.post("/api/campaigns", handleCreateCampaign);
@@ -6695,6 +6853,8 @@ app.post("/api/campaigns/:id/pause", makeCampaignControlHandler("pause"));
 app.post("/api/campaigns/:id/resume", makeCampaignControlHandler("resume"));
 app.post("/api/campaigns/:id/stop", makeCampaignControlHandler("stop"));
 app.get("/api/campaigns/:id/status", handleGetCampaignStatus);
+app.get("/api/campaigns/:id/logs/archive", handleGetCampaignArchive);
+app.get("/api/campaigns/:id/logs/download", handleDownloadCampaignArchiveObject);
 app.get("/api/campaigns/:id/logs", handleGetCampaignLogs);
 
 // Findings REST routes (`/v1/findings*` + `/api/findings*`)
@@ -7349,7 +7509,10 @@ app.all("/mcp", async (c) => {
     controlCampaign: (id, action, reason) =>
       controlCampaignService(c.env, storage, publish, id, action, reason),
     getCampaignStatus: (id) => getCampaignStatusService(c.env, storage, id),
-    getCampaignLogs: (id, limit, afterSeq) => getCampaignLogsService(c.env, id, limit, afterSeq),
+    getCampaignLogs: async (id, limit, afterSeq, opts) => {
+      const camp = await storage.getCampaign(id);
+      return getCampaignLogsService(c.env, id, limit, afterSeq, camp, opts);
+    },
     runInlineCommand: async (kind, input) => {
       const reqBody =
         kind === "check"
@@ -8075,6 +8238,8 @@ portalApi.post(
 );
 portalApi.patch("/campaigns/:id", withPortalAdmin(handlePatchCampaign));
 portalApi.get("/campaigns/:id/status", withPortalAdmin(handleGetCampaignStatus));
+portalApi.get("/campaigns/:id/logs/archive", withPortalAdmin(handleGetCampaignArchive));
+portalApi.get("/campaigns/:id/logs/download", withPortalAdmin(handleDownloadCampaignArchiveObject));
 portalApi.get("/campaigns/:id/logs", withPortalAdmin(handleGetCampaignLogs));
 portalApi.post("/repos/vet", withPortalAdmin(handleVetRepo));
 portalApi.get("/findings", withPortalAdmin(handleListFindings));
@@ -8377,6 +8542,23 @@ publicApp.all("/v1/*", async (c) => {
       !USER_VISIBLE_FINDING_STATUSES.has(existing.status)
     ) {
       return c.json({ error: "finding not found" }, 404);
+    }
+    return app.fetch(c.req.raw, c.env, c.executionCtx);
+  }
+
+  // Tenant-scoped campaign log reads (including archived objects/downloads): only campaigns
+  // whose repository is in the token's allowlist (or owned by the caller) are visible.
+  const campaignLogsMatch =
+    /^\/v1\/campaigns\/([^/]+)\/logs(?:\/(archive|download))?$/.exec(pathname);
+  if (method === "GET" && campaignLogsMatch) {
+    const campId = safeDecode(campaignLogsMatch[1]);
+    if (!campId) return c.json({ error: "invalid campaign id" }, 400);
+    const camp = await storage.getCampaign(campId);
+    if (
+      !camp ||
+      (!allowedRepos.has(camp.repo.trim().toLowerCase()) && camp.user !== tokenRec.user)
+    ) {
+      return c.json({ error: "campaign not found" }, 404);
     }
     return app.fetch(c.req.raw, c.env, c.executionCtx);
   }

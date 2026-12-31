@@ -153,6 +153,7 @@ export interface McpHandlerDeps {
     campaignId: string,
     limit?: number,
     afterSeq?: number,
+    opts?: { includeArchive?: boolean; object?: string },
   ) => Promise<Record<string, unknown>>;
 }
 
@@ -357,13 +358,24 @@ export const MCP_TOOLS = [
   },
   {
     name: "spock_cloud_campaign_logs",
-    description: "Fetch recent structured autonomous CampaignAgent logs (tool calls, reasoning, verifications).",
+    description:
+      "Fetch structured autonomous CampaignAgent logs from the durable R2 session archive (falling back to live DO logs), with optional archive object listing/download.",
     inputSchema: {
       type: "object",
       properties: {
         campaign_id: { type: "string" },
         limit: { type: "integer", minimum: 1, maximum: 400, default: 100 },
         after_seq: { type: "integer", minimum: 0, default: 0 },
+        include_archive: {
+          type: "boolean",
+          description: "Include the R2 manifest, archived object list, and download URL template.",
+          default: false,
+        },
+        archive_object: {
+          type: "string",
+          description:
+            "Optional archive object to fetch inline (manifest.json, log.jsonl, logs.json, events/..., iterations/..., blobs/...).",
+        },
       },
       required: ["campaign_id"],
       additionalProperties: false,
@@ -1254,7 +1266,13 @@ export async function handleMcpRequest(request: Request, deps: McpHandlerDeps): 
         }
         const limit = Math.min(400, Math.max(1, Number(args.limit ?? 100) || 100));
         const afterSeq = Math.max(0, Number(args.after_seq ?? 0) || 0);
-        const out = await deps.getCampaignLogs(campaignId, limit, afterSeq);
+        const includeArchive = args.include_archive === true;
+        const archiveObject =
+          typeof args.archive_object === "string" ? args.archive_object.trim() : "";
+        const out = await deps.getCampaignLogs(campaignId, limit, afterSeq, {
+          ...(includeArchive ? { includeArchive: true } : {}),
+          ...(archiveObject ? { object: archiveObject } : {}),
+        });
         if (scope === "user" && out && typeof out === "object") {
           const rec = out as Record<string, unknown>;
           if (Array.isArray(rec.logs)) {

@@ -30,6 +30,63 @@ mode is an explicit opt-in:
 The implementation lives in `src/network_policy.ts`; the UI checkbox is in
 `web/NewCampaignView.tsx`.
 
+## Durable campaign session logs (R2)
+
+Every autonomous campaign session is archived durably to the dedicated R2
+bucket `spock-campaign-logs` (binding `CAMPAIGN_LOGS`, configurable via
+`SPOCK_CAMPAIGN_LOGS_BUCKET`). The `CampaignAgent` Durable Object writes
+directly to R2 through the binding (containers never need R2 credentials).
+Writes are best-effort: an R2 outage is logged/ignored and never crashes,
+pauses, or delays a campaign. If the binding is absent (local/dev), archival
+is a no-op; if only `SNAPSHOTS` is bound, the archive falls back to it under the
+`campaigns/` prefix.
+
+Key layout (stable per campaign):
+
+```text
+campaigns/<user>/<owner>/<repo>/<campaign-id>/events/<seq>.json        incremental append-only events
+campaigns/<user>/<owner>/<repo>/<campaign-id>/iterations/iter-000001.json  per-iteration transcript summary
+campaigns/<user>/<owner>/<repo>/<campaign-id>/blobs/<seq>-<tool>.json   full large tool outputs
+campaigns/<user>/<owner>/<repo>/<campaign-id>/logs.json                 full structured log entries
+campaigns/<user>/<owner>/<repo>/<campaign-id>/log.jsonl                 final consolidated transcript (one JSON event per line)
+campaigns/<user>/<owner>/<repo>/<campaign-id>/manifest.json             final session manifest
+```
+
+Events include the initial system/user prompt (`session_start`), each
+assistant message (content, reasoning/thinking when the model returns it, full
+tool-call inputs, token usage), each tool result (with per-result truncation at
+24,000 characters and a marker pointing at the full `blobs/` object when
+larger), structured log lines, errors, and status/budget transitions. The final
+manifest records campaign id, user, repo, base commit, model, start/end
+timestamps, iteration count, token usage/spend, outcome/status, summary, and
+finding ids. Archived objects are written incrementally (per event/iteration)
+so a crash or cap still leaves a recoverable session log; `log.jsonl`,
+`logs.json`, and `manifest.json` are consolidated when the campaign reaches a
+terminal status.
+
+Retrieval:
+
+- MCP `spock_cloud_campaign_logs` reads the R2 archive (falling back to live DO
+  logs when no archive exists yet). Pass `include_archive: true` for the
+  manifest/object listing/download URL template, and `archive_object` to fetch
+  a specific object inline.
+- REST `GET /v1/campaigns/:id/logs` (and `/api/campaigns/:id/logs`) keeps the
+  existing `{ logs }` response and adds `source` (`r2`/`live`) and `manifest`;
+  `?include_archive=1` adds the archive manifest/object list.
+- REST `GET /v1/campaigns/:id/logs/archive` lists archived objects;
+  `GET /v1/campaigns/:id/logs/download?object=<relative_key>` downloads an
+  archived object (`log.jsonl`, `manifest.json`, `logs.json`, `events/...`,
+  `iterations/...`, `blobs/...`). The portal admin routes
+  `/api/campaigns/:id/logs/{archive,download}` are also available.
+- All campaign log reads are ownership-gated: operator/admin callers can read
+  any campaign; user-scoped callers can read only campaigns for repositories in
+  their allowlist (or campaigns they own).
+
+Retention: campaign logs are kept durably with no automatic expiry by default.
+No R2 lifecycle/expiration rule is configured on `spock-campaign-logs`; the
+existing artifact GC cron only sweeps `artifacts/*` in the `SNAPSHOTS` bucket,
+never `campaigns/*`.
+
 ## Connecting agents to MCP (`/mcp`)
 
 `https://cloud.spocklang.dev/mcp` is a Streamable HTTP MCP server authenticated

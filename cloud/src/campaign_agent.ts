@@ -14,6 +14,11 @@
 //   caps are enforced in Durable Object state before every LLM turn and `alarm()`.
 
 import { exploreRunCmdMaxTimeoutSec } from "./network_policy.ts";
+import {
+  CampaignLogArchiver,
+  type CampaignArchiveState,
+  type CampaignLogsBucket,
+} from "./campaign_log_archive.ts";
 import type { CampaignStatus, FindingSeverity, ReasoningEffort } from "./storage.ts";
 
 /**
@@ -156,6 +161,7 @@ export interface CampaignAgentState {
   readonly topP: number | null;
   readonly maxTokens: number;
   readonly notes?: string;
+  readonly user?: string;
   readonly startedBy?: string;
   readonly attributedTo?: string;
   readonly nodeOwnerKey?: string;
@@ -183,6 +189,7 @@ export interface CampaignAgentState {
   readonly obligationsProved?: number;
   readonly findingsSubmitted: number;
   readonly findingsVerified: number;
+  readonly findingIds?: readonly string[];
   readonly lastError?: string;
   readonly summary?: string;
 }
@@ -207,6 +214,7 @@ export interface CampaignStartInput {
   readonly maxIterations?: number;
   readonly initialDelayMs?: number;
   readonly notes?: string;
+  readonly user?: string;
   readonly startedBy?: string;
   readonly attributedTo?: string;
   readonly nodeOwnerKey?: string;
@@ -825,6 +833,7 @@ export function buildCampaignSystemPrompt(state: CampaignAgentState): string {
 
 interface NormalizedLlmTurn {
   readonly content: string | null;
+  readonly reasoning?: string | null;
   readonly toolCalls: ReadonlyArray<{
     readonly id: string;
     readonly name: string;
@@ -832,6 +841,18 @@ interface NormalizedLlmTurn {
   }>;
   readonly inputTokens: number;
   readonly outputTokens: number;
+}
+
+function extractReasoningText(value: Record<string, unknown>): string | null {
+  for (const key of ["reasoning_content", "reasoning", "thinking"]) {
+    const v = value[key];
+    if (typeof v === "string" && v.trim()) return v;
+    if (v && typeof v === "object") {
+      const text = (v as Record<string, unknown>).text ?? (v as Record<string, unknown>).content;
+      if (typeof text === "string" && text.trim()) return text;
+    }
+  }
+  return null;
 }
 
 /** Normalize both OpenAI-compatible AI Gateway responses and Workers AI responses. */
@@ -857,6 +878,10 @@ export function normalizeAiResponse(raw: unknown): NormalizedLlmTurn {
       unknown
     >;
     const content = typeof msg.content === "string" ? msg.content : null;
+    const reasoning =
+      extractReasoningText(msg) ??
+      extractReasoningText(first as Record<string, unknown>) ??
+      extractReasoningText(obj);
     const toolCalls: Array<{ id: string; name: string; argumentsRaw: string }> = [];
     if (Array.isArray(msg.tool_calls)) {
       for (let i = 0; i < msg.tool_calls.length; i++) {
@@ -879,11 +904,12 @@ export function normalizeAiResponse(raw: unknown): NormalizedLlmTurn {
         }
       }
     }
-    return { content, toolCalls, inputTokens, outputTokens };
+    return { content, reasoning, toolCalls, inputTokens, outputTokens };
   }
 
   // Workers AI native shape: `{ response, tool_calls }`
   const content = typeof obj.response === "string" ? obj.response : null;
+  const reasoning = extractReasoningText(obj);
   const toolCalls: Array<{ id: string; name: string; argumentsRaw: string }> = [];
   if (Array.isArray(obj.tool_calls)) {
     for (let i = 0; i < obj.tool_calls.length; i++) {
@@ -902,7 +928,7 @@ export function normalizeAiResponse(raw: unknown): NormalizedLlmTurn {
       }
     }
   }
-  return { content, toolCalls, inputTokens, outputTokens };
+  return { content, reasoning, toolCalls, inputTokens, outputTokens };
 }
 
 export function compactMessages(
@@ -1042,11 +1068,21 @@ export function normalizeCampaignCommand(cmd: string): string {
   return cmd.trim().replace(/\s+/g, " ").slice(0, 160);
 }
 
+function isTerminalCampaignStatus(status: string): boolean {
+  return (
+    status === "completed" ||
+    status === "budget_exhausted" ||
+    status === "time_expired" ||
+    status === "cancelled"
+  );
+}
+
 export class CampaignAgentCore {
   private readonly storage: CampaignAlarmStorage;
   private readonly ai: AiBindingLike;
   private readonly tools: CampaignToolExecutor;
   private readonly now: () => number;
+  private readonly archive: CampaignLogArchiver;
   private turnInFlight = false;
 
   constructor(
@@ -1054,11 +1090,21 @@ export class CampaignAgentCore {
     ai: AiBindingLike,
     tools: CampaignToolExecutor,
     now: () => number = () => Date.now(),
+    opts?: { archiveBucket?: CampaignLogsBucket | null },
   ) {
     this.storage = storage;
     this.ai = ai;
     this.tools = tools;
     this.now = now;
+    this.archive = new CampaignLogArchiver({
+      bucket: opts?.archiveBucket ?? null,
+      storage,
+      now,
+    });
+  }
+
+  private configureArchive(state: CampaignAgentState): void {
+    this.archive.configure(state as CampaignArchiveState);
   }
 
   async getState(): Promise<CampaignAgentState | null> {
@@ -1087,11 +1133,15 @@ export class CampaignAgentCore {
     };
     const next = [...logs.slice(-(MAX_STORED_LOGS - 1)), entry];
     await this.storage.put("logs", next);
+    await this.archive.appendLog(entry);
     this.tools.publishLog?.(campaignId, entry);
   }
 
   private async saveState(state: CampaignAgentState): Promise<CampaignAgentState> {
     await this.storage.put("state", state);
+    if (isTerminalCampaignStatus(state.status)) {
+      await this.archive.finalize(state as CampaignArchiveState);
+    }
     await this.tools.syncCampaignRecord(state).catch(() => undefined);
     return state;
   }
@@ -1104,6 +1154,8 @@ export class CampaignAgentCore {
     candidate: CampaignAgentState,
     scheduleAlarmAt: number | null,
   ): Promise<CampaignAgentState> {
+    this.configureArchive(candidate);
+    await this.archive.finishIteration(candidate as CampaignArchiveState);
     const persisted = await this.getState();
     if (persisted && (persisted.status === "paused" || persisted.status === "cancelled")) {
       await this.storage.deleteAlarm();
@@ -1128,6 +1180,13 @@ export class CampaignAgentCore {
         ...(obligationsProved > 0 ? { obligationsProved } : {}),
         findingsSubmitted: Math.max(persisted.findingsSubmitted, candidate.findingsSubmitted),
         findingsVerified: Math.max(persisted.findingsVerified, candidate.findingsVerified),
+        ...(persisted.findingIds || candidate.findingIds
+          ? {
+              findingIds: Array.from(
+                new Set([...(persisted.findingIds ?? []), ...(candidate.findingIds ?? [])]),
+              ),
+            }
+          : {}),
         updatedAt: Math.max(persisted.updatedAt, candidate.updatedAt),
       };
       return this.saveState(merged);
@@ -1136,6 +1195,15 @@ export class CampaignAgentCore {
       ...candidate,
       pausedDurationMs: Math.max(persisted?.pausedDurationMs ?? 0, candidate.pausedDurationMs ?? 0),
     };
+    if (
+      candidate.status !== persisted?.status &&
+      (candidate.status !== "running" || isTerminalCampaignStatus(candidate.status))
+    ) {
+      await this.archive.recordStatus(
+        mergedRunning as CampaignArchiveState,
+        persisted?.status ? `${persisted.status} -> ${candidate.status}` : candidate.status,
+      );
+    }
     const saved = await this.saveState(mergedRunning);
     if (saved.status === "running") {
       await this.storage.setAlarm(scheduleAlarmAt ?? this.now() + STEP_ALARM_DELAY_MS);
@@ -1168,6 +1236,7 @@ export class CampaignAgentCore {
       topP: input.topP ?? null,
       maxTokens: Math.min(1_000_000, Math.max(256, input.maxTokens ?? DEFAULT_MAX_TOKENS)),
       ...(input.notes ? { notes: input.notes } : {}),
+      ...(input.user ? { user: input.user } : {}),
       ...(input.startedBy ? { startedBy: input.startedBy } : {}),
       ...(input.attributedTo ? { attributedTo: input.attributedTo } : {}),
       ...(input.nodeOwnerKey ? { nodeOwnerKey: input.nodeOwnerKey } : {}),
@@ -1219,6 +1288,8 @@ export class CampaignAgentCore {
       actionsSinceProbe: 0,
     } satisfies CampaignWorkingMemory);
     await this.storage.put("rateLimitCount", 0);
+    this.configureArchive(state);
+    await this.archive.recordSessionStart(state as CampaignArchiveState, initialMessages);
     const limitDesc = [
       state.budgetUsd !== null ? `budget=$${state.budgetUsd.toFixed(2)}` : null,
       state.maxTokensTotal !== null ? `max_tokens_total=${state.maxTokensTotal.toLocaleString()}` : null,
@@ -1240,6 +1311,7 @@ export class CampaignAgentCore {
   async pause(): Promise<CampaignAgentState | null> {
     const cur = await this.getState();
     if (!cur) return null;
+    this.configureArchive(cur);
     await this.storage.deleteAlarm();
     if (cur.status !== "running") return cur;
     const now = this.now();
@@ -1251,12 +1323,14 @@ export class CampaignAgentCore {
       updatedAt: now,
     };
     await this.appendLog(cur.campaignId, "warn", "Campaign paused by operator.");
+    await this.archive.recordStatus(next as CampaignArchiveState, "paused by operator");
     return this.saveState(next);
   }
 
   async resume(): Promise<CampaignAgentState | null> {
     const cur = await this.getState();
     if (!cur) return null;
+    this.configureArchive(cur);
     if (cur.status !== "paused") return cur;
     const now = this.now();
     const addedPause = cur.pausedAt ? Math.max(0, now - cur.pausedAt) : 0;
@@ -1268,6 +1342,7 @@ export class CampaignAgentCore {
       updatedAt: now,
     };
     await this.appendLog(cur.campaignId, "info", "Campaign resumed.");
+    await this.archive.recordStatus(next as CampaignArchiveState, "resumed by operator");
     await this.saveState(next);
     await this.storage.setAlarm(now + 200);
     return next;
@@ -1276,6 +1351,7 @@ export class CampaignAgentCore {
   async stop(reason = "Stopped by operator"): Promise<CampaignAgentState | null> {
     const cur = await this.getState();
     if (!cur) return null;
+    this.configureArchive(cur);
     await this.storage.deleteAlarm();
     if (
       cur.status === "completed" ||
@@ -1294,6 +1370,7 @@ export class CampaignAgentCore {
       summary: cur.summary ?? reason,
     };
     await this.appendLog(cur.campaignId, "warn", `Campaign stopped: ${reason}`);
+    await this.archive.recordStatus(next as CampaignArchiveState, `stopped: ${reason}`);
     return this.saveState(next);
   }
 
@@ -1313,6 +1390,7 @@ export class CampaignAgentCore {
   private async runStepInner(): Promise<CampaignAgentState | null> {
     let state = await this.getState();
     if (!state || state.status !== "running") return state;
+    this.configureArchive(state);
 
     const now = this.now();
     // 1. Enforce hard wall-clock (excluding paused time), budget, and iteration caps BEFORE spending tokens.
@@ -1561,6 +1639,12 @@ export class CampaignAgentCore {
       await this.storage.put("rateLimitCount", 0);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      await this.archive.recordError({
+        iteration: state.iteration + 1,
+        phase: "ai_call",
+        error: msg,
+        details: { rate_limited: isRateLimitOrTransientAiError(msg) },
+      });
       if (isRateLimitOrTransientAiError(msg)) {
         const prevCount = (await this.storage.get<number>("rateLimitCount")) ?? 0;
         const attempt = prevCount + 1;
@@ -1625,6 +1709,17 @@ export class CampaignAgentCore {
       updatedAt: this.now(),
       lastError: undefined,
     };
+    await this.archive.startIteration(state.iteration);
+    await this.archive.recordAssistant({
+      iteration: state.iteration,
+      content: turn.content,
+      reasoning: turn.reasoning ?? null,
+      toolCalls: turn.toolCalls,
+      inputTokens: inTok,
+      outputTokens: outTok,
+      costUsd: llmDeltaUsd,
+      model: state.model,
+    });
 
     // Re-check persisted status immediately after AI call so pause/stop aborts before running tools.
     const postAiPersisted = await this.getState();
@@ -1703,13 +1798,28 @@ export class CampaignAgentCore {
       actionsSinceProbe = isProbe ? 0 : actionsSinceProbe + 1;
     };
     for (const tc of cappedToolCalls) {
-      if (abortedEarlyReason) {
+      const recordSkippedTool = async (error: string): Promise<void> => {
+        const skippedResult = { error };
+        const skippedSerialized = JSON.stringify(skippedResult);
         nextMessages.push({
           role: "tool",
           tool_call_id: tc.id,
           name: tc.name,
-          content: JSON.stringify({ error: `Skipped: ${abortedEarlyReason}` }),
+          content: skippedSerialized,
         });
+        await this.archive.recordToolResult({
+          iteration: state?.iteration ?? 0,
+          toolCallId: tc.id,
+          name: tc.name,
+          argumentsRaw: tc.argumentsRaw,
+          result: skippedResult,
+          serialized: skippedSerialized,
+          durationMs: 0,
+          error,
+        });
+      };
+      if (abortedEarlyReason) {
+        await recordSkippedTool(`Skipped: ${abortedEarlyReason}`);
         continue;
       }
 
@@ -1717,32 +1827,17 @@ export class CampaignAgentCore {
       const midPersisted = await this.getState();
       if (midPersisted && (midPersisted.status === "paused" || midPersisted.status === "cancelled")) {
         abortedEarlyReason = `campaign ${midPersisted.status}`;
-        nextMessages.push({
-          role: "tool",
-          tool_call_id: tc.id,
-          name: tc.name,
-          content: JSON.stringify({ error: `Skipped: ${abortedEarlyReason}` }),
-        });
+        await recordSkippedTool(`Skipped: ${abortedEarlyReason}`);
         continue;
       }
       if (effectiveElapsedMs(state, this.now()) >= state.durationMs) {
         abortedEarlyReason = "wall-clock duration cap reached";
-        nextMessages.push({
-          role: "tool",
-          tool_call_id: tc.id,
-          name: tc.name,
-          content: JSON.stringify({ error: `Skipped: ${abortedEarlyReason}` }),
-        });
+        await recordSkippedTool(`Skipped: ${abortedEarlyReason}`);
         continue;
       }
       if (state.budgetUsd !== null && state.spentUsd >= state.budgetUsd) {
         abortedEarlyReason = "budget cap reached";
-        nextMessages.push({
-          role: "tool",
-          tool_call_id: tc.id,
-          name: tc.name,
-          content: JSON.stringify({ error: `Skipped: ${abortedEarlyReason}` }),
-        });
+        await recordSkippedTool(`Skipped: ${abortedEarlyReason}`);
         continue;
       }
 
@@ -1750,17 +1845,13 @@ export class CampaignAgentCore {
       try {
         args = tc.argumentsRaw ? (JSON.parse(tc.argumentsRaw) as Record<string, unknown>) : {};
       } catch {
-        nextMessages.push({
-          role: "tool",
-          tool_call_id: tc.id,
-          name: tc.name,
-          content: JSON.stringify({ error: "Invalid JSON arguments" }),
-        });
+        await recordSkippedTool("Invalid JSON arguments");
         continue;
       }
 
       const toolStart = this.now();
       let toolResult: unknown;
+      let toolError: string | null = null;
       try {
         if (tc.name === "list_files") {
           recordAction(`list_files:${args.subdir ? String(args.subdir) : "."}`, false);
@@ -1960,6 +2051,7 @@ export class CampaignAgentCore {
             ...state,
             findingsSubmitted: state.findingsSubmitted + 1,
             findingsVerified: state.findingsVerified + (sub.verified ? 1 : 0),
+            findingIds: Array.from(new Set([...(state.findingIds ?? []), sub.findingId])),
           };
           await this.appendLog(
             state.campaignId,
@@ -1977,7 +2069,8 @@ export class CampaignAgentCore {
           toolResult = { error: `Unknown tool '${tc.name}'` };
         }
       } catch (err) {
-        toolResult = { error: err instanceof Error ? err.message : String(err) };
+        toolError = err instanceof Error ? err.message : String(err);
+        toolResult = { error: toolError };
       }
 
       const elapsedMs = Math.max(0, this.now() - toolStart);
@@ -1995,6 +2088,16 @@ export class CampaignAgentCore {
         tool_call_id: tc.id,
         name: tc.name,
         content: serialized.length > 20_000 ? `${serialized.slice(0, 20_000)}\n...[truncated]` : serialized,
+      });
+      await this.archive.recordToolResult({
+        iteration: state.iteration,
+        toolCallId: tc.id,
+        name: tc.name,
+        argumentsRaw: tc.argumentsRaw,
+        result: toolResult,
+        serialized,
+        durationMs: elapsedMs,
+        error: toolError,
       });
     }
 
