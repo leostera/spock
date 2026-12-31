@@ -23,7 +23,7 @@ const SIM_BYTES_PER_EDGE_WATCH: usize = 8;
 const SIM_BYTES_PER_WATCHER: usize = 12;
 
 const MAX_HML_DEPTH: usize = 32;
-const MAX_HML_NODES: usize = 256;
+const MAX_HML_NODES: usize = 1024;
 const NONE: u32 = u32::MAX;
 
 /// Result of an observable bisimulation check on common state labels.
@@ -1147,6 +1147,13 @@ impl<'a> SplitTreeHld<'a> {
     }
 }
 
+struct HmlSynthCtx<'a> {
+    view: &'a DisjointUnionView<'a>,
+    final_blocks: &'a [u32],
+    split_tree: &'a SplitTree,
+    hld: SplitTreeHld<'a>,
+}
+
 /// Synthesizes a distinguishing HML formula lazily from the compact `O(n)` split tree and
 /// independently verifies it on both `a` and `b`.
 fn synthesize_hml_from_split_tree(
@@ -1161,45 +1168,76 @@ fn synthesize_hml_from_split_tree(
     let b_init_blocks: FxHashSet<u32> =
         (0..view.b.initial_count).map(|i| final_blocks[na + i]).collect();
 
-    let (target_u, opponent_inits): (usize, Vec<usize>) = if let Some(i) =
-        (0..view.a.initial_count).find(|&i| !b_init_blocks.contains(&final_blocks[i]))
-    {
-        (i, (0..view.b.initial_count).map(|j| na + j).collect())
-    } else {
-        let j =
-            (0..view.b.initial_count).find(|&j| !a_init_blocks.contains(&final_blocks[na + j]))?;
-        (na + j, (0..view.a.initial_count).collect())
-    };
+    let ctx =
+        HmlSynthCtx { view, final_blocks, split_tree, hld: SplitTreeHld::build(&split_tree.nodes) };
 
-    let hld = SplitTreeHld::build(&split_tree.nodes);
-    let mut node_budget = MAX_HML_NODES;
-    let mut seen_opp_blocks = FxHashSet::default();
-    let mut conjuncts: Vec<HmlFormula> = Vec::new();
-    for opp in opponent_inits {
-        let ob = final_blocks[opp];
-        if !seen_opp_blocks.insert(ob) {
-            continue;
+    // Deduplicate each side's initial states by final bisimulation block.
+    let mut a_inits: Vec<usize> = Vec::new();
+    let mut seen = FxHashSet::default();
+    for (i, &fb) in final_blocks.iter().enumerate().take(view.a.initial_count) {
+        if seen.insert(fb) {
+            a_inits.push(i);
         }
-        let phi = distinguish_pair_hld(
-            target_u,
-            opp,
-            view,
-            final_blocks,
-            split_tree,
-            &hld,
-            MAX_HML_DEPTH,
-            &mut node_budget,
-        )?;
-        conjuncts.push(phi);
+    }
+    seen.clear();
+    let mut b_inits: Vec<usize> = Vec::new();
+    for j in 0..view.b.initial_count {
+        if seen.insert(final_blocks[na + j]) {
+            b_inits.push(na + j);
+        }
     }
 
-    let formula = if conjuncts.is_empty() {
-        HmlFormula::True
-    } else if conjuncts.len() == 1 {
-        conjuncts.remove(0)
-    } else {
-        HmlFormula::And(conjuncts)
+    // Score each unmatched initial state by `(max_lca_split_step, same_root_opponents, side_pref)`
+    // so we pick the shallowest, cleanest distinguishing witness across both sides.
+    let score_candidate = |u: usize, opponents: &[usize]| -> (u32, usize) {
+        let leaf_u = split_tree.block_leaf[final_blocks[u] as usize];
+        let mut max_step = 0u32;
+        let mut same_root = 0usize;
+        for &opp in opponents {
+            let leaf_opp = split_tree.block_leaf[final_blocks[opp] as usize];
+            if let Some(anc) = ctx.hld.lca(leaf_u, leaf_opp) {
+                same_root += 1;
+                max_step = max_step.max(split_tree.nodes[anc as usize].split_step);
+            }
+        }
+        (max_step, same_root)
     };
+
+    struct BestTarget<'a> {
+        key: (u32, usize, u8),
+        target_u: usize,
+        opponents: &'a [usize],
+    }
+
+    let mut best: Option<BestTarget<'_>> = None;
+    for &i in &a_inits {
+        if !b_init_blocks.contains(&final_blocks[i]) {
+            let (ms, sr) = score_candidate(i, &b_inits);
+            let key = (ms, sr, 0u8);
+            if best.as_ref().is_none_or(|b| key < b.key) {
+                best = Some(BestTarget { key, target_u: i, opponents: &b_inits });
+            }
+        }
+    }
+    for &j in &b_inits {
+        if !a_init_blocks.contains(&final_blocks[j]) {
+            let (ms, sr) = score_candidate(j, &a_inits);
+            let key = (ms, sr, 1u8);
+            if best.as_ref().is_none_or(|b| key < b.key) {
+                best = Some(BestTarget { key, target_u: j, opponents: &a_inits });
+            }
+        }
+    }
+
+    let chosen = best?;
+    let mut node_budget = MAX_HML_NODES;
+    let formula = distinguish_against_set(
+        chosen.target_u,
+        chosen.opponents,
+        &ctx,
+        MAX_HML_DEPTH,
+        &mut node_budget,
+    )?;
 
     // Independent model-checking verification on both graphs!
     let verified_side =
@@ -1207,14 +1245,81 @@ fn synthesize_hml_from_split_tree(
     Some(HmlWitness { side: verified_side, formula: formula.show_with(render_label) })
 }
 
-#[expect(clippy::too_many_arguments)]
-fn distinguish_pair_hld(
+/// Constructs an HML formula satisfied by `u` and falsified by every state in `opponents`,
+/// batch-eliminating label and deadlock mismatches before descending the split tree.
+fn distinguish_against_set(
+    u: usize,
+    opponents: &[usize],
+    ctx: &HmlSynthCtx<'_>,
+    depth_left: usize,
+    node_budget: &mut usize,
+) -> Option<HmlFormula> {
+    if depth_left == 0 || *node_budget == 0 {
+        return None;
+    }
+    let fb_u = ctx.final_blocks[u];
+    let mut seen_fb = FxHashSet::default();
+    let mut remaining: Vec<usize> = Vec::with_capacity(opponents.len());
+    for &v in opponents {
+        let fb_v = ctx.final_blocks[v];
+        if fb_v == fb_u {
+            return None;
+        }
+        if seen_fb.insert(fb_v) {
+            remaining.push(v);
+        }
+    }
+    if remaining.is_empty() {
+        return Some(HmlFormula::True);
+    }
+
+    let mut conjuncts: Vec<HmlFormula> = Vec::new();
+    let lu = ctx.view.label(u);
+    if let Some(l) = lu
+        && remaining.iter().any(|&v| ctx.view.label(v) != lu)
+    {
+        if *node_budget == 0 {
+            return None;
+        }
+        *node_budget -= 1;
+        conjuncts.push(HmlFormula::Label(l));
+        remaining.retain(|&v| ctx.view.label(v) == lu);
+    }
+
+    let u_dead = ctx.view.is_dead(u);
+    if remaining.iter().any(|&v| ctx.view.is_dead(v) != u_dead) {
+        if *node_budget == 0 {
+            return None;
+        }
+        *node_budget -= 1;
+        conjuncts.push(if u_dead {
+            HmlFormula::Deadlock
+        } else {
+            HmlFormula::Not(Box::new(HmlFormula::Deadlock))
+        });
+        remaining.retain(|&v| ctx.view.is_dead(v) == u_dead);
+    }
+
+    for v in remaining {
+        let phi = distinguish_same_root_pair(u, v, ctx, depth_left, node_budget)?;
+        if !conjuncts.contains(&phi) {
+            conjuncts.push(phi);
+        }
+    }
+
+    if conjuncts.is_empty() {
+        Some(HmlFormula::True)
+    } else if conjuncts.len() == 1 {
+        Some(conjuncts.remove(0))
+    } else {
+        Some(HmlFormula::And(conjuncts))
+    }
+}
+
+fn distinguish_same_root_pair(
     u: usize,
     v: usize,
-    view: &DisjointUnionView<'_>,
-    final_blocks: &[u32],
-    split_tree: &SplitTree,
-    hld: &SplitTreeHld<'_>,
+    ctx: &HmlSynthCtx<'_>,
     depth_left: usize,
     node_budget: &mut usize,
 ) -> Option<HmlFormula> {
@@ -1223,57 +1328,40 @@ fn distinguish_pair_hld(
     }
     *node_budget -= 1;
 
-    let leaf_u = split_tree.block_leaf[final_blocks[u] as usize];
-    let leaf_v = split_tree.block_leaf[final_blocks[v] as usize];
-    if leaf_u == leaf_v {
-        return None;
-    }
+    let leaf_u = ctx.split_tree.block_leaf[ctx.final_blocks[u] as usize];
+    let leaf_v = ctx.split_tree.block_leaf[ctx.final_blocks[v] as usize];
+    let anc = ctx.hld.lca(leaf_u, leaf_v)?;
 
-    // Different initial blocks (label or deadlock mismatch).
-    let Some(anc) = hld.lca(leaf_u, leaf_v) else {
-        let lu = view.label(u);
-        let lv = view.label(v);
-        if lu != lv {
-            if let Some(l) = lu {
-                return Some(HmlFormula::Label(l));
-            }
-            if let Some(l) = lv {
-                return Some(HmlFormula::Not(Box::new(HmlFormula::Label(l))));
-            }
-        }
-        return if view.is_dead(u) {
-            Some(HmlFormula::Deadlock)
-        } else {
-            Some(HmlFormula::Not(Box::new(HmlFormula::Deadlock)))
-        };
-    };
-
-    let split_node = split_tree.nodes[anc as usize];
+    let split_node = ctx.split_tree.nodes[anc as usize];
     let step = split_node.split_step;
     if step == 0 {
         return None;
     }
-    let u_in_pos = hld.is_ancestor(split_node.pos_child, leaf_u);
+    let u_in_pos = ctx.hld.is_ancestor(split_node.pos_child, leaf_u);
     let (u_side, v_side, negate) = if u_in_pos { (u, v, false) } else { (v, u, true) };
 
     let mut v_step_blocks: FxHashSet<u32> = FxHashSet::default();
-    view.for_each_succ(v_side, |vp| {
-        let leaf_vp = split_tree.block_leaf[final_blocks[vp as usize] as usize];
-        v_step_blocks.insert(hld.block_before_step(leaf_vp, step));
+    let mut v_succs: Vec<usize> = Vec::new();
+    ctx.view.for_each_succ(v_side, |vp| {
+        let vpu = vp as usize;
+        v_succs.push(vpu);
+        let leaf_vp = ctx.split_tree.block_leaf[ctx.final_blocks[vpu] as usize];
+        v_step_blocks.insert(ctx.hld.block_before_step(leaf_vp, step));
     });
 
     // Pick a successor `u'` of `u_side` whose pre-step block is unreachable from `v_side`,
     // preferring the earliest-created block for shallower, cleaner formulas.
     let mut best_u_prime: Option<(u32, usize)> = None;
-    view.for_each_succ(u_side, |up| {
-        let leaf_up = split_tree.block_leaf[final_blocks[up as usize] as usize];
-        let b_up = hld.block_before_step(leaf_up, step);
+    ctx.view.for_each_succ(u_side, |up| {
+        let upu = up as usize;
+        let leaf_up = ctx.split_tree.block_leaf[ctx.final_blocks[upu] as usize];
+        let b_up = ctx.hld.block_before_step(leaf_up, step);
         if !v_step_blocks.contains(&b_up) {
-            let score = split_tree.nodes[b_up as usize].created_step;
+            let score = ctx.split_tree.nodes[b_up as usize].created_step;
             match best_u_prime {
-                None => best_u_prime = Some((score, up as usize)),
+                None => best_u_prime = Some((score, upu)),
                 Some((best_score, _)) if score < best_score => {
-                    best_u_prime = Some((score, up as usize));
+                    best_u_prime = Some((score, upu));
                 }
                 _ => {}
             }
@@ -1281,39 +1369,7 @@ fn distinguish_pair_hld(
     });
     let (_, u_prime) = best_u_prime?;
 
-    // Deduplicate successors of `v_side` by final strong-bisimulation block (sound because
-    // strongly bisimilar states satisfy the exact same HML formulas).
-    let mut seen_v_final = FxHashSet::default();
-    let mut v_reps: Vec<usize> = Vec::new();
-    view.for_each_succ(v_side, |vp| {
-        let fb = final_blocks[vp as usize];
-        if seen_v_final.insert(fb) {
-            v_reps.push(vp as usize);
-        }
-    });
-
-    let mut sub_conjuncts: Vec<HmlFormula> = Vec::with_capacity(v_reps.len());
-    for v_prime in v_reps {
-        let sub = distinguish_pair_hld(
-            u_prime,
-            v_prime,
-            view,
-            final_blocks,
-            split_tree,
-            hld,
-            depth_left - 1,
-            node_budget,
-        )?;
-        sub_conjuncts.push(sub);
-    }
-
-    let inner = if sub_conjuncts.is_empty() {
-        HmlFormula::True
-    } else if sub_conjuncts.len() == 1 {
-        sub_conjuncts.remove(0)
-    } else {
-        HmlFormula::And(sub_conjuncts)
-    };
+    let inner = distinguish_against_set(u_prime, &v_succs, ctx, depth_left - 1, node_budget)?;
     let modal = HmlFormula::Diamond(Box::new(inner));
     if negate { Some(HmlFormula::Not(Box::new(modal))) } else { Some(modal) }
 }
