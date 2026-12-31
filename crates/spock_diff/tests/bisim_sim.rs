@@ -2,11 +2,9 @@
 //! corrupted-certificate mutation tests, regression tests, and 1M-state scale tests
 //! for `spock_diff::bisim`.
 
-use std::collections::BTreeMap;
-
 use spock_diff::bisim::{
-    BisimOutcome, BisimResult, HmlFormula, MAX_BISIM_STATES, NegativeRankCert, PositiveSupportCert,
-    QuotientGraph, SimOutcome, analyze_bisimulation, check_bisimulation,
+    BisimLabels, BisimOutcome, BisimResult, HmlFormula, MAX_BISIM_STATES, NegativeRankCert,
+    PositiveSupportCert, QuotientGraph, SimOutcome, analyze_bisimulation, check_bisimulation,
     check_completed_simulation, check_completed_simulation_quotient, compute_shared_quotients,
     solve_completed_simulation_quotient, verify_hml_distinguisher, verify_negative_rank_cert,
     verify_positive_support_cert,
@@ -16,35 +14,33 @@ use spock_engine::ExploredGraph;
 /// Builds a synthetic `ExploredGraph` directly from an adjacency list and `initial_count`.
 fn make_graph(initial_count: usize, mut succs: Vec<Vec<u32>>) -> ExploredGraph {
     let n = succs.len();
-    let mut deadlocks = 0u64;
     let mut deadlock_states = Vec::new();
     for (u, row) in succs.iter_mut().enumerate() {
         row.sort_unstable();
         row.dedup();
         if row.is_empty() {
-            deadlocks += 1;
             deadlock_states.push(u as u32);
         }
     }
-    ExploredGraph {
-        states: vec![Vec::new(); n],
+    ExploredGraph::from_topology(
         initial_count,
-        state_depth: vec![1; n],
-        parent: vec![None; n],
-        succs,
-        depth: u32::from(n > 0),
-        complete_depth: u32::from(n > 0),
-        generated: 0,
-        deadlocks,
+        vec![1; n],
+        u32::from(n > 0),
         deadlock_states,
-        truncated: false,
-        truncation_reason: None,
-        stopped_reason: None,
-        assumptions_failed: Vec::new(),
-        invariant_violations: BTreeMap::new(),
-        type_violations: BTreeMap::new(),
-        step_property_violations: BTreeMap::new(),
-    }
+        &succs,
+    )
+}
+
+fn check_bisim_preds(
+    a: &ExploredGraph,
+    b: &ExploredGraph,
+    a_labels: &[u32],
+    b_labels: &[u32],
+    preds: &[String],
+) -> BisimResult {
+    let render_label =
+        |id: u32| preds.get(id as usize).cloned().unwrap_or_else(|| format!("label#{id}"));
+    check_bisimulation(a, b, Some(BisimLabels { a_labels, b_labels, render_label: &render_label }))
 }
 
 /// Independent brute-force greatest-fixpoint (GFP) oracle for strong observable bisimulation
@@ -218,7 +214,7 @@ fn assert_pair_matches_oracles(
 ) {
     // 1. Labeled bisimulation + verified HML witness.
     let expected_bisim = oracle_bisimilar(a, b, Some((al, bl)));
-    match check_bisimulation(a, b, Some((al, bl, preds))) {
+    match check_bisim_preds(a, b, al, bl, preds) {
         BisimResult::Bisimilar => {
             assert!(expected_bisim, "FP: Paige-Tarjan reported Bisimilar but oracle says false");
         }
@@ -380,7 +376,7 @@ fn pbt_bisimilar_state_splitting_stutter_insertion_and_hml_witnesses() {
         let g_split = make_graph(2 * g.initial_count, split_succs);
 
         assert_eq!(
-            check_bisimulation(&g, &g_split, Some((&gl, &split_labels, &preds))),
+            check_bisim_preds(&g, &g_split, &gl, &split_labels, &preds),
             BisimResult::Bisimilar
         );
         assert_eq!(check_completed_simulation(&g, &g_split, &gl, &split_labels, false), Some(true));
@@ -447,7 +443,7 @@ fn pbt_bisimilar_state_splitting_stutter_insertion_and_hml_witnesses() {
         let (b, bl) = random_labeled_graph(&mut rng, nb, max_lbl);
 
         let exp_bisim = oracle_bisimilar(&a, &b, Some((&al, &bl)));
-        match check_bisimulation(&a, &b, Some((&al, &bl, &preds))) {
+        match check_bisim_preds(&a, &b, &al, &bl, &preds) {
             BisimResult::Bisimilar => assert!(exp_bisim),
             BisimResult::NotBisimilar { distinguishing } => {
                 assert!(!exp_bisim);
@@ -652,7 +648,7 @@ fn regression_live_vs_dead_same_label_synthesizes_verified_hml_witness() {
     let preds = vec!["x == 0".to_owned()];
 
     // Direction A=live, B=dead.
-    match check_bisimulation(&live, &dead, Some((&[0], &[0], &preds))) {
+    match check_bisim_preds(&live, &dead, &[0], &[0], &preds) {
         BisimResult::NotBisimilar { distinguishing: Some(w) } => {
             assert_eq!(w.side, "a");
             assert!(
@@ -665,7 +661,7 @@ fn regression_live_vs_dead_same_label_synthesizes_verified_hml_witness() {
     }
 
     // Direction A=dead, B=live.
-    match check_bisimulation(&dead, &live, Some((&[0], &[0], &preds))) {
+    match check_bisim_preds(&dead, &live, &[0], &[0], &preds) {
         BisimResult::NotBisimilar { distinguishing: Some(w) } => {
             assert_eq!(w.side, "a");
             assert_eq!(w.formula, "[] false");
@@ -698,25 +694,9 @@ fn regression_mismatched_inputs_and_over_budget_return_undecided_not_false() {
 
     // Exceeding `MAX_BISIM_STATES` (`1_000_000`) returns `Unknown` cleanly without OOM.
     let half = MAX_BISIM_STATES / 2 + 1;
-    let big_a = ExploredGraph {
-        states: vec![Vec::new(); half],
-        initial_count: 1,
-        state_depth: Vec::new(),
-        parent: Vec::new(),
-        succs: vec![Vec::new(); half],
-        depth: 1,
-        complete_depth: 1,
-        generated: 0,
-        deadlocks: half as u64,
-        deadlock_states: Vec::new(),
-        truncated: false,
-        truncation_reason: None,
-        stopped_reason: None,
-        assumptions_failed: Vec::new(),
-        invariant_violations: BTreeMap::new(),
-        type_violations: BTreeMap::new(),
-        step_property_violations: BTreeMap::new(),
-    };
+    let mut big_a =
+        ExploredGraph::from_topology(1, vec![1; half], 1, Vec::new(), &vec![Vec::new(); half]);
+    big_a.deadlocks = half as u64;
     assert!(matches!(check_bisimulation(&big_a, &big_a, None), BisimResult::Unknown(_)));
 }
 

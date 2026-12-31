@@ -64,14 +64,12 @@ fn permute_labeled(g: &LabeledDigraph, perm: &[u32]) -> LabeledDigraph {
 /// from initial vertex count (`0..initial_count`) and adjacency lists.
 fn build_explored(n: usize, initial_count: usize, adj: &[Vec<u32>]) -> ExploredGraph {
     let mut succs = Vec::with_capacity(n);
-    let mut deadlocks = 0u64;
     let mut deadlock_states = Vec::new();
     for (u, row) in adj.iter().enumerate() {
         let mut sorted = row.clone();
         sorted.sort_unstable();
         sorted.dedup();
         if sorted.is_empty() {
-            deadlocks += 1;
             deadlock_states.push(u as u32);
         }
         succs.push(sorted);
@@ -98,25 +96,15 @@ fn build_explored(n: usize, initial_count: usize, adj: &[Vec<u32>]) -> ExploredG
         }
     }
 
-    ExploredGraph {
-        states: vec![Vec::new(); n],
+    let mut g = ExploredGraph::from_topology(
         initial_count,
         state_depth,
-        parent: vec![None; n],
-        succs,
-        depth: max_depth,
-        complete_depth: max_depth,
-        generated: adj.iter().map(|r| r.len() as u64).sum(),
-        deadlocks,
+        max_depth,
         deadlock_states,
-        truncated: false,
-        truncation_reason: None,
-        stopped_reason: None,
-        assumptions_failed: Vec::new(),
-        invariant_violations: BTreeMap::new(),
-        type_violations: BTreeMap::new(),
-        step_property_violations: BTreeMap::new(),
-    }
+        &succs,
+    );
+    g.generated = adj.iter().map(|r| r.len() as u64).sum();
+    g
 }
 
 /// Permutes an `ExploredGraph` keeping `0..initial_count` within `0..initial_count`.

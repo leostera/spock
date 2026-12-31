@@ -641,18 +641,21 @@ pub fn diff_programs_with_iso_budget(
     if let (Some(analysis), Some(proj)) = (deferred_bisim, &projected) {
         let render_label = |id: u32| proj.render_predicate(id, &common, prog_a, &ga, prog_b, &gb);
         if let Some(hml) = analysis.synthesize_hml_witness_with(&render_label) {
-        notes.push("distinguished by verified Hennessy-Milner modal formula".into());
-        return DiffReport {
-            a: info_a,
-            b: info_b,
-            verdict: Verdict::Differs,
-            structural,
-            behaviour: Some(behaviour),
-            witness: Some(Witness::Property { formula: hml.formula, side: hml.side.to_owned() }),
-            properties,
-            notes,
-        };
-    }
+            notes.push("distinguished by verified Hennessy-Milner modal formula".into());
+            return DiffReport {
+                a: info_a,
+                b: info_b,
+                verdict: Verdict::Differs,
+                structural,
+                behaviour: Some(behaviour),
+                witness: Some(Witness::Property {
+                    formula: hml.formula,
+                    side: hml.side.to_owned(),
+                }),
+                properties,
+                notes,
+            };
+        }
     }
     if both_complete
         && projected.is_none()

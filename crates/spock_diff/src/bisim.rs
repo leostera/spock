@@ -2200,30 +2200,15 @@ pub fn check_completed_simulation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     fn make_test_graph(initial_count: usize, succs: Vec<Vec<u32>>) -> ExploredGraph {
         let n = succs.len();
-        let deadlocks = succs.iter().filter(|s| s.is_empty()).count() as u64;
-        ExploredGraph {
-            states: vec![Vec::new(); n],
-            initial_count,
-            state_depth: Vec::new(),
-            parent: Vec::new(),
-            succs,
-            depth: 1,
-            complete_depth: 1,
-            generated: 0,
-            deadlocks,
-            deadlock_states: Vec::new(),
-            truncated: false,
-            truncation_reason: None,
-            stopped_reason: None,
-            assumptions_failed: Vec::new(),
-            invariant_violations: BTreeMap::new(),
-            type_violations: BTreeMap::new(),
-            step_property_violations: BTreeMap::new(),
-        }
+        let deadlock_states: Vec<u32> = succs
+            .iter()
+            .enumerate()
+            .filter_map(|(u, row)| row.is_empty().then_some(u as u32))
+            .collect();
+        ExploredGraph::from_topology(initial_count, vec![1; n], 1, deadlock_states, &succs)
     }
 
     #[test]
