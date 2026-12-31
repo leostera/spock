@@ -1077,21 +1077,13 @@ impl Drop for LeaveGuard<'_> {
     }
 }
 
-/// Shared read-only view of a single parallel BFS level handed to the persistent worker pool
-/// between the `start` and `end` barriers.
+/// Owned exploration state moved by value into the scoped worker pool for each parallel BFS
+/// level and recovered via `Arc::try_unwrap` after `end.wait()`.
 struct ParallelLevelTask {
-    state_words_ptr: *const Word,
-    state_words_len: usize,
-    key_words_ptr: *const Word,
-    key_words_len: usize,
-    seen_ptr: *const WordArenaIndex,
-    prior_inv_violated_ptr: *const bool,
-    prior_inv_violated_len: usize,
+    st: ExploreState,
+    prior_inv_violated: Vec<bool>,
     level_start: usize,
     frontier_len: usize,
-    word_width: usize,
-    keyed: bool,
-    key_width: usize,
     depth_cap: Option<u32>,
     remaining: usize,
     claim: AtomicUsize,
@@ -1102,49 +1094,6 @@ struct ParallelLevelTask {
     /// Total distinct new states inserted into `level_table` across all workers.
     new_count: AtomicUsize,
     level_table: LevelTable,
-}
-
-// SAFETY: The raw pointers borrow immutable slices/references owned by the coordinator, which is
-// blocked on `end.wait()` for the entire lifetime of `ParallelLevelTask` and never mutates them
-// until after all workers complete the task and clear `PoolShared::task`.
-unsafe impl Send for ParallelLevelTask {}
-unsafe impl Sync for ParallelLevelTask {}
-
-impl ParallelLevelTask {
-    #[inline]
-    fn state_words(&self) -> &[Word] {
-        if self.state_words_len == 0 {
-            return &[];
-        }
-        // SAFETY: immutable coordinator slice valid between `start` and `end` barriers.
-        unsafe { std::slice::from_raw_parts(self.state_words_ptr, self.state_words_len) }
-    }
-
-    #[inline]
-    fn key_words(&self) -> &[Word] {
-        if self.key_words_len == 0 {
-            return &[];
-        }
-        // SAFETY: immutable coordinator slice valid between `start` and `end` barriers.
-        unsafe { std::slice::from_raw_parts(self.key_words_ptr, self.key_words_len) }
-    }
-
-    #[inline]
-    fn seen(&self) -> &WordArenaIndex {
-        // SAFETY: immutable coordinator `WordArenaIndex` valid between `start` and `end` barriers.
-        unsafe { &*self.seen_ptr }
-    }
-
-    #[inline]
-    fn prior_inv_violated(&self) -> &[bool] {
-        if self.prior_inv_violated_len == 0 {
-            return &[];
-        }
-        // SAFETY: immutable coordinator slice valid between `start` and `end` barriers.
-        unsafe {
-            std::slice::from_raw_parts(self.prior_inv_violated_ptr, self.prior_inv_violated_len)
-        }
-    }
 }
 
 struct PoolShared<'a, H: Fn(&[Word]) -> u64 + Sync> {
@@ -1259,11 +1208,8 @@ fn expand_level_worker<'s, H: Fn(&[Word]) -> u64 + Sync>(
 ) {
     let compiled = shared.compiled;
     let hash_fn = shared.hash_fn;
-    let state_words = task.state_words();
-    let prior_lookup_arena = if task.keyed { task.key_words() } else { state_words };
-    let seen = task.seen();
-    let prior_inv_violated = task.prior_inv_violated();
-    let has_constraints = !compiled.constraints.is_empty() || !compiled.step_constraints.is_empty();
+    let seen = &task.st.seen;
+    let prior_inv_violated = &task.prior_inv_violated;
     let mut writer = task.level_table.writer(worker_idx);
     let mut local_distinct: usize = 0;
 
@@ -1294,7 +1240,7 @@ fn expand_level_worker<'s, H: Fn(&[Word]) -> u64 + Sync>(
 
             let u_usize = task.level_start + p;
             let u = u_usize as u32;
-            let cur = &state_words[u_usize * task.word_width..(u_usize + 1) * task.word_width];
+            let cur = seen.state_slice(u_usize);
 
             let edge_start = out.edges.len();
             let step_fail_start = out.step_prop_fails.len();
@@ -1313,167 +1259,133 @@ fn expand_level_worker<'s, H: Fn(&[Word]) -> u64 + Sync>(
                 let succ_idx = raw_succs;
                 raw_succs += 1;
 
-                if has_constraints {
-                    let in_model = if let Some(ov) = emit.overflow {
-                        checks
-                            .with_overflow(crate::code::Src::Cur, ov, |vm| {
-                                failing(vm, heap, &compiled.constraints, succ, None, Fields::ALL)
-                            })?
-                            .is_none()
-                            && checks
-                                .with_overflow(crate::code::Src::Next, ov, |vm| {
-                                    failing(
-                                        vm,
-                                        heap,
-                                        &compiled.step_constraints,
-                                        cur,
-                                        Some(succ),
-                                        Fields::ALL,
-                                    )
-                                })?
-                                .is_none()
-                    } else {
-                        failing(checks, heap, &compiled.constraints, succ, None, Fields::ALL)?
-                            .is_none()
-                            && failing(
-                                checks,
-                                heap,
-                                &compiled.step_constraints,
-                                cur,
-                                Some(succ),
-                                Fields::ALL,
-                            )?
-                            .is_none()
-                    };
-                    if !in_model {
-                        return Ok(true);
-                    }
+                if !in_model(compiled, checks, heap, Some(cur), succ, emit.overflow)? {
+                    return Ok(true);
                 }
 
                 let key = state_key_slice(compiled, checks, heap, renamer, succ, view_slot)?;
                 let h = hash_fn(key);
 
-                let target =
-                    if let Some(existing) = seen.get(prior_lookup_arena, task.key_width, key, h) {
-                        EdgeTarget::prior(existing)
-                    } else if task.depth_cap.is_some() {
-                        hit_depth_cap = true;
-                        return Ok(true);
-                    } else {
-                        let Ok(succ_idx_u32) = u32::try_from(succ_idx) else {
-                            stop = ParentStop::Incomplete;
-                            return Ok(false);
-                        };
-                        let pos = (u64::from(u) << 32) | u64::from(succ_idx_u32);
-                        let action =
-                            compiled.code.sites.get(emit.site as usize).map(|s| ActionId(s.action));
-                        let packed_action = pack_action(action, emit.overflow.is_some());
+                let target = if let Some(existing) = seen.get(key, h) {
+                    EdgeTarget::prior(existing)
+                } else if task.depth_cap.is_some() {
+                    hit_depth_cap = true;
+                    return Ok(true);
+                } else {
+                    let Ok(succ_idx_u32) = u32::try_from(succ_idx) else {
+                        stop = ParentStop::Incomplete;
+                        return Ok(false);
+                    };
+                    let pos = (u64::from(u) << 32) | u64::from(succ_idx_u32);
+                    let action =
+                        compiled.code.sites.get(emit.site as usize).map(|s| ActionId(s.action));
+                    let packed_action = pack_action(action, emit.overflow.is_some());
 
-                        let inserted = loop {
-                            match writer.try_insert(succ, key, h, pos, packed_action) {
-                                LevelInsert::New(id) => break Some(Ok(id)),
-                                LevelInsert::Seen(id) => break Some(Err(id)),
-                                LevelInsert::NeedGrow(min_cap) => {
-                                    shared.grow.request(min_cap);
-                                    if !shared.grow.park(&task.level_table, shared.workers) {
-                                        break None;
-                                    }
+                    let inserted = loop {
+                        match writer.try_insert(succ, key, h, pos, packed_action) {
+                            LevelInsert::New(id) => break Some(Ok(id)),
+                            LevelInsert::Seen(id) => break Some(Err(id)),
+                            LevelInsert::NeedGrow(min_cap) => {
+                                shared.grow.request(min_cap);
+                                if !shared.grow.park(&task.level_table, shared.workers) {
+                                    break None;
                                 }
-                                LevelInsert::Full => break None,
                             }
-                        };
-                        let Some(inserted) = inserted else {
-                            stop = ParentStop::Incomplete;
-                            return Ok(false);
-                        };
+                            LevelInsert::Full => break None,
+                        }
+                    };
+                    let Some(inserted) = inserted else {
+                        stop = ParentStop::Incomplete;
+                        return Ok(false);
+                    };
 
-                        match inserted {
-                            Ok(id) => {
-                                // Record `p` in `max_new_parent` BEFORE incrementing `new_count` so
-                                // any thread observing `new_count > remaining` sees a sound upper
-                                // bound covering all `remaining + 1` distinct keys.
-                                task.max_new_parent.fetch_max(p, Ordering::Release);
-                                let prev = task.new_count.fetch_add(1, Ordering::AcqRel);
-                                local_distinct += 1;
+                    match inserted {
+                        Ok(id) => {
+                            // Record `p` in `max_new_parent` BEFORE incrementing `new_count` so
+                            // any thread observing `new_count > remaining` sees a sound upper
+                            // bound covering all `remaining + 1` distinct keys.
+                            task.max_new_parent.fetch_max(p, Ordering::Release);
+                            let prev = task.new_count.fetch_add(1, Ordering::AcqRel);
+                            local_distinct += 1;
 
-                                if local_distinct > task.remaining {
-                                    task.cut.fetch_min(p, Ordering::Release);
+                            if local_distinct > task.remaining {
+                                task.cut.fetch_min(p, Ordering::Release);
+                                out.unchecked_budget_ids.push(id);
+                                stop = ParentStop::Incomplete;
+                                return Ok(false);
+                            }
+                            if prev >= task.remaining {
+                                let bound = task.max_new_parent.load(Ordering::Acquire);
+                                task.cut.fetch_min(bound, Ordering::Release);
+                                if p >= bound {
                                     out.unchecked_budget_ids.push(id);
                                     stop = ParentStop::Incomplete;
                                     return Ok(false);
                                 }
-                                if prev >= task.remaining {
-                                    let bound = task.max_new_parent.load(Ordering::Acquire);
-                                    task.cut.fetch_min(bound, Ordering::Release);
-                                    if p >= bound {
+                            }
+
+                            let type_fail = match emit.overflow {
+                                Some(ov) => compiled.types.overflowing(heap.store, succ, ov),
+                                None => compiled.types.failing(heap.store, succ, None),
+                            };
+                            if let Some(name) = type_fail {
+                                out.type_fails.push((id.index() as u32, name.to_owned()));
+                            }
+                            for (inv_idx, inv) in compiled.invariants.iter().enumerate() {
+                                if prior_inv_violated[inv_idx] {
+                                    continue;
+                                }
+                                match checks.holds(heap, &inv.entry, succ, None) {
+                                    Ok(true) => {}
+                                    Ok(false) => {
+                                        out.inv_fails.push((id.index() as u32, inv_idx as u32));
+                                    }
+                                    Err(_) => {
+                                        // Do NOT lower `task.cut`: an earlier parent in this level
+                                        // may already have seen this key or falsified `inv`, making
+                                        // this invariant evaluation unreachable in sequential BFS.
+                                        // Record `id` as unchecked in case an earlier parent also
+                                        // emits this key and adopts it via `lower_mark`.
                                         out.unchecked_budget_ids.push(id);
                                         stop = ParentStop::Incomplete;
                                         return Ok(false);
                                     }
                                 }
-
-                                let type_fail = match emit.overflow {
-                                    Some(ov) => compiled.types.overflowing(heap.store, succ, ov),
-                                    None => compiled.types.failing(heap.store, succ, None),
-                                };
-                                if let Some(name) = type_fail {
-                                    out.type_fails.push((id.index() as u32, name.to_owned()));
-                                }
-                                for (inv_idx, inv) in compiled.invariants.iter().enumerate() {
-                                    if prior_inv_violated[inv_idx] {
-                                        continue;
-                                    }
-                                    match checks.holds(heap, &inv.entry, succ, None) {
-                                        Ok(true) => {}
-                                        Ok(false) => {
-                                            out.inv_fails.push((id.index() as u32, inv_idx as u32));
-                                        }
-                                        Err(_) => {
-                                            // Do NOT lower `task.cut`: an earlier parent in this level
-                                            // may already have seen this key or falsified `inv`, making
-                                            // this invariant evaluation unreachable in sequential BFS.
-                                            // Record `id` as unchecked in case an earlier parent also
-                                            // emits this key and adopts it via `lower_mark`.
-                                            out.unchecked_budget_ids.push(id);
-                                            stop = ParentStop::Incomplete;
-                                            return Ok(false);
-                                        }
-                                    }
-                                }
-                                EdgeTarget::level(id)
                             }
-                            Err(id) => {
-                                if task.level_table.lower_mark(id, pos) {
-                                    let recheck_type = task.keyed
-                                        || emit.overflow.is_some()
-                                        || task.level_table.had_overflow(id);
-                                    let type_fail = if recheck_type {
-                                        match emit.overflow {
-                                            Some(ov) => compiled
-                                                .types
-                                                .overflowing(heap.store, succ, ov)
-                                                .map(str::to_owned),
-                                            None => compiled
-                                                .types
-                                                .failing(heap.store, succ, None)
-                                                .map(str::to_owned),
-                                        }
-                                    } else {
-                                        None
-                                    };
-                                    out.kept.push(KeptEntry {
-                                        id,
-                                        pos,
-                                        action,
-                                        words: if task.keyed { succ.to_vec() } else { Vec::new() },
-                                        type_fail,
-                                        recheck_type,
-                                    });
-                                }
-                                EdgeTarget::level(id)
-                            }
+                            EdgeTarget::level(id)
                         }
-                    };
+                        Err(id) => {
+                            if task.level_table.lower_mark(id, pos) {
+                                let recheck_type = seen.keyed
+                                    || emit.overflow.is_some()
+                                    || task.level_table.had_overflow(id);
+                                let type_fail = if recheck_type {
+                                    match emit.overflow {
+                                        Some(ov) => compiled
+                                            .types
+                                            .overflowing(heap.store, succ, ov)
+                                            .map(str::to_owned),
+                                        None => compiled
+                                            .types
+                                            .failing(heap.store, succ, None)
+                                            .map(str::to_owned),
+                                    }
+                                } else {
+                                    None
+                                };
+                                out.kept.push(KeptEntry {
+                                    id,
+                                    pos,
+                                    action,
+                                    words: if seen.keyed { succ.to_vec() } else { Vec::new() },
+                                    type_fail,
+                                    recheck_type,
+                                });
+                            }
+                            EdgeTarget::level(id)
+                        }
+                    }
+                };
 
                 out.edges.push(target);
 
@@ -1535,6 +1447,46 @@ fn expand_level_worker<'s, H: Fn(&[Word]) -> u64 + Sync>(
             }
         }
     }
+}
+
+/// Checks state constraints on `succ` and, when `cur` is provided, step constraints on
+/// `(cur, succ)`, forwarding overflow overrides when present.
+#[inline]
+fn in_model<'s>(
+    compiled: &Compiled,
+    checks: &mut Vm<'_, 's>,
+    heap: &mut Heap<'s>,
+    cur: Option<&[Word]>,
+    succ: &[Word],
+    overflow: Option<&[Option<Word>]>,
+) -> Result<bool, Error> {
+    if compiled.constraints.is_empty() && (cur.is_none() || compiled.step_constraints.is_empty()) {
+        return Ok(true);
+    }
+    let state_ok = match overflow {
+        Some(ov) => checks
+            .with_overflow(crate::code::Src::Cur, ov, |vm| {
+                failing(vm, heap, &compiled.constraints, succ, None, Fields::ALL)
+            })?
+            .is_none(),
+        None => failing(checks, heap, &compiled.constraints, succ, None, Fields::ALL)?.is_none(),
+    };
+    if !state_ok {
+        return Ok(false);
+    }
+    let Some(cur) = cur else {
+        return Ok(true);
+    };
+    let step_ok = match overflow {
+        Some(ov) => checks
+            .with_overflow(crate::code::Src::Next, ov, |vm| {
+                failing(vm, heap, &compiled.step_constraints, cur, Some(succ), Fields::ALL)
+            })?
+            .is_none(),
+        None => failing(checks, heap, &compiled.step_constraints, cur, Some(succ), Fields::ALL)?
+            .is_none(),
+    };
+    Ok(step_ok)
 }
 
 /// Computes the canonical deduplication key slice for `state` without heap allocation
@@ -1651,14 +1603,83 @@ fn maybe_promote_native(
     }
 }
 
-/// Mutable exploration state owned by the coordinator thread between BFS level barriers.
-struct ExploreState {
+/// Lockstep flat state/key word arenas paired with their collision-checked hash index.
+struct SeenKeys {
     word_width: usize,
     keyed: bool,
     key_width: usize,
-    seen: WordArenaIndex,
+    index: WordArenaIndex,
     state_words: Vec<Word>,
     key_words: Vec<Word>,
+}
+
+impl SeenKeys {
+    fn new(word_width: usize, keyed: bool, key_width: usize) -> Self {
+        Self {
+            word_width,
+            keyed,
+            key_width,
+            index: WordArenaIndex::new(),
+            state_words: Vec::new(),
+            key_words: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn key_arena(&self) -> &[Word] {
+        if self.keyed { &self.key_words } else { &self.state_words }
+    }
+
+    #[inline]
+    fn state_slice(&self, idx: usize) -> &[Word] {
+        let start = idx * self.word_width;
+        &self.state_words[start..start + self.word_width]
+    }
+
+    #[inline]
+    fn get(&self, key: &[Word], hash: u64) -> Option<u32> {
+        self.index.get(self.key_arena(), self.key_width, key, hash)
+    }
+
+    #[inline]
+    fn insert(
+        &mut self,
+        state: &[Word],
+        key: &[Word],
+        idx: u32,
+        hash: u64,
+        rehash: &impl Fn(&[Word]) -> u64,
+    ) {
+        self.state_words.extend_from_slice(state);
+        if self.keyed {
+            self.key_words.extend_from_slice(key);
+        }
+        let arena: &[Word] = if self.keyed { &self.key_words } else { &self.state_words };
+        self.index.insert(arena, self.key_width, idx, hash, rehash);
+    }
+
+    fn reserve_for(&mut self, additional: usize, rehash: &impl Fn(&[Word]) -> u64) {
+        let arena: &[Word] = if self.keyed { &self.key_words } else { &self.state_words };
+        self.index.reserve_for(additional, arena, self.key_width, rehash);
+        self.state_words.reserve(additional * self.word_width);
+        if self.keyed {
+            self.key_words.reserve(additional * self.key_width);
+        }
+    }
+
+    #[inline]
+    fn insert_pre_reserved(&mut self, state: &[Word], key: &[Word], idx: u32, hash: u64) {
+        self.state_words.extend_from_slice(state);
+        if self.keyed {
+            self.key_words.extend_from_slice(key);
+        }
+        self.index.insert_pre_reserved(idx, hash);
+    }
+}
+
+/// Mutable exploration state owned by the coordinator thread between BFS level barriers.
+struct ExploreState {
+    seen: SeenKeys,
     state_depth: Vec<u32>,
     parent: Vec<Option<(u32, Option<ActionId>)>>,
     succ_offsets: Vec<usize>,
@@ -1673,6 +1694,35 @@ struct ExploreState {
     truncated: bool,
     truncation_reason: Option<String>,
     stopped_reason: Option<String>,
+}
+
+impl ExploreState {
+    fn truncate(&mut self, reason: String) {
+        self.truncated = true;
+        self.truncation_reason = Some(reason);
+    }
+
+    fn fail_or_stop(
+        &mut self,
+        compiled: &Compiled,
+        err_msg: String,
+    ) -> Result<ParentStepOutcome, String> {
+        if let Some(prior) = prior_violation_summary(
+            compiled,
+            &self.assumptions_failed,
+            &self.invariant_violations,
+            &self.type_violations,
+            &self.step_property_violations,
+            self.deadlocks,
+        ) {
+            let reason =
+                format!("stopped during post-violation exploration (after {prior}): {err_msg}");
+            self.truncate(reason.clone());
+            self.stopped_reason = Some(reason);
+            return Ok(ParentStepOutcome::BreakLevel);
+        }
+        Err(err_msg)
+    }
 }
 
 enum ParentStepOutcome {
@@ -1699,88 +1749,41 @@ fn expand_single_parent<'s>(
     u_usize: usize,
     cur_depth: u32,
     depth_cap: Option<u32>,
-    level_truncated: &mut bool,
 ) -> Result<ParentStepOutcome, String> {
     let u = u_usize as u32;
     cur.clear();
-    let start = u_usize * st.word_width;
-    cur.extend_from_slice(&st.state_words[start..start + st.word_width]);
+    cur.extend_from_slice(st.seen.state_slice(u_usize));
     let mut raw_succs: u64 = 0;
     out.clear();
     let mut step_err: Option<String> = None;
-    let has_constraints = !compiled.constraints.is_empty() || !compiled.step_constraints.is_empty();
 
     let step_res = walk.run(heap, &compiled.next, cur, &mut |heap, succ, emit| {
         raw_succs += 1;
         st.generated += 1;
 
-        if has_constraints {
-            let in_model = if let Some(ov) = emit.overflow {
-                checks
-                    .with_overflow(crate::code::Src::Cur, ov, |vm| {
-                        failing(vm, heap, &compiled.constraints, succ, None, Fields::ALL)
-                    })?
-                    .is_none()
-                    && checks
-                        .with_overflow(crate::code::Src::Next, ov, |vm| {
-                            failing(
-                                vm,
-                                heap,
-                                &compiled.step_constraints,
-                                cur,
-                                Some(succ),
-                                Fields::ALL,
-                            )
-                        })?
-                        .is_none()
-            } else {
-                failing(checks, heap, &compiled.constraints, succ, None, Fields::ALL)?.is_none()
-                    && failing(
-                        checks,
-                        heap,
-                        &compiled.step_constraints,
-                        cur,
-                        Some(succ),
-                        Fields::ALL,
-                    )?
-                    .is_none()
-            };
-            if !in_model {
-                return Ok(true);
-            }
+        if !in_model(compiled, checks, heap, Some(cur), succ, emit.overflow)? {
+            return Ok(true);
         }
 
         let key = state_key_slice(compiled, checks, heap, renamer, succ, view_slot)?;
         let h = hash_fn(key);
-        let lookup_arena: &[Word] = if st.keyed { &st.key_words } else { &st.state_words };
-        let target_idx = if let Some(existing) = st.seen.get(lookup_arena, st.key_width, key, h) {
+        let target_idx = if let Some(existing) = st.seen.get(key, h) {
             existing
         } else {
             if let Some(cap) = depth_cap {
-                st.truncated = true;
-                *level_truncated = true;
-                st.truncation_reason = Some(format!("max_depth ({cap})"));
+                st.truncate(format!("max_depth ({cap})"));
                 return Ok(true);
             }
             if st.state_depth.len() as u64 >= options.max_states {
-                st.truncated = true;
-                *level_truncated = true;
-                st.truncation_reason = Some(format!("max_states ({})", options.max_states));
+                st.truncate(format!("max_states ({})", options.max_states));
                 return Ok(false);
             }
             let Ok(idx) = u32::try_from(st.state_depth.len()) else {
-                st.truncated = true;
-                *level_truncated = true;
-                st.truncation_reason = Some(format!("max_states ({})", u32::MAX));
+                st.truncate(format!("max_states ({})", u32::MAX));
                 return Ok(false);
             };
             let action = compiled.code.sites.get(emit.site as usize).map(|s| ActionId(s.action));
-            st.state_words.extend_from_slice(succ);
-            if st.keyed {
-                st.key_words.extend_from_slice(key);
-            }
-            let insert_arena: &[Word] = if st.keyed { &st.key_words } else { &st.state_words };
-            st.seen.insert(insert_arena, st.key_width, idx, h, hash_fn);
+            st.seen.insert(succ, key, idx, h, hash_fn);
             st.state_depth.push(cur_depth + 1);
             st.parent.push(Some((u, action)));
             if let Err(e) = check_state_props(
@@ -1827,23 +1830,7 @@ fn expand_single_parent<'s>(
     };
 
     if let Some(err_msg) = runtime_err {
-        if let Some(prior) = prior_violation_summary(
-            compiled,
-            &st.assumptions_failed,
-            &st.invariant_violations,
-            &st.type_violations,
-            &st.step_property_violations,
-            st.deadlocks,
-        ) {
-            let reason =
-                format!("stopped during post-violation exploration (after {prior}): {err_msg}");
-            st.truncated = true;
-            *level_truncated = true;
-            st.truncation_reason = Some(reason.clone());
-            st.stopped_reason = Some(reason);
-            return Ok(ParentStepOutcome::BreakLevel);
-        }
-        return Err(err_msg);
+        return st.fail_or_stop(compiled, err_msg);
     }
 
     out.sort_unstable();
@@ -1851,7 +1838,7 @@ fn expand_single_parent<'s>(
     st.succ_targets.extend_from_slice(out);
     st.succ_offsets.push(st.succ_targets.len());
 
-    if *level_truncated && depth_cap.is_none() {
+    if st.truncated && depth_cap.is_none() {
         // Stopped mid-state due to max_states; do not classify this state as deadlock.
         return Ok(ParentStepOutcome::BreakLevel);
     }
@@ -1863,24 +1850,7 @@ fn expand_single_parent<'s>(
                 Ok(b) => b,
                 Err(e) => {
                     let err_msg = format!("evaluating terminal {}: {}", term.name, e.message);
-                    if let Some(prior) = prior_violation_summary(
-                        compiled,
-                        &st.assumptions_failed,
-                        &st.invariant_violations,
-                        &st.type_violations,
-                        &st.step_property_violations,
-                        st.deadlocks,
-                    ) {
-                        let reason = format!(
-                            "stopped during post-violation exploration (after {prior}): {err_msg}"
-                        );
-                        st.truncated = true;
-                        *level_truncated = true;
-                        st.truncation_reason = Some(reason.clone());
-                        st.stopped_reason = Some(reason);
-                        return Ok(ParentStepOutcome::BreakLevel);
-                    }
-                    return Err(err_msg);
+                    return st.fail_or_stop(compiled, err_msg);
                 }
             },
             None => false,
@@ -1961,7 +1931,6 @@ fn commit_parallel_level<'s>(
     remaining: u64,
     level_table: LevelTable,
     worker_outs: &mut [std::sync::MutexGuard<'_, WorkerLevelOut>],
-    level_truncated: &mut bool,
 ) -> Result<(), String> {
     let frontier_len = level_end - level_start;
 
@@ -2017,7 +1986,7 @@ fn commit_parallel_level<'s>(
                 override_type_fails.push((entry.id, name));
             }
         }
-        if st.keyed {
+        if st.seen.keyed {
             replaced_inv_ids.insert(entry.id);
             match eval_level_invariants(compiled, prior_inv_violated, &entry.words, checks, heap) {
                 Ok(fails) => {
@@ -2126,14 +2095,7 @@ fn commit_parallel_level<'s>(
 
     if !new_states.is_empty() {
         let n_new = new_states.len();
-        {
-            let arena_ref: &[Word] = if st.keyed { &st.key_words } else { &st.state_words };
-            st.seen.reserve_for(n_new, arena_ref, st.key_width, hash_fn);
-        }
-        st.state_words.reserve(n_new * st.word_width);
-        if st.keyed {
-            st.key_words.reserve(n_new * st.key_width);
-        }
+        st.seen.reserve_for(n_new, hash_fn);
         st.state_depth.reserve(n_new);
         st.parent.reserve(n_new);
 
@@ -2145,11 +2107,8 @@ fn commit_parallel_level<'s>(
                 .get(&id)
                 .map(Vec::as_slice)
                 .unwrap_or_else(|| level_table.state_slice(id));
-            st.state_words.extend_from_slice(words);
-            if st.keyed {
-                st.key_words.extend_from_slice(level_table.key_slice(id));
-            }
-            st.seen.insert_pre_reserved(global_id, level_table.entry_hash(id));
+            let key = if st.seen.keyed { level_table.key_slice(id) } else { words };
+            st.seen.insert_pre_reserved(words, key, global_id, level_table.entry_hash(id));
             st.state_depth.push(cur_depth + 1);
             let parent_u = (pos >> 32) as u32;
             let action =
@@ -2211,9 +2170,7 @@ fn commit_parallel_level<'s>(
         if rec.hit_depth_cap
             && let Some(cap) = depth_cap
         {
-            st.truncated = true;
-            *level_truncated = true;
-            st.truncation_reason = Some(format!("max_depth ({cap})"));
+            st.truncate(format!("max_depth ({cap})"));
         }
 
         out.clear();
@@ -2260,21 +2217,8 @@ fn commit_parallel_level<'s>(
     // 6. Phase B: Replay any cutoff/error tail sequentially (typically 0 or 1 parent).
     for u_usize in (level_start + fast_end)..level_end {
         match expand_single_parent(
-            compiled,
-            options,
-            hash_fn,
-            st,
-            heap,
-            walk,
-            checks,
-            renamer,
-            view_slot,
-            cur,
-            out,
-            u_usize,
-            cur_depth,
-            depth_cap,
-            level_truncated,
+            compiled, options, hash_fn, st, heap, walk, checks, renamer, view_slot, cur, out,
+            u_usize, cur_depth, depth_cap,
         )? {
             ParentStepOutcome::Continue => {}
             ParentStepOutcome::BreakLevel => break,
@@ -2282,6 +2226,58 @@ fn commit_parallel_level<'s>(
     }
 
     Ok(())
+}
+
+/// Runs a sequential BFS level and reclaims any retired `Store` tables when running after the
+/// store has transitioned into shared mode.
+#[allow(clippy::too_many_arguments)]
+fn expand_inline_level<'s>(
+    compiled: &Compiled,
+    options: &GraphOptions,
+    hash_fn: &impl Fn(&[Word]) -> u64,
+    st: &mut ExploreState,
+    store: &Store,
+    store_is_shared: bool,
+    heap: &mut Heap<'s>,
+    walk: &mut Vm<'_, 's>,
+    checks: &mut Vm<'_, 's>,
+    renamer: &mut Renamer,
+    view_slot: &mut [Word; 1],
+    cur: &mut Vec<Word>,
+    out: &mut Vec<u32>,
+    level_start: usize,
+    level_end: usize,
+    cur_depth: u32,
+    depth_cap: Option<u32>,
+    started: Instant,
+) -> Result<(), String> {
+    let inline_res = (|| -> Result<(), String> {
+        for u_usize in level_start..level_end {
+            if u_usize > level_start {
+                maybe_promote_native(
+                    &compiled.code,
+                    heap.store,
+                    st.state_depth.len(),
+                    st.generated,
+                    started,
+                );
+            }
+            match expand_single_parent(
+                compiled, options, hash_fn, st, heap, walk, checks, renamer, view_slot, cur, out,
+                u_usize, cur_depth, depth_cap,
+            )? {
+                ParentStepOutcome::Continue => {}
+                ParentStepOutcome::BreakLevel => break,
+            }
+        }
+        Ok(())
+    })();
+    if store_is_shared {
+        // SAFETY: all parallel workers are parked at `start.wait()` during inline levels,
+        // so any tables retired by `grow_live` can be reclaimed now.
+        unsafe { store.reclaim_old_tables() };
+    }
+    inline_res
 }
 
 /// Explores `program`'s exact transition system without COI, POR, or automatic symmetry.
@@ -2324,13 +2320,13 @@ fn explore_here_with_hash_stats(
     let store_writers = if max_workers > 1 { max_workers + 1 } else { 1 };
     let store = Arc::new(Store::new(FIRST_LOG2, store_writers));
     store.set_single_threaded(true);
-    let mut heap = Some(Heap::new(store.writer(0)));
+    let mut heap = Heap::new(store.writer(0));
 
     let mut compiled = compile_with_options(
         program,
         &[],
         &[],
-        heap.as_mut().expect("coordinator heap"),
+        &mut heap,
         options.backend,
         false, // POR disabled (exact)
         false, // arm tracking disabled
@@ -2344,7 +2340,7 @@ fn explore_here_with_hash_stats(
     // Evaluate every assumption independently.
     let mut assumptions_failed = Vec::new();
     for assumption in &compiled.assumptions {
-        match checks.holds(heap.as_mut().expect("coordinator heap"), &assumption.entry, &[], None) {
+        match checks.holds(&mut heap, &assumption.entry, &[], None) {
             Ok(true) => {}
             Ok(false) => assumptions_failed.push(assumption.name.clone()),
             Err(err) => {
@@ -2353,14 +2349,9 @@ fn explore_here_with_hash_stats(
         }
     }
 
-    compiled.symmetry = Symmetry::new(
-        program,
-        &compiled.code.layout,
-        heap.as_mut().expect("coordinator heap"),
-        &compiled.consts,
-        false,
-    )
-    .map_err(|e| e.message)?;
+    compiled.symmetry =
+        Symmetry::new(program, &compiled.code.layout, &mut heap, &compiled.consts, false)
+            .map_err(|e| e.message)?;
 
     // Promote to Cranelift native machine code before `init` when `init` iterates over large
     // function/subset spaces (matching `search.rs`).
@@ -2378,12 +2369,7 @@ fn explore_here_with_hash_stats(
     let mut renamer = Renamer::default();
     let mut view_slot = [Word::FALSE; 1];
     let mut st = ExploreState {
-        word_width,
-        keyed,
-        key_width,
-        seen: WordArenaIndex::new(),
-        state_words: Vec::new(),
-        key_words: Vec::new(),
+        seen: SeenKeys::new(word_width, keyed, key_width),
         state_depth: Vec::new(),
         parent: Vec::new(),
         succ_offsets: vec![0],
@@ -2402,73 +2388,49 @@ fn explore_here_with_hash_stats(
 
     // 1. Initial states (depth 1).
     let mut init_err: Option<String> = None;
-    let init_res = walk.run(
-        heap.as_mut().expect("coordinator heap"),
-        &compiled.init,
-        &[],
-        &mut |heap, state, emit| {
-            st.generated += 1;
-            if st.generated.is_multiple_of(256) {
-                maybe_promote_native(&compiled.code, heap.store, st.state_depth.len(), st.generated, started);
-            }
-            if let Some(0) = options.max_depth {
-                st.truncated = true;
-                st.truncation_reason = Some("max_depth (0)".to_owned());
+    let init_res = walk.run(&mut heap, &compiled.init, &[], &mut |heap, state, emit| {
+        st.generated += 1;
+        if st.generated.is_multiple_of(256) {
+            maybe_promote_native(&compiled.code, heap.store, st.state_depth.len(), st.generated, started);
+        }
+        if let Some(0) = options.max_depth {
+            st.truncate("max_depth (0)".to_owned());
+            return Ok(false);
+        }
+        if !in_model(&compiled, &mut checks, heap, None, state, emit.overflow)? {
+            return Ok(true);
+        }
+        let key =
+            state_key_slice(&compiled, &mut checks, heap, &mut renamer, state, &mut view_slot)?;
+        let h = hash_fn(key);
+        if st.seen.get(key, h).is_none() {
+            if st.state_depth.len() as u64 >= options.max_states {
+                st.truncate(format!("max_states ({})", options.max_states));
                 return Ok(false);
             }
-            let in_model = if let Some(ov) = emit.overflow {
-                checks
-                    .with_overflow(crate::code::Src::Cur, ov, |vm| {
-                        failing(vm, heap, &compiled.constraints, state, None, Fields::ALL)
-                    })?
-                    .is_none()
-            } else {
-                failing(&mut checks, heap, &compiled.constraints, state, None, Fields::ALL)?
-                    .is_none()
+            let Ok(idx) = u32::try_from(st.state_depth.len()) else {
+                st.truncate(format!("max_states ({})", u32::MAX));
+                return Ok(false);
             };
-            if !in_model {
-                return Ok(true);
+            st.seen.insert(state, key, idx, h, &hash_fn);
+            st.state_depth.push(1);
+            st.parent.push(None);
+            if let Err(e) = check_state_props(
+                &compiled,
+                idx,
+                state,
+                emit.overflow,
+                &mut checks,
+                heap,
+                &mut st.type_violations,
+                &mut st.invariant_violations,
+            ) {
+                init_err = Some(e);
+                return Ok(false);
             }
-            let key =
-                state_key_slice(&compiled, &mut checks, heap, &mut renamer, state, &mut view_slot)?;
-            let h = hash_fn(key);
-            let lookup_arena: &[Word] = if st.keyed { &st.key_words } else { &st.state_words };
-            if st.seen.get(lookup_arena, st.key_width, key, h).is_none() {
-                if st.state_depth.len() as u64 >= options.max_states {
-                    st.truncated = true;
-                    st.truncation_reason = Some(format!("max_states ({})", options.max_states));
-                    return Ok(false);
-                }
-                let Ok(idx) = u32::try_from(st.state_depth.len()) else {
-                    st.truncated = true;
-                    st.truncation_reason = Some(format!("max_states ({})", u32::MAX));
-                    return Ok(false);
-                };
-                st.state_words.extend_from_slice(state);
-                if st.keyed {
-                    st.key_words.extend_from_slice(key);
-                }
-                let insert_arena: &[Word] = if st.keyed { &st.key_words } else { &st.state_words };
-                st.seen.insert(insert_arena, st.key_width, idx, h, &hash_fn);
-                st.state_depth.push(1);
-                st.parent.push(None);
-                if let Err(e) = check_state_props(
-                    &compiled,
-                    idx,
-                    state,
-                    emit.overflow,
-                    &mut checks,
-                    heap,
-                    &mut st.type_violations,
-                    &mut st.invariant_violations,
-                ) {
-                    init_err = Some(e);
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        },
-    );
+        }
+        Ok(true)
+    });
     if let Some(e) = init_err {
         return Err(e);
     }
@@ -2488,7 +2450,7 @@ fn explore_here_with_hash_stats(
 
     let pool_shared =
         (max_workers > 1).then(|| PoolShared::new(max_workers, &compiled, &store, &hash_fn));
-    let bfs_res: Result<(), String> = std::thread::scope(|scope| {
+    let mut st = std::thread::scope(|scope| {
         let mut pool_guard: Option<PoolShutdown<'_, _>> = None;
 
         while !st.truncated && level_start < level_end {
@@ -2502,7 +2464,6 @@ fn explore_here_with_hash_stats(
 
             let level_started = Instant::now();
             let gen_before = st.generated;
-            let mut level_truncated = false;
 
             let run_inline = max_workers <= 1
                 || frontier_len <= 1
@@ -2511,55 +2472,32 @@ fn explore_here_with_hash_stats(
                     && prev_level_us <= INLINE_LEVEL_US_MAX);
 
             if run_inline {
-                let coord_heap = heap.as_mut().expect("coordinator heap");
-                let inline_res = (|| -> Result<(), String> {
-                    for u_usize in level_start..level_end {
-                        if u_usize > level_start {
-                            maybe_promote_native(
-                                &compiled.code,
-                                coord_heap.store,
-                                st.state_depth.len(),
-                                st.generated,
-                                started,
-                            );
-                        }
-                        match expand_single_parent(
-                            &compiled,
-                            options,
-                            &hash_fn,
-                            &mut st,
-                            coord_heap,
-                            &mut walk,
-                            &mut checks,
-                            &mut renamer,
-                            &mut view_slot,
-                            &mut cur,
-                            &mut out,
-                            u_usize,
-                            cur_depth,
-                            depth_cap,
-                            &mut level_truncated,
-                        )? {
-                            ParentStepOutcome::Continue => {}
-                            ParentStepOutcome::BreakLevel => break,
-                        }
-                    }
-                    Ok(())
-                })();
-                if pool_guard.is_some() {
-                    // SAFETY: all parallel workers are parked at `start.wait()` during inline
-                    // levels, so any tables retired by `grow_live` can be reclaimed now.
-                    unsafe { store.reclaim_old_tables() };
-                }
-                inline_res?;
+                expand_inline_level(
+                    &compiled,
+                    options,
+                    &hash_fn,
+                    &mut st,
+                    &store,
+                    pool_guard.is_some(),
+                    &mut heap,
+                    &mut walk,
+                    &mut checks,
+                    &mut renamer,
+                    &mut view_slot,
+                    &mut cur,
+                    &mut out,
+                    level_start,
+                    level_end,
+                    cur_depth,
+                    depth_cap,
+                    started,
+                )?;
             } else {
                 let shared = pool_shared.as_ref().expect("pool shared when max_workers > 1");
                 if pool_guard.is_none() {
-                    // Transition `Store` from single-threaded to shared mode before lazily
-                    // spawning worker threads, preserving arena 0's cursor.
-                    heap.take();
-                    store.set_single_threaded(false);
-                    heap = Some(Heap::new(store.writer(0)));
+                    // Transition `Store` and coordinator writer from single-threaded to shared
+                    // mode together before lazily spawning worker threads.
+                    heap.make_shared();
                     for w in 0..max_workers {
                         let spawned = std::thread::Builder::new()
                             .name(format!("spock-graph-{w}"))
@@ -2598,18 +2536,10 @@ fn explore_here_with_hash_stats(
                     .collect();
 
                 let task = Arc::new(ParallelLevelTask {
-                    state_words_ptr: st.state_words.as_ptr(),
-                    state_words_len: st.state_words.len(),
-                    key_words_ptr: st.key_words.as_ptr(),
-                    key_words_len: st.key_words.len(),
-                    seen_ptr: &st.seen as *const WordArenaIndex,
-                    prior_inv_violated_ptr: prior_inv_violated.as_ptr(),
-                    prior_inv_violated_len: prior_inv_violated.len(),
+                    st,
+                    prior_inv_violated,
                     level_start,
                     frontier_len,
-                    word_width: st.word_width,
-                    keyed: st.keyed,
-                    key_width: st.key_width,
                     depth_cap,
                     remaining: remaining_usize,
                     claim: AtomicUsize::new(0),
@@ -2617,9 +2547,9 @@ fn explore_here_with_hash_stats(
                     max_new_parent: AtomicUsize::new(0),
                     new_count: AtomicUsize::new(0),
                     level_table: LevelTable::new(
-                        st.word_width,
-                        st.keyed,
-                        st.key_width,
+                        word_width,
+                        keyed,
+                        key_width,
                         level_log2,
                         max_workers,
                     ),
@@ -2659,6 +2589,8 @@ fn explore_here_with_hash_stats(
 
                 let owned_task = Arc::try_unwrap(completed_task)
                     .map_err(|_| "parallel level task still referenced".to_owned())?;
+                st = owned_task.st;
+                let prior_inv_violated = owned_task.prior_inv_violated;
                 let mut worker_outs: Vec<_> = shared
                     .outs
                     .iter()
@@ -2670,7 +2602,7 @@ fn explore_here_with_hash_stats(
                     options,
                     &hash_fn,
                     &mut st,
-                    heap.as_mut().expect("coordinator heap"),
+                    &mut heap,
                     &mut walk,
                     &mut checks,
                     &mut renamer,
@@ -2685,7 +2617,6 @@ fn explore_here_with_hash_stats(
                     remaining_u64,
                     owned_task.level_table,
                     &mut worker_outs,
-                    &mut level_truncated,
                 );
                 // SAFETY: all parallel workers remain parked at `start.wait()` during Phase B
                 // sequential replay, so any tables retired by `grow_live` can be reclaimed now.
@@ -2693,7 +2624,7 @@ fn explore_here_with_hash_stats(
                 commit_res?;
             }
 
-            if !level_truncated {
+            if !st.truncated {
                 complete_depth = cur_depth;
             }
             let next_end = st.state_depth.len();
@@ -2707,9 +2638,8 @@ fn explore_here_with_hash_stats(
         }
 
         drop(pool_guard);
-        Ok(())
-    });
-    bfs_res?;
+        Ok(st)
+    })?;
 
     // Pad CSR offsets for any unexpanded frontier/tail states with empty successor slices.
     let state_count = st.state_depth.len();
@@ -2718,8 +2648,9 @@ fn explore_here_with_hash_stats(
     // Free exploration-only allocations (seen hash table, symmetry/view key arena, VM, JIT code)
     // before retaining only the compact graph + lazy decode schema.
     drop(pool_shared);
-    drop(st.seen);
-    drop(st.key_words);
+    let mut state_words = st.seen.state_words;
+    drop(st.seen.index);
+    drop(st.seen.key_words);
     drop(renamer);
     drop(walk);
     drop(checks);
@@ -2733,7 +2664,7 @@ fn explore_here_with_hash_stats(
     // Reclaim dead exploration-only compound values (e.g. symmetry renamings, `init`
     // comprehensions, filtered-out states) by copying only live words reachable from
     // `state_words` and `layout.domains` into a compact store.
-    let store = match compact_live_store(&store, &mut st.state_words, &mut layout) {
+    let store = match compact_live_store(&store, &mut state_words, &mut layout) {
         Some(compacted) => compacted,
         None => store,
     };
@@ -2746,7 +2677,7 @@ fn explore_here_with_hash_stats(
         field_names,
     });
 
-    st.state_words.shrink_to_fit();
+    state_words.shrink_to_fit();
     st.succ_offsets.shrink_to_fit();
     st.succ_targets.shrink_to_fit();
     st.state_depth.shrink_to_fit();
@@ -2754,7 +2685,7 @@ fn explore_here_with_hash_stats(
 
     Ok((
     ExploredGraph {
-            state_words: st.state_words,
+            state_words,
             word_width,
             succ_offsets: st.succ_offsets,
             succ_targets: st.succ_targets,
@@ -2780,9 +2711,76 @@ fn explore_here_with_hash_stats(
     ))
 }
 
+/// Copies a single `Word` (and any transitively referenced compound entries) from `src` into
+/// `dst`, preserving DAG sharing via `memo`. Immediate words and leaf bit/string blobs are
+/// handled directly; compound collections keep their canonical sorted word order because
+/// Spock's value order never depends on store IDs.
+fn compact_word(
+    src: &Store,
+    dst: &mut StoreWriter<'_>,
+    w: Word,
+    memo: &mut FxHashMap<Word, Word>,
+    scratch: &mut Vec<Word>,
+) -> Word {
+    if !w.is_compound() {
+        return w;
+    }
+    if let Some(&mapped) = memo.get(&w) {
+        return mapped;
+    }
+    let (kind, words) = src.get(w);
+    let mapped = match kind {
+        Kind::Big | Kind::BitVec | Kind::String | Kind::Float | Kind::Rational => {
+            dst.intern(kind, words)
+        }
+        Kind::Data | Kind::Tuple | Kind::Set | Kind::Seq | Kind::Map => {
+            let base = scratch.len();
+            scratch.resize(base + words.len(), Word::FALSE);
+            for (i, &child) in words.iter().enumerate() {
+                let remapped = compact_word(src, dst, child, memo, scratch);
+                scratch[base + i] = remapped;
+            }
+            let res = dst.intern(kind, &scratch[base..]);
+            scratch.truncate(base);
+            res
+        }
+    };
+    memo.insert(w, mapped);
+    mapped
+}
+
+/// Copies only compound values reachable from `state_words` and `layout.domains` into a fresh
+/// compact `Store`, allowing the exploration `Store` (and any dead intermediate values from
+/// symmetry renamings, `init` comprehensions, or filtered states) to be freed immediately.
+fn compact_live_store(
+    src: &Store,
+    state_words: &mut [Word],
+    layout: &mut Layout,
+) -> Option<Arc<Store>> {
+    if src.len() == 0 {
+        return None;
+    }
+    let dst = Store::try_new_with_chunk(SESSION_LOG2, 1, SESSION_FIRST_CHUNK).ok()?;
+    {
+        let mut writer = dst.writer(0);
+        let mut memo: FxHashMap<Word, Word> = FxHashMap::default();
+        let mut scratch: Vec<Word> = Vec::new();
+        for w in state_words.iter_mut() {
+            *w = compact_word(src, &mut writer, *w, &mut memo, &mut scratch);
+        }
+        for domain in &mut layout.domains {
+            for k in &mut domain.keys {
+                *k = compact_word(src, &mut writer, *k, &mut memo, &mut scratch);
+            }
+        }
+    }
+    Some(Arc::new(dst))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
 
     fn load_model(source: &str, model: &str) -> Program {
         spock_types::load("<test>", source, Some(model)).expect("valid test spec")
@@ -2952,75 +2950,6 @@ model m {
         }
     }
 
-/// Copies a single `Word` (and any transitively referenced compound entries) from `src` into
-/// `dst`, preserving DAG sharing via `memo`. Immediate words and leaf bit/string blobs are
-/// handled directly; compound collections keep their canonical sorted word order because
-/// Spock's value order never depends on store IDs.
-fn compact_word(
-    src: &Store,
-    dst: &mut StoreWriter<'_>,
-    w: Word,
-    memo: &mut FxHashMap<Word, Word>,
-    scratch: &mut Vec<Word>,
-) -> Word {
-    if !w.is_compound() {
-        return w;
-    }
-    if let Some(&mapped) = memo.get(&w) {
-        return mapped;
-    }
-    let (kind, words) = src.get(w);
-    let mapped = match kind {
-        Kind::Big | Kind::BitVec | Kind::String | Kind::Float | Kind::Rational => {
-            dst.intern(kind, words)
-        }
-        Kind::Data | Kind::Tuple | Kind::Set | Kind::Seq | Kind::Map => {
-            let base = scratch.len();
-            scratch.resize(base + words.len(), Word::FALSE);
-            for (i, &child) in words.iter().enumerate() {
-                let remapped = compact_word(src, dst, child, memo, scratch);
-                scratch[base + i] = remapped;
-            }
-            let res = dst.intern(kind, &scratch[base..]);
-            scratch.truncate(base);
-            res
-        }
-    };
-    memo.insert(w, mapped);
-    mapped
-}
-
-/// Copies only compound values reachable from `state_words` and `layout.domains` into a fresh
-/// compact `Store`, allowing the exploration `Store` (and any dead intermediate values from
-/// symmetry renamings, `init` comprehensions, or filtered states) to be freed immediately.
-fn compact_live_store(
-    src: &Store,
-    state_words: &mut [Word],
-    layout: &mut Layout,
-) -> Option<Arc<Store>> {
-    if src.len() == 0 {
-        return None;
-    }
-    let dst = Store::try_new_with_chunk(SESSION_LOG2, 1, SESSION_FIRST_CHUNK).ok()?;
-    {
-        let mut writer = dst.writer(0);
-        let mut memo: FxHashMap<Word, Word> = FxHashMap::default();
-        let mut scratch: Vec<Word> = Vec::new();
-        for w in state_words.iter_mut() {
-            *w = compact_word(src, &mut writer, *w, &mut memo, &mut scratch);
-        }
-        for domain in &mut layout.domains {
-            for k in &mut domain.keys {
-                *k = compact_word(src, &mut writer, *k, &mut memo, &mut scratch);
-            }
-        }
-    }
-    Some(Arc::new(dst))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     fn load_spec(source: &str, model: &str) -> Program {
         spock_types::load("graph_unit.spock", source, Some(model))

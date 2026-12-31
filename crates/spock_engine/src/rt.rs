@@ -213,6 +213,10 @@ impl<'s> Heap<'s> {
         Heap { store: writer.store(), writer, scratch: Vec::new() }
     }
 
+    pub(crate) fn make_shared(&mut self) {
+        self.writer.make_shared();
+    }
+
     pub fn cmp(&self, a: Word, b: Word) -> Ordering {
         cmp(self.store, a, b)
     }

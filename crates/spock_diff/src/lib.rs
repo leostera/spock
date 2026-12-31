@@ -231,16 +231,16 @@ fn explore_both_sides(
     base_opts: &GraphOptions,
     options: &DiffOptions,
 ) -> Result<ExploredSides, SideExploreError> {
-    let sequential = |workers: usize| -> Result<ExploredSides, SideExploreError> {
-        let opts = GraphOptions { workers, ..base_opts.clone() };
-        let a = explore_graph(prog_a, &opts).map_err(SideExploreError::SideA)?;
-        let b = explore_graph(prog_b, &opts).map_err(SideExploreError::SideB)?;
+    let total = options.effective_workers();
+    let sequential = || -> Result<ExploredSides, SideExploreError> {
+        let full_opts = GraphOptions { workers: total, ..base_opts.clone() };
+        let a = explore_graph(prog_a, &full_opts).map_err(SideExploreError::SideA)?;
+        let b = explore_graph(prog_b, &full_opts).map_err(SideExploreError::SideB)?;
         Ok(ExploredSides { a, b })
     };
 
-    let total = options.effective_workers();
     if total <= 1 {
-        return sequential(1);
+        return sequential();
     }
 
     let budgets = options.side_worker_budgets();
@@ -262,7 +262,7 @@ fn explore_both_sides(
                 let b = res_b.map_err(SideExploreError::SideB)?;
                 Ok(ExploredSides { a, b })
             }
-            Err(_) => sequential(total),
+            Err(_) => sequential(),
         }
     })
 }

@@ -643,6 +643,15 @@ pub struct StoreWriter<'s> {
     small_l1: Box<[SmallL1; SMALL_L1_SIZE]>,
 }
 
+impl StoreWriter<'_> {
+    /// Switches both the parent [`Store`] and this writer's cached flag into shared multi-writer
+    /// mode. Call only when no other thread is accessing the store (e.g. before spawning workers).
+    pub(crate) fn make_shared(&mut self) {
+        self.store.set_single_threaded(false);
+        self.single_thread = false;
+    }
+}
+
 impl Drop for StoreWriter<'_> {
     /// Gives the arena back, with where this writer left off.
     fn drop(&mut self) {
