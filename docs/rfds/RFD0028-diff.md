@@ -209,19 +209,34 @@ typechecked, and explored identically to native `.spock` specs.
    - Shared property verdicts cannot disagree: if a named property passes on one side and fails
      on the other, step 1 returns `differs` regardless of graph isomorphism.
 3. **Observable bisimulation and refinement (`bisimilar`, `refines_a_b`, `refines_b_a`)**: When
-   neither side is truncated and both sides share at least one non-ghost state field, partition
-   refinement computes the coarsest observable bisimulation (preserving common-field valuations
-   and deadlock status) and independently verifies it. If not bisimilar, greatest-fixpoint
-   completed simulation is checked in both directions (permitting stuttering on internal-only
-   fields when one side has strictly more fields) and independently verified.
+   neither side is truncated and both sides share at least one non-ghost state field:
+   - **Paige–Tarjan bisimulation**: $O((n + m) \log n)$ relational partition refinement runs over
+     zero-copy borrowed forward adjacency and a flat $O(n + m)$ reverse CSR (budget: up to
+     `1_000_000` combined states and a `1 GiB` checked workspace memory guard), recording an
+     $O(n)$ compact immutable split tree. Every final partition is independently verified for
+     block-uniform labels, deadlock status, and successor-block sets before claiming `bisimilar`
+     or building quotients.
+   - **Shared-quotient lazy watched-support completed simulation**: If not bisimilar, the
+     verified strong-bisimulation quotients $(A / {\sim},\, B / {\sim})$ are materialized once
+     and reused for both directions ($A \sqsubseteq B$ and $B \sqsubseteq A$, permitting
+     same-label stuttering when the source side has extra non-ghost fields). A demand-driven
+     lazy watched-support AND/OR solver explores only reachable quotient pairs (budget: up to
+     `10_000_000` pairs and a `1 GiB` checked workspace memory guard) and emits either a
+     **positive support certificate** or a strictly decreasing **negative rank certificate**.
+     Both certificates are independently verified before deciding `true` or `false`; any
+     verification failure degrades to undecided (`unknown`), never a false verdict.
+   - The Paige–Tarjan refinement invariants, split-tree HML soundness, strong-bisimulation
+     quotient invariance (both strict and stuttering), and positive/negative certificate
+     soundness are mechanized in `formal/TypedTLA/TypedTLA/BisimSim.lean`.
 4. **Witnessed divergence (`differs`)**:
    - Shortest concrete observable trace via subset-construction BFS on common fields, verified
      on both graphs within `complete_depth`.
    - Renaming-invariant structural trace witnesses (empty vs non-empty init, step-$k$ deadlock
      reachability mismatch, trace-length impossibility, or Pigeonhole simple path longer than
      the opponent's state space).
-   - Cleaveland-style Hennessy–Milner Logic (HML) distinguishing formula synthesized from the
-     partition refinement tree and independently model-checked on both graphs (`eval_hml`).
+   - Cleaveland-style Hennessy–Milner Logic (HML) distinguishing formula reconstructed lazily on
+     demand from the $O(n)$ compact split tree (only after trace-difference search fails),
+     bounded in depth/size, and independently model-checked on both graphs (`eval_hml`).
 5. **Sound fallback (`unknown`)**: If none of the above produces a proof or verified witness,
    `spock diff` returns `unknown` with explanatory `notes`.
 

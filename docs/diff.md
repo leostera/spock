@@ -157,6 +157,23 @@ Practical guidance:
 - **Unbounded or huge state spaces**: pass `--depth <K>` for a fast bounded check, or
   `--structural` to diff declarations without state exploration.
 
+### Bisimulation, quotient simulation, and solver budgets
+
+When both explored graphs are complete and non-isomorphic over shared non-ghost fields,
+`spock diff` proves observable equivalence or one-directional refinement using two certified
+solvers:
+
+- **Paige–Tarjan bisimulation (`O((n + m) log n)`)**: runs on the disjoint union `S_A ⊔ S_B` up
+  to **`1_000_000` combined states** (guarded by a `1 GiB` checked workspace budget) and records
+  an `O(n)` compact split tree. Distinguishing HML modal formulas are reconstructed lazily only
+  after trace-witness search fails and are independently model-checked on both graphs.
+- **Shared-quotient completed simulation**: reuses the verified strong-bisimulation quotients
+  `(A/~, B/~)` once for both directions (`refines_a_b` and `refines_b_a`, with same-label
+  stuttering when the refined side has extra fields) via a demand-driven lazy watched-support
+  solver up to **`10_000_000` explored quotient pairs** (guarded by a `1 GiB` checked workspace
+  budget). Both positive support certificates and strictly decreasing negative rank certificates
+  are independently verified; any budget or verifier failure degrades cleanly to `unknown`.
+
 ## MCP tool (`spock_diff`)
 
 When running `spock mcp`, agents can call `spock_diff` with either:
