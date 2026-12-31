@@ -619,6 +619,14 @@ impl TwinBuilder {
     }
 
     fn finish(mut self, n: usize) -> TwinPartition {
+        if self.classes.is_empty() {
+            return TwinPartition {
+                class_of: Vec::new(),
+                classes: Vec::new(),
+                kinds: Vec::new(),
+                reduced: false,
+            };
+        }
         for u in 0..n {
             if !self.assigned[u] {
                 let cid = self.classes.len() as u32;
@@ -698,11 +706,14 @@ enum TwinStepResult {
 fn try_twin_step<G: DigraphView>(pair: &GraphPair<'_, G>) -> TwinStepResult {
     let part_a = find_twin_partition(pair.ga, pair.rev_a);
     let part_b = find_twin_partition(pair.gb, pair.rev_b);
-    if part_a.classes.len() != part_b.classes.len() {
-        return TwinStepResult::Mismatch;
-    }
-    if !part_a.reduced {
-        return TwinStepResult::NoTwins;
+    match (part_a.reduced, part_b.reduced) {
+        (false, false) => return TwinStepResult::NoTwins,
+        (true, false) | (false, true) => return TwinStepResult::Mismatch,
+        (true, true) => {
+            if part_a.classes.len() != part_b.classes.len() {
+                return TwinStepResult::Mismatch;
+            }
+        }
     }
 
     let k = part_a.classes.len();
@@ -1658,11 +1669,12 @@ impl CoupledPartition {
         pair: &GraphPair<'_, G>,
         work: &mut WorkBudget,
     ) -> RefineOutcome {
+        let mut outcome = RefineOutcome::Equitable;
         while let Some(active) = self.worklist.pop_front() {
             self.in_worklist[active as usize] = false;
             if self.num_cells() == self.n {
-                self.clear_worklist();
-                return RefineOutcome::Discrete;
+                outcome = RefineOutcome::Discrete;
+                break;
             }
             // Snapshot active cell's contiguous slice. Even if `active` splits during the
             // out-neighbor pass, its original vertex set remains intact inside
@@ -1671,28 +1683,25 @@ impl CoupledPartition {
             let c_len = self.cell_len[active as usize] as usize;
 
             for dir in [RefineDir::OutIntoActive, RefineDir::InFromActive] {
-                match self.refine_direction(pair, c_start, c_len, dir, work) {
-                    RefineOutcome::Equitable => {}
-                    RefineOutcome::Discrete => {
-                        self.clear_worklist();
-                        return RefineOutcome::Discrete;
-                    }
-                    RefineOutcome::Mismatch => {
-                        self.clear_worklist();
-                        return RefineOutcome::Mismatch;
-                    }
-                    RefineOutcome::BudgetExceeded => {
-                        self.clear_worklist();
-                        return RefineOutcome::BudgetExceeded;
-                    }
+                let step = self.refine_direction(pair, c_start, c_len, dir, work);
+                if !matches!(step, RefineOutcome::Equitable) {
+                    outcome = step;
+                    break;
                 }
                 if self.num_cells() == self.n {
-                    self.clear_worklist();
-                    return RefineOutcome::Discrete;
+                    outcome = RefineOutcome::Discrete;
+                    break;
                 }
             }
+            if !matches!(outcome, RefineOutcome::Equitable) {
+                break;
+            }
         }
-        if self.num_cells() == self.n { RefineOutcome::Discrete } else { RefineOutcome::Equitable }
+        if matches!(outcome, RefineOutcome::Equitable) && self.num_cells() == self.n {
+            outcome = RefineOutcome::Discrete;
+        }
+        self.clear_worklist();
+        outcome
     }
 
     fn refine_direction<G: DigraphView>(
@@ -1705,36 +1714,31 @@ impl CoupledPartition {
     ) -> RefineOutcome {
         let ops_a = self.side_a.accumulate_counts(pair.ga, pair.rev_a, c_start, c_len, dir);
         let ops_b = self.side_b.accumulate_counts(pair.gb, pair.rev_b, c_start, c_len, dir);
-        if !work.charge((ops_a + ops_b).max(1)) {
-            self.clear_pass_scratch();
-            return RefineOutcome::BudgetExceeded;
-        }
-
-        if self.side_a.touched.len() != self.side_b.touched.len()
+        let outcome = if !work.charge((ops_a + ops_b).max(1)) {
+            RefineOutcome::BudgetExceeded
+        } else if self.side_a.touched.len() != self.side_b.touched.len()
             || self.side_a.touched_cells.len() != self.side_b.touched_cells.len()
         {
-            self.clear_pass_scratch();
-            return RefineOutcome::Mismatch;
-        }
-
-        self.side_a.touched_cells.sort_unstable();
-        self.side_b.touched_cells.sort_unstable();
-        if self.side_a.touched_cells != self.side_b.touched_cells {
-            self.clear_pass_scratch();
-            return RefineOutcome::Mismatch;
-        }
-
-        let num_touched_cells = self.side_a.touched_cells.len();
-        for ti in 0..num_touched_cells {
-            let cid = self.side_a.touched_cells[ti] as usize;
-            if !self.split_touched_cell(cid) {
-                self.clear_pass_scratch();
-                return RefineOutcome::Mismatch;
+            RefineOutcome::Mismatch
+        } else {
+            self.side_a.touched_cells.sort_unstable();
+            self.side_b.touched_cells.sort_unstable();
+            if self.side_a.touched_cells != self.side_b.touched_cells {
+                RefineOutcome::Mismatch
+            } else {
+                let mut ok = true;
+                for ti in 0..self.side_a.touched_cells.len() {
+                    let cid = self.side_a.touched_cells[ti] as usize;
+                    if !self.split_touched_cell(cid) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok { RefineOutcome::Equitable } else { RefineOutcome::Mismatch }
             }
-        }
-
+        };
         self.clear_pass_scratch();
-        RefineOutcome::Equitable
+        outcome
     }
 
     /// Validates degree-count agreement and performs an in-place O(|touched_in_cell|) split
@@ -2174,7 +2178,7 @@ fn search_iterative_core<G: DigraphView>(
     }
 
     let Some(root_cell) = part.pick_branch_cell(pair.ga, pair.rev_a) else {
-        return LabeledIsoResult::NotIsomorphic;
+        return LabeledIsoResult::Unknown("internal partition invariant violated".to_string());
     };
     let mut stack = vec![SearchFrame::from_cell(part, root_cell)];
     let mut orbits = OrbitState::new(enable_orbit_pruning);
@@ -2225,9 +2229,12 @@ fn search_iterative_core<G: DigraphView>(
                 }
             }
             RefineOutcome::Equitable => {
-                if let Some(next_cell) = part.pick_branch_cell(pair.ga, pair.rev_a) {
-                    stack.push(SearchFrame::from_cell(part, next_cell));
-                }
+                let Some(next_cell) = part.pick_branch_cell(pair.ga, pair.rev_a) else {
+                    return LabeledIsoResult::Unknown(
+                        "internal partition invariant violated".to_string(),
+                    );
+                };
+                stack.push(SearchFrame::from_cell(part, next_cell));
             }
         }
     }
