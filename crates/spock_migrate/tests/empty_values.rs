@@ -78,3 +78,19 @@ fn empty_choices_and_hoisted_assignments_keep_the_state_type() {
         assert_eq!(r.distinct, count, "{}", out.code);
     }
 }
+
+#[test]
+fn count_interval_functions_without_enumerating_their_graphs() {
+    check_invariant(
+        r"/\ Cardinality([0..1 -> 1..200]) = 40000
+          /\ Cardinality([1..0 -> 1..0]) = 1
+          /\ Cardinality([0..0 -> 1..0]) = 0",
+        |o| matches!(o, Outcome::Ok),
+    );
+    check_invariant("Cardinality([0..1 -> 1..3]) = 6 + x", |o| {
+        matches!(o, Outcome::InvariantViolated { .. })
+    });
+    check_invariant(r"Cardinality([1..0 -> 1..(1 \div x)]) = 1", |o| {
+        matches!(o, Outcome::Error { .. })
+    });
+}

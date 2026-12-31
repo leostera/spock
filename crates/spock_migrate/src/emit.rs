@@ -13513,6 +13513,15 @@ impl<'a> Emitter<'a> {
                     if self.known_empty_set(&args[0]) == Some(true) {
                         return "0".into();
                     }
+                    // There are |V|^|K| functions from K to V. Use this
+                    // only for total literal ranges whose result fits TLC.
+                    if let ExprKind::FuncSet { domain, codomain } = &args[0].kind
+                        && let Some(keys) = crate::membership::literal_range_len(domain)
+                        && let Some(values) = crate::membership::literal_range_len(codomain)
+                        && let Some(count) = values.checked_pow(keys as u32)
+                    {
+                        return count.to_string();
+                    }
                     // There is one function on the empty domain. Its
                     // codomain is still evaluated even if no key needs it.
                     if let ExprKind::FuncSet { domain, codomain } = &args[0].kind

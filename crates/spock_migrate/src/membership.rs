@@ -13,6 +13,16 @@ use crate::parse::map_expr_children_mut;
 /// How many definitions a set or a value may be followed through.
 const MAX_DEPTH: usize = 16;
 
+/// A TLA+ interval with literal endpoints needs no enumeration. Leave
+/// arithmetic overflow and every computed endpoint to the normal evaluator.
+pub(crate) fn literal_range_len(domain: &Expr) -> Option<i32> {
+    let ExprKind::Infix(InfixOp::Range, lo, hi) = &domain.kind else { return None };
+    let (ExprKind::Int(first), ExprKind::Int(last)) = (&lo.kind, &hi.kind) else { return None };
+    let first = i32::try_from(*first).ok()?;
+    let last = i32::try_from(*last).ok()?;
+    Some(last.checked_sub(first)?.checked_add(1)?.max(0))
+}
+
 fn configured_string(value: &CfgVal) -> Option<Expr> {
     let CfgVal::Str(s) = value else { return None };
     Some(Expr::new(ExprKind::Str(s.clone()), Span::default()))
