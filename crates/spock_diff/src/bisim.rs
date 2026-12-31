@@ -14,7 +14,14 @@ const MAX_BISIM_WORKSPACE_BYTES: usize = 1024 * 1024 * 1024;
 const BISIM_BYTES_PER_STATE: usize = 128;
 const BISIM_BYTES_PER_EDGE: usize = 16;
 
-const MAX_SIM_PAIRS: usize = 500_000;
+/// Maximum demand-driven quotient pairs explored by the lazy watched-support simulation solver.
+pub const MAX_SIM_PAIRS: usize = 10_000_000;
+/// Checked upper bound on simulation solver workspace memory (1 GiB).
+const MAX_SIM_WORKSPACE_BYTES: usize = 1024 * 1024 * 1024;
+const SIM_BYTES_PER_PAIR: usize = 64;
+const SIM_BYTES_PER_EDGE_WATCH: usize = 8;
+const SIM_BYTES_PER_WATCHER: usize = 12;
+
 const MAX_HML_DEPTH: usize = 32;
 const MAX_HML_NODES: usize = 256;
 const NONE: u32 = u32::MAX;
@@ -63,6 +70,37 @@ impl NonBisimAnalysis {
     /// Number of distinct strong-bisimulation blocks across `A ⊔ B`.
     pub fn num_blocks(&self) -> usize {
         self.num_blocks
+    }
+
+    /// Materializes the shared strong-bisimulation quotient pair `(Q_A, Q_B)` once from the
+    /// already-verified partition so both simulation directions (`A ⊑ B` and `B ⊑ A`) reuse it.
+    pub fn build_quotients(
+        &self,
+        a: &ExploredGraph,
+        b: &ExploredGraph,
+        a_labels: &[u32],
+        b_labels: &[u32],
+    ) -> Option<SharedQuotients> {
+        if a.state_count() != self.na
+            || b.state_count() != self.nb
+            || a_labels.len() != self.na
+            || b_labels.len() != self.nb
+        {
+            return None;
+        }
+        let qa = QuotientGraph::from_verified_partition(
+            a,
+            a_labels,
+            &self.block_of[..self.na],
+            self.num_blocks,
+        );
+        let qb = QuotientGraph::from_verified_partition(
+            b,
+            b_labels,
+            &self.block_of[self.na..],
+            self.num_blocks,
+        );
+        Some(SharedQuotients { qa, qb })
     }
 
     /// Lazily reconstructs and independently verifies a distinguishing HML formula from the
@@ -1169,7 +1207,7 @@ fn synthesize_hml_from_split_tree(
     Some(HmlWitness { side: verified_side, formula: formula.show_with(render_label) })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn distinguish_pair_hld(
     u: usize,
     v: usize,
@@ -1280,15 +1318,837 @@ fn distinguish_pair_hld(
     if negate { Some(HmlFormula::Not(Box::new(modal))) } else { Some(modal) }
 }
 
+/// Flat CSR strong-bisimulation quotient graph over observable labels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuotientGraph {
+    pub initial_count: usize,
+    pub labels: Vec<u32>,
+    pub head: Vec<u32>,
+    pub succs: Vec<u32>,
+    /// Global strong-bisimulation block ID per quotient state (empty for unquotiented graphs).
+    /// Used only as a candidate-ordering hint; never trusted by certificate verifiers.
+    pub global_block: Vec<u32>,
+}
+
+impl QuotientGraph {
+    /// Builds a quotient graph directly from a raw `ExploredGraph` (1-to-1 identity quotient).
+    pub fn from_raw(g: &ExploredGraph, labels: &[u32]) -> Self {
+        let n = g.state_count();
+        let m = g.edge_count();
+        let mut head = Vec::with_capacity(n + 1);
+        let mut succs = Vec::with_capacity(m);
+        head.push(0);
+        for u in 0..n {
+            let mut row = g.successors(u).to_vec();
+            row.sort_unstable();
+            row.dedup();
+            succs.extend_from_slice(&row);
+            head.push(succs.len() as u32);
+        }
+        Self {
+            initial_count: g.initial_count,
+            labels: labels[..n].to_vec(),
+            head,
+            succs,
+            global_block: Vec::new(),
+        }
+    }
+
+    /// Builds a quotient graph from an already-verified strong-bisimulation partition
+    /// `block_of` (`block_of.len() == g.state_count()`).
+    fn from_verified_partition(
+        g: &ExploredGraph,
+        raw_labels: &[u32],
+        block_of: &[u32],
+        num_global_blocks: usize,
+    ) -> Self {
+        let n = g.state_count();
+        let mut global_to_q = vec![NONE; num_global_blocks];
+        let mut reps: Vec<usize> = Vec::new();
+        let mut global_block: Vec<u32> = Vec::new();
+
+        // Assign initial quotient states first (`0..initial_count`) to preserve the convention.
+        for (u, &gb_u32) in block_of.iter().enumerate().take(g.initial_count) {
+            let gb = gb_u32 as usize;
+            if global_to_q[gb] == NONE {
+                global_to_q[gb] = reps.len() as u32;
+                reps.push(u);
+                global_block.push(gb_u32);
+            }
+        }
+        let initial_count = reps.len();
+        for (u, &gb_u32) in block_of.iter().enumerate().take(n).skip(g.initial_count) {
+            let gb = gb_u32 as usize;
+            if global_to_q[gb] == NONE {
+                global_to_q[gb] = reps.len() as u32;
+                reps.push(u);
+                global_block.push(gb_u32);
+            }
+        }
+
+        let qn = reps.len();
+        let mut labels = Vec::with_capacity(qn);
+        let mut head = Vec::with_capacity(qn + 1);
+        let mut succs: Vec<u32> = Vec::new();
+        let mut row: Vec<u32> = Vec::new();
+        head.push(0);
+
+        for &rep in &reps {
+            labels.push(raw_labels[rep]);
+            row.clear();
+            for &v in g.successors(rep) {
+                let qv = global_to_q[block_of[v as usize] as usize];
+                debug_assert_ne!(qv, NONE);
+                row.push(qv);
+            }
+            row.sort_unstable();
+            row.dedup();
+            succs.extend_from_slice(&row);
+            head.push(succs.len() as u32);
+        }
+
+        Self { initial_count, labels, head, succs, global_block }
+    }
+
+    pub fn state_count(&self) -> usize {
+        self.labels.len()
+    }
+
+    pub fn successors(&self, q: usize) -> &[u32] {
+        &self.succs[self.head[q] as usize..self.head[q + 1] as usize]
+    }
+
+    pub fn is_dead(&self, q: usize) -> bool {
+        self.head[q] == self.head[q + 1]
+    }
+}
+
+/// Shared verified strong-bisimulation quotients `(Q_A, Q_B)` computed once per diff pair.
+#[derive(Clone, Debug)]
+pub struct SharedQuotients {
+    pub qa: QuotientGraph,
+    pub qb: QuotientGraph,
+}
+
+/// Independently verifiable positive support certificate proving `src ⊑ dst`
+/// (completed simulation, optionally permitting same-label stuttering).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PositiveSupportCert {
+    /// For each initial state `a0 in 0..src.initial_count`, an initial witness `b0 < dst.initial_count`.
+    pub init_witness: Vec<u32>,
+    /// Support pairs `(a, b)` in the simulation relation.
+    pub pairs: Vec<(u32, u32)>,
+    /// CSR offsets into `step_witnesses` (length `pairs.len() + 1`).
+    pub step_offsets: Vec<u32>,
+    /// Witness targets `b'` matching each outgoing transition `a -> a'` of every pair `(a, b)`.
+    pub step_witnesses: Vec<u32>,
+}
+
+/// One refuted pair in a negative rank certificate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NegativeRankEntry {
+    pub a: u32,
+    pub b: u32,
+    pub rank: u32,
+    pub bad_a_next: u32,
+}
+
+/// Independently verifiable negative rank certificate proving `¬(src ⊑ dst)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NegativeRankCert {
+    /// Initial state of `src` that has no simulating initial state in `dst`.
+    pub failing_init: u32,
+    /// Refuted locally compatible pairs with strictly decreasing finite ranks.
+    pub entries: Vec<NegativeRankEntry>,
+}
+
+/// Result of running the lazy watched-support completed simulation solver on quotient graphs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SimOutcome {
+    Simulated(PositiveSupportCert),
+    NotSimulated(NegativeRankCert),
+    Undecided(String),
+}
+
+#[inline]
+fn locally_compatible(src: &QuotientGraph, dst: &QuotientGraph, a: usize, b: usize) -> bool {
+    src.labels[a] == dst.labels[b] && (!src.is_dead(a) || dst.is_dead(b))
+}
+
+/// Independently verifies a positive completed-simulation support certificate.
+pub fn verify_positive_support_cert(
+    src: &QuotientGraph,
+    dst: &QuotientGraph,
+    allow_stutter: bool,
+    cert: &PositiveSupportCert,
+) -> bool {
+    let na = src.state_count();
+    let nb = dst.state_count();
+    if cert.init_witness.len() != src.initial_count {
+        return false;
+    }
+    if cert.step_offsets.len() != cert.pairs.len() + 1 {
+        return false;
+    }
+    if cert.step_offsets.first().copied() != Some(0)
+        || cert.step_offsets.last().copied() != Some(cert.step_witnesses.len() as u32)
+    {
+        return false;
+    }
+
+    let mut support: FxHashSet<(u32, u32)> = FxHashSet::default();
+    support.reserve(cert.pairs.len());
+    for &(a, b) in &cert.pairs {
+        if (a as usize) >= na || (b as usize) >= nb || !support.insert((a, b)) {
+            return false;
+        }
+    }
+
+    for (a0, &b0) in cert.init_witness.iter().enumerate() {
+        if (b0 as usize) >= dst.initial_count || !support.contains(&(a0 as u32, b0)) {
+            return false;
+        }
+    }
+
+    for (idx, &(a, b)) in cert.pairs.iter().enumerate() {
+        let au = a as usize;
+        let bu = b as usize;
+        if !locally_compatible(src, dst, au, bu) {
+            return false;
+        }
+        let start = cert.step_offsets[idx] as usize;
+        let end = cert.step_offsets[idx + 1] as usize;
+        let a_succs = src.successors(au);
+        if start > end || end > cert.step_witnesses.len() || (end - start) != a_succs.len() {
+            return false;
+        }
+        let b_succs = dst.successors(bu);
+        for (&a_next, &b_next) in a_succs.iter().zip(&cert.step_witnesses[start..end]) {
+            if (b_next as usize) >= nb {
+                return false;
+            }
+            let is_step = b_succs.contains(&b_next);
+            let is_stutter =
+                allow_stutter && b_next == b && src.labels[a_next as usize] == src.labels[au];
+            if (!is_step && !is_stutter) || !support.contains(&(a_next, b_next)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Independently verifies a negative rank certificate proving `¬(src ⊑ dst)`.
+pub fn verify_negative_rank_cert(
+    src: &QuotientGraph,
+    dst: &QuotientGraph,
+    allow_stutter: bool,
+    cert: &NegativeRankCert,
+) -> bool {
+    let na = src.state_count();
+    let nb = dst.state_count();
+    let failing_a0 = cert.failing_init as usize;
+    if failing_a0 >= src.initial_count {
+        return false;
+    }
+
+    let mut rank_map: FxHashMap<(u32, u32), u32> = FxHashMap::default();
+    rank_map.reserve(cert.entries.len());
+    for entry in &cert.entries {
+        if (entry.a as usize) >= na || (entry.b as usize) >= nb {
+            return false;
+        }
+        if rank_map.insert((entry.a, entry.b), entry.rank).is_some() {
+            return false;
+        }
+    }
+
+    // Every locally compatible initial state of `dst` must be refuted in `rank_map`.
+    for b0 in 0..dst.initial_count {
+        if locally_compatible(src, dst, failing_a0, b0)
+            && !rank_map.contains_key(&(cert.failing_init, b0 as u32))
+        {
+            return false;
+        }
+    }
+
+    // Every refuted entry must cite a valid `src` transition whose every locally compatible
+    // `dst` match (step or permitted stutter) is refuted with strictly smaller rank.
+    for entry in &cert.entries {
+        let au = entry.a as usize;
+        let bu = entry.b as usize;
+        let a_next = entry.bad_a_next;
+        let a_next_u = a_next as usize;
+        if a_next_u >= na || !src.successors(au).contains(&a_next) {
+            return false;
+        }
+        for &b_next in dst.successors(bu) {
+            if locally_compatible(src, dst, a_next_u, b_next as usize) {
+                let Some(&child_rank) = rank_map.get(&(a_next, b_next)) else {
+                    return false;
+                };
+                if child_rank >= entry.rank {
+                    return false;
+                }
+            }
+        }
+        if allow_stutter
+            && src.labels[a_next_u] == src.labels[au]
+            && locally_compatible(src, dst, a_next_u, bu)
+        {
+            let Some(&child_rank) = rank_map.get(&(a_next, entry.b)) else {
+                return false;
+            };
+            if child_rank >= entry.rank {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[derive(Clone, Copy)]
+struct EdgeWatch {
+    target_pair: u32,
+    next_cand: u32,
+}
+
+#[derive(Clone, Copy)]
+struct WatcherNode {
+    /// Pair ID when `edge_idx != NONE`, or initial state `a0` when `edge_idx == NONE`.
+    owner: u32,
+    edge_idx: u32,
+    next: u32,
+}
+
+enum WatchAdvance {
+    Found,
+    Exhausted,
+    BudgetExceeded,
+}
+
+struct LazySimSolver<'a> {
+    src: &'a QuotientGraph,
+    dst: &'a QuotientGraph,
+    allow_stutter: bool,
+    dst_inits_by_label: FxHashMap<u32, Vec<u32>>,
+    pair_to_id: FxHashMap<(u32, u32), u32>,
+    pair_ab: Vec<(u32, u32)>,
+    pair_rank: Vec<u32>,
+    pair_refute_a_next: Vec<u32>,
+    pair_edge_offset: Vec<u32>,
+    edge_watches: Vec<EdgeWatch>,
+    watcher_head: Vec<u32>,
+    watcher_nodes: Vec<WatcherNode>,
+    init_watch: Vec<u32>,
+    init_cursor: Vec<u32>,
+    init_hint: Vec<u32>,
+    discover_queue: VecDeque<u32>,
+    refute_queue: VecDeque<u32>,
+}
+
+impl<'a> LazySimSolver<'a> {
+    fn new(src: &'a QuotientGraph, dst: &'a QuotientGraph, allow_stutter: bool) -> Self {
+        let mut dst_inits_by_label: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+        let mut dst_init_by_global: FxHashMap<u32, u32> = FxHashMap::default();
+        for b0 in 0..dst.initial_count {
+            dst_inits_by_label.entry(dst.labels[b0]).or_default().push(b0 as u32);
+            if let Some(&gb) = dst.global_block.get(b0) {
+                dst_init_by_global.entry(gb).or_insert(b0 as u32);
+            }
+        }
+        let init_len = src.initial_count;
+        let mut init_hint = vec![NONE; init_len];
+        for (a0, slot) in init_hint.iter_mut().enumerate() {
+            if let Some(&ga) = src.global_block.get(a0)
+                && let Some(&b0) = dst_init_by_global.get(&ga)
+                && locally_compatible(src, dst, a0, b0 as usize)
+            {
+                *slot = b0;
+            }
+        }
+        Self {
+            src,
+            dst,
+            allow_stutter,
+            dst_inits_by_label,
+            pair_to_id: FxHashMap::default(),
+            pair_ab: Vec::new(),
+            pair_rank: Vec::new(),
+            pair_refute_a_next: Vec::new(),
+            pair_edge_offset: Vec::new(),
+            edge_watches: Vec::new(),
+            watcher_head: Vec::new(),
+            watcher_nodes: Vec::new(),
+            init_watch: vec![NONE; init_len],
+            init_cursor: vec![0; init_len],
+            init_hint,
+            discover_queue: VecDeque::new(),
+            refute_queue: VecDeque::new(),
+        }
+    }
+
+    fn check_budget(&self) -> bool {
+        if self.pair_ab.len() > MAX_SIM_PAIRS {
+            return false;
+        }
+        let bytes = self
+            .pair_ab
+            .len()
+            .checked_mul(SIM_BYTES_PER_PAIR)
+            .and_then(|p| {
+                self.edge_watches
+                    .len()
+                    .checked_mul(SIM_BYTES_PER_EDGE_WATCH)
+                    .and_then(|e| p.checked_add(e))
+            })
+            .and_then(|pe| {
+                self.watcher_nodes
+                    .len()
+                    .checked_mul(SIM_BYTES_PER_WATCHER)
+                    .and_then(|w| pe.checked_add(w))
+            });
+        matches!(bytes, Some(b) if b <= MAX_SIM_WORKSPACE_BYTES)
+    }
+
+    fn ensure_pair(&mut self, a: u32, b: u32) -> Option<u32> {
+        if let Some(&pid) = self.pair_to_id.get(&(a, b)) {
+            return Some(pid);
+        }
+        if self.pair_ab.len() >= MAX_SIM_PAIRS || self.pair_ab.len() >= (NONE as usize) {
+            return None;
+        }
+        let pid = self.pair_ab.len() as u32;
+        self.pair_to_id.insert((a, b), pid);
+        self.pair_ab.push((a, b));
+        self.pair_rank.push(NONE);
+        self.pair_refute_a_next.push(NONE);
+        self.pair_edge_offset.push(NONE);
+        self.watcher_head.push(NONE);
+        if !self.check_budget() {
+            return None;
+        }
+        self.discover_queue.push_back(pid);
+        Some(pid)
+    }
+
+    fn add_watcher(&mut self, target_pid: u32, owner: u32, edge_idx: u32) -> bool {
+        if self.watcher_nodes.len() >= (NONE as usize) {
+            return false;
+        }
+        let idx = self.watcher_nodes.len() as u32;
+        let head = self.watcher_head[target_pid as usize];
+        self.watcher_nodes.push(WatcherNode { owner, edge_idx, next: head });
+        self.watcher_head[target_pid as usize] = idx;
+        self.check_budget()
+    }
+
+    fn advance_init_watch(&mut self, a0: usize) -> WatchAdvance {
+        let hint = self.init_hint[a0];
+        let lbl = self.src.labels[a0];
+        let bucket_len = self.dst_inits_by_label.get(&lbl).map_or(0, Vec::len);
+        let has_hint = hint != NONE;
+        let total_slots = bucket_len + usize::from(has_hint);
+
+        while (self.init_cursor[a0] as usize) < total_slots {
+            let slot = self.init_cursor[a0] as usize;
+            self.init_cursor[a0] += 1;
+            let b0 = if has_hint {
+                if slot == 0 {
+                    hint
+                } else {
+                    let cand = self.dst_inits_by_label[&lbl][slot - 1];
+                    if cand == hint {
+                        continue;
+                    }
+                    cand
+                }
+            } else {
+                self.dst_inits_by_label[&lbl][slot]
+            };
+            if !locally_compatible(self.src, self.dst, a0, b0 as usize) {
+                continue;
+            }
+            let Some(pid) = self.ensure_pair(a0 as u32, b0) else {
+                return WatchAdvance::BudgetExceeded;
+            };
+            if self.pair_rank[pid as usize] != NONE {
+                continue;
+            }
+            self.init_watch[a0] = pid;
+            if !self.add_watcher(pid, a0 as u32, NONE) {
+                return WatchAdvance::BudgetExceeded;
+            }
+            return WatchAdvance::Found;
+        }
+        WatchAdvance::Exhausted
+    }
+
+    fn advance_edge_watch(&mut self, pid: u32, e_idx: u32) -> WatchAdvance {
+        let (a, b) = self.pair_ab[pid as usize];
+        let a_next = self.src.successors(a as usize)[e_idx as usize];
+        let b_succs = self.dst.successors(b as usize);
+        let k = b_succs.len() as u32;
+        let can_stutter =
+            self.allow_stutter && self.src.labels[a_next as usize] == self.src.labels[a as usize];
+        let total_cands = k + u32::from(can_stutter);
+        let watch_slot = self.pair_edge_offset[pid as usize] as usize + e_idx as usize;
+
+        while self.edge_watches[watch_slot].next_cand < total_cands {
+            let c_idx = self.edge_watches[watch_slot].next_cand;
+            self.edge_watches[watch_slot].next_cand = c_idx + 1;
+            let b_next = if c_idx < k { b_succs[c_idx as usize] } else { b };
+            if !locally_compatible(self.src, self.dst, a_next as usize, b_next as usize) {
+                continue;
+            }
+            let Some(target_pid) = self.ensure_pair(a_next, b_next) else {
+                return WatchAdvance::BudgetExceeded;
+            };
+            if self.pair_rank[target_pid as usize] != NONE {
+                continue;
+            }
+            self.edge_watches[watch_slot].target_pair = target_pid;
+            if !self.add_watcher(target_pid, pid, e_idx) {
+                return WatchAdvance::BudgetExceeded;
+            }
+            return WatchAdvance::Found;
+        }
+        WatchAdvance::Exhausted
+    }
+
+    fn compute_refute_rank(&self, a: u32, a_next: u32, b: u32) -> Option<u32> {
+        let mut max_child_rank: Option<u32> = None;
+        for &b_next in self.dst.successors(b as usize) {
+            if locally_compatible(self.src, self.dst, a_next as usize, b_next as usize) {
+                let &child_pid = self.pair_to_id.get(&(a_next, b_next))?;
+                let r = self.pair_rank[child_pid as usize];
+                if r == NONE {
+                    return None;
+                }
+                max_child_rank = Some(max_child_rank.map_or(r, |cur| cur.max(r)));
+            }
+        }
+        if self.allow_stutter
+            && self.src.labels[a_next as usize] == self.src.labels[a as usize]
+            && locally_compatible(self.src, self.dst, a_next as usize, b as usize)
+        {
+            let &child_pid = self.pair_to_id.get(&(a_next, b))?;
+            let r = self.pair_rank[child_pid as usize];
+            if r == NONE {
+                return None;
+            }
+            max_child_rank = Some(max_child_rank.map_or(r, |cur| cur.max(r)));
+        }
+        match max_child_rank {
+            None => Some(0),
+            Some(r) => r.checked_add(1).filter(|&next| next != NONE),
+        }
+    }
+
+    fn refute_pair(&mut self, pid: u32, bad_a_next: u32) -> Result<(), String> {
+        if self.pair_rank[pid as usize] != NONE {
+            return Ok(());
+        }
+        let (a, b) = self.pair_ab[pid as usize];
+        let Some(rank) = self.compute_refute_rank(a, bad_a_next, b) else {
+            return Err("simulation negative rank overflow or missing child rank".to_owned());
+        };
+        self.pair_rank[pid as usize] = rank;
+        self.pair_refute_a_next[pid as usize] = bad_a_next;
+        self.refute_queue.push_back(pid);
+        Ok(())
+    }
+
+    fn drain_refutations(&mut self) -> Result<Option<u32>, String> {
+        while let Some(refuted_pid) = self.refute_queue.pop_front() {
+            let mut cur = self.watcher_head[refuted_pid as usize];
+            self.watcher_head[refuted_pid as usize] = NONE;
+            while cur != NONE {
+                let node = self.watcher_nodes[cur as usize];
+                cur = node.next;
+                if node.edge_idx == NONE {
+                    let a0 = node.owner as usize;
+                    if self.init_watch[a0] != refuted_pid {
+                        continue;
+                    }
+                    match self.advance_init_watch(a0) {
+                        WatchAdvance::Found => {}
+                        WatchAdvance::Exhausted => return Ok(Some(a0 as u32)),
+                        WatchAdvance::BudgetExceeded => {
+                            return Err("simulation pair or memory budget exceeded".to_owned());
+                        }
+                    }
+                } else {
+                    let owner = node.owner;
+                    if self.pair_rank[owner as usize] != NONE {
+                        continue;
+                    }
+                    match self.advance_edge_watch(owner, node.edge_idx) {
+                        WatchAdvance::Found => {}
+                        WatchAdvance::Exhausted => {
+                            let (a, _) = self.pair_ab[owner as usize];
+                            let bad_a_next =
+                                self.src.successors(a as usize)[node.edge_idx as usize];
+                            self.refute_pair(owner, bad_a_next)?;
+                        }
+                        WatchAdvance::BudgetExceeded => {
+                            return Err("simulation pair or memory budget exceeded".to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn expand_pair(&mut self, pid: u32) -> Result<(), String> {
+        if self.pair_rank[pid as usize] != NONE || self.pair_edge_offset[pid as usize] != NONE {
+            return Ok(());
+        }
+        let (a, _) = self.pair_ab[pid as usize];
+        let edge_count = self.src.successors(a as usize).len();
+        let edge_offset = self.edge_watches.len() as u32;
+        self.pair_edge_offset[pid as usize] = edge_offset;
+        self.edge_watches.resize(
+            self.edge_watches.len() + edge_count,
+            EdgeWatch { target_pair: NONE, next_cand: 0 },
+        );
+        if !self.check_budget() {
+            return Err("simulation pair or memory budget exceeded".to_owned());
+        }
+        for e_idx in 0..edge_count {
+            match self.advance_edge_watch(pid, e_idx as u32) {
+                WatchAdvance::Found => {}
+                WatchAdvance::Exhausted => {
+                    let bad_a_next = self.src.successors(a as usize)[e_idx];
+                    self.refute_pair(pid, bad_a_next)?;
+                    break;
+                }
+                WatchAdvance::BudgetExceeded => {
+                    return Err("simulation pair or memory budget exceeded".to_owned());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn extract_positive_cert(&self) -> PositiveSupportCert {
+        let mut init_witness = Vec::with_capacity(self.src.initial_count);
+        let mut visited: FxHashSet<u32> = FxHashSet::default();
+        let mut stack: Vec<u32> = Vec::new();
+        for &pid in &self.init_watch {
+            let (_, b0) = self.pair_ab[pid as usize];
+            init_witness.push(b0);
+            if visited.insert(pid) {
+                stack.push(pid);
+            }
+        }
+        let mut pairs: Vec<(u32, u32)> = Vec::new();
+        let mut step_offsets: Vec<u32> = Vec::new();
+        let mut step_witnesses: Vec<u32> = Vec::new();
+        step_offsets.push(0);
+
+        while let Some(pid) = stack.pop() {
+            let (a, b) = self.pair_ab[pid as usize];
+            pairs.push((a, b));
+            let offset = self.pair_edge_offset[pid as usize] as usize;
+            let deg = self.src.successors(a as usize).len();
+            for e_idx in 0..deg {
+                let target_pid = self.edge_watches[offset + e_idx].target_pair;
+                let (_, b_next) = self.pair_ab[target_pid as usize];
+                step_witnesses.push(b_next);
+                if visited.insert(target_pid) {
+                    stack.push(target_pid);
+                }
+            }
+            step_offsets.push(step_witnesses.len() as u32);
+        }
+
+        PositiveSupportCert { init_witness, pairs, step_offsets, step_witnesses }
+    }
+
+    fn extract_negative_cert(&self, failing_init: u32) -> NegativeRankCert {
+        let mut visited: FxHashSet<u32> = FxHashSet::default();
+        let mut stack: Vec<u32> = Vec::new();
+        let a0 = failing_init as usize;
+        for b0 in 0..self.dst.initial_count {
+            if locally_compatible(self.src, self.dst, a0, b0)
+                && let Some(&pid) = self.pair_to_id.get(&(failing_init, b0 as u32))
+                && visited.insert(pid)
+            {
+                stack.push(pid);
+            }
+        }
+
+        let mut entries: Vec<NegativeRankEntry> = Vec::new();
+        while let Some(pid) = stack.pop() {
+            let (a, b) = self.pair_ab[pid as usize];
+            let rank = self.pair_rank[pid as usize];
+            let bad_a_next = self.pair_refute_a_next[pid as usize];
+            entries.push(NegativeRankEntry { a, b, rank, bad_a_next });
+
+            for &b_next in self.dst.successors(b as usize) {
+                if locally_compatible(self.src, self.dst, bad_a_next as usize, b_next as usize)
+                    && let Some(&child_pid) = self.pair_to_id.get(&(bad_a_next, b_next))
+                    && visited.insert(child_pid)
+                {
+                    stack.push(child_pid);
+                }
+            }
+            if self.allow_stutter
+                && self.src.labels[bad_a_next as usize] == self.src.labels[a as usize]
+                && locally_compatible(self.src, self.dst, bad_a_next as usize, b as usize)
+                && let Some(&child_pid) = self.pair_to_id.get(&(bad_a_next, b))
+                && visited.insert(child_pid)
+            {
+                stack.push(child_pid);
+            }
+        }
+        NegativeRankCert { failing_init, entries }
+    }
+
+    fn solve(mut self) -> SimOutcome {
+        if self.src.initial_count == 0 {
+            return SimOutcome::Simulated(PositiveSupportCert {
+                init_witness: Vec::new(),
+                pairs: Vec::new(),
+                step_offsets: vec![0],
+                step_witnesses: Vec::new(),
+            });
+        }
+        if self.dst.initial_count == 0 {
+            return SimOutcome::NotSimulated(NegativeRankCert {
+                failing_init: 0,
+                entries: Vec::new(),
+            });
+        }
+
+        // Seed one watched initial pair per initial state of `src`.
+        for a0 in 0..self.src.initial_count {
+            match self.advance_init_watch(a0) {
+                WatchAdvance::Found => {}
+                WatchAdvance::Exhausted => {
+                    return SimOutcome::NotSimulated(self.extract_negative_cert(a0 as u32));
+                }
+                WatchAdvance::BudgetExceeded => {
+                    return SimOutcome::Undecided(
+                        "simulation pair or memory budget exceeded".to_owned(),
+                    );
+                }
+            }
+        }
+
+        // Demand-driven AND/OR expansion with eager refutation propagation.
+        loop {
+            match self.drain_refutations() {
+                Ok(Some(failing_init)) => {
+                    return SimOutcome::NotSimulated(self.extract_negative_cert(failing_init));
+                }
+                Ok(None) => {}
+                Err(reason) => return SimOutcome::Undecided(reason),
+            }
+            let Some(pid) = self.discover_queue.pop_front() else {
+                break;
+            };
+            if let Err(reason) = self.expand_pair(pid) {
+                return SimOutcome::Undecided(reason);
+            }
+        }
+
+        SimOutcome::Simulated(self.extract_positive_cert())
+    }
+}
+
+/// Runs the demand-driven lazy watched-support completed simulation solver on quotient graphs
+/// and returns the raw positive or negative certificate.
+pub fn solve_completed_simulation_quotient(
+    src: &QuotientGraph,
+    dst: &QuotientGraph,
+    allow_stutter: bool,
+) -> SimOutcome {
+    LazySimSolver::new(src, dst, allow_stutter).solve()
+}
+
+/// Decides completed simulation `src ⊑ dst` over quotient graphs with independent verification
+/// of BOTH positive support certificates and negative rank certificates.
+///
+/// Verification failure always returns `None` (`Undecided`), never an unverified verdict.
+pub fn check_completed_simulation_quotient(
+    src: &QuotientGraph,
+    dst: &QuotientGraph,
+    allow_stutter: bool,
+) -> Option<bool> {
+    match solve_completed_simulation_quotient(src, dst, allow_stutter) {
+        SimOutcome::Simulated(cert) => {
+            if verify_positive_support_cert(src, dst, allow_stutter, &cert) {
+                Some(true)
+            } else {
+                None
+            }
+        }
+        SimOutcome::NotSimulated(cert) => {
+            if verify_negative_rank_cert(src, dst, allow_stutter, &cert) {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        SimOutcome::Undecided(_) => None,
+    }
+}
+
+/// Computes and independently verifies the shared strong-bisimulation quotient pair `(Q_A, Q_B)`
+/// once via `O((n + m) log n)` Paige–Tarjan refinement.
+pub fn compute_shared_quotients(
+    a: &ExploredGraph,
+    b: &ExploredGraph,
+    a_labels: &[u32],
+    b_labels: &[u32],
+) -> Option<SharedQuotients> {
+    let na = a.state_count();
+    let nb = b.state_count();
+    if a_labels.len() != na || b_labels.len() != nb {
+        return None;
+    }
+    let total = na + nb;
+    if total == 0 {
+        return Some(SharedQuotients {
+            qa: QuotientGraph::from_raw(a, a_labels),
+            qb: QuotientGraph::from_raw(b, b_labels),
+        });
+    }
+    check_bisim_budget(total, a.edge_count() + b.edge_count()).ok()?;
+    let view = DisjointUnionView::new(a, b, Some(a_labels), Some(b_labels));
+    let output = paige_tarjan_refine(&view);
+    if !verify_partition_is_bisimulation(&view, &output.block_of, output.num_blocks) {
+        return None;
+    }
+    let qa = QuotientGraph::from_verified_partition(
+        a,
+        a_labels,
+        &output.block_of[..na],
+        output.num_blocks,
+    );
+    let qb = QuotientGraph::from_verified_partition(
+        b,
+        b_labels,
+        &output.block_of[na..],
+        output.num_blocks,
+    );
+    Some(SharedQuotients { qa, qb })
+}
+
 /// Checks whether `src` is completed-simulated by `dst` (`src` refines `dst`), preserving
 /// observable labels (`src_labels` / `dst_labels`) and deadlocks.
 ///
-/// When `allow_stutter` is `true` (used when `src` has extra internal fields not present in
-/// `dst`), a transition `s -> s'` in `src` that leaves the observable label unchanged
-/// (`src_labels[s'] == src_labels[s]`) may be matched by `dst` stuttering at `t` (`t' = t`).
+/// Computes and verifies the strong-bisimulation quotient first (falling back to the raw graphs
+/// if the bisimulation state budget is exceeded), then runs the demand-driven lazy
+/// watched-support solver and independently verifies either the positive support certificate
+/// or the negative rank certificate.
 ///
-/// Returns `Some(true)` if a verified simulation relation exists, `Some(false)` if proven no
-/// such simulation exists, or `None` if the candidate pair table exceeds `MAX_SIM_PAIRS`.
+/// Returns `Some(true)` if a verified simulation relation exists, `Some(false)` if a verified
+/// negative rank certificate proves no simulation exists, or `None` if undecided or if any
+/// internal certificate check fails.
 pub fn check_completed_simulation(
     src: &ExploredGraph,
     dst: &ExploredGraph,
@@ -1296,7 +2156,9 @@ pub fn check_completed_simulation(
     dst_labels: &[u32],
     allow_stutter: bool,
 ) -> Option<bool> {
-    let ns = src.state_count();
+    if src_labels.len() != src.state_count() || dst_labels.len() != dst.state_count() {
+        return None;
+    }
     if src.initial_count == 0 {
         return Some(true);
     }
@@ -1304,129 +2166,12 @@ pub fn check_completed_simulation(
         return Some(false);
     }
 
-    // Group `dst` states by observable label for fast candidate enumeration.
-    let mut dst_by_label: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
-    for (t, &lbl) in dst_labels.iter().enumerate() {
-        dst_by_label.entry(lbl).or_default().push(t as u32);
-    }
-
-    // Count candidate pairs `(s, t)` with matching label and deadlock preservation.
-    let mut total_pairs = 0usize;
-    let mut candidates: Vec<Vec<u32>> = Vec::with_capacity(ns);
-    for (s, &src_lbl) in src_labels.iter().enumerate().take(ns) {
-        let s_dead = src.successors(s).is_empty();
-        let Some(ts) = dst_by_label.get(&src_lbl) else {
-            // No matching state in `dst` for reachable state `s`.
-            candidates.push(Vec::new());
-            continue;
-        };
-        let matching: Vec<u32> = ts
-            .iter()
-            .copied()
-            .filter(|&t| !s_dead || dst.successors(t as usize).is_empty())
-            .collect();
-        total_pairs += matching.len();
-        if total_pairs > MAX_SIM_PAIRS {
-            return None;
-        }
-        candidates.push(matching);
-    }
-
-    // Greatest fixpoint: retain `(s, t)` iff every transition `s -> s'` has a matching `t -> t'`
-    // (or stutter `t` when `allow_stutter` and `src_labels[s'] == src_labels[s]`) with
-    // `(s', t')` still in the relation.
-    let mut rel: Vec<FxHashSet<u32>> =
-        candidates.into_iter().map(|v| v.into_iter().collect()).collect();
-
-    loop {
-        let mut changed = false;
-        for s in 0..ns {
-            if rel[s].is_empty() {
-                continue;
-            }
-            let s_succs = src.successors(s);
-            let to_remove: Vec<u32> = rel[s]
-                .iter()
-                .copied()
-                .filter(|&t| {
-                    let t_succs = dst.successors(t as usize);
-                    !s_succs.iter().all(|&s_next| {
-                        let s_next_u = s_next as usize;
-                        let matched_step =
-                            t_succs.iter().any(|&t_next| rel[s_next_u].contains(&t_next));
-                        if matched_step {
-                            return true;
-                        }
-                        allow_stutter
-                            && src_labels[s_next_u] == src_labels[s]
-                            && rel[s_next_u].contains(&t)
-                    })
-                })
-                .collect();
-            if !to_remove.is_empty() {
-                changed = true;
-                for t in to_remove {
-                    rel[s].remove(&t);
-                }
-            }
-        }
-        if !changed {
-            break;
+    match compute_shared_quotients(src, dst, src_labels, dst_labels) {
+        Some(quots) => check_completed_simulation_quotient(&quots.qa, &quots.qb, allow_stutter),
+        None => {
+            let raw_src = QuotientGraph::from_raw(src, src_labels);
+            let raw_dst = QuotientGraph::from_raw(dst, dst_labels);
+            check_completed_simulation_quotient(&raw_src, &raw_dst, allow_stutter)
         }
     }
-
-    // Initial state coverage: every initial state of `src` must be simulated by some initial
-    // state of `dst`.
-    let dst_init_max = dst.initial_count as u32;
-    let init_ok = (0..src.initial_count).all(|s0| rel[s0].iter().any(|&t0| t0 < dst_init_max));
-    if !init_ok {
-        return Some(false);
-    }
-
-    // Independently verify the fixpoint simulation relation!
-    // Never assert non-simulation (`Some(false)`) if internal verification fails.
-    if verify_simulation(src, dst, src_labels, dst_labels, allow_stutter, &rel) {
-        Some(true)
-    } else {
-        None
-    }
-}
-
-fn verify_simulation(
-    src: &ExploredGraph,
-    dst: &ExploredGraph,
-    src_labels: &[u32],
-    dst_labels: &[u32],
-    allow_stutter: bool,
-    rel: &[FxHashSet<u32>],
-) -> bool {
-    let dst_init_max = dst.initial_count as u32;
-    if !(0..src.initial_count).all(|s0| rel[s0].iter().any(|&t0| t0 < dst_init_max)) {
-        return false;
-    }
-    for (s, ts) in rel.iter().enumerate() {
-        let s_succs = src.successors(s);
-        let s_dead = s_succs.is_empty();
-        for &t in ts {
-            let t_u = t as usize;
-            let t_succs = dst.successors(t_u);
-            if src_labels[s] != dst_labels[t_u] {
-                return false;
-            }
-            if s_dead && !t_succs.is_empty() {
-                return false;
-            }
-            for &s_next in s_succs {
-                let s_next_u = s_next as usize;
-                let step_ok = t_succs.iter().any(|&t_next| rel[s_next_u].contains(&t_next));
-                let stutter_ok = allow_stutter
-                    && src_labels[s_next_u] == src_labels[s]
-                    && rel[s_next_u].contains(&t);
-                if !step_ok && !stutter_ok {
-                    return false;
-                }
-            }
-        }
-    }
-    true
 }

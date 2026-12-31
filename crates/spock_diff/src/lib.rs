@@ -22,7 +22,7 @@ pub use witness::{PropertyStatus, PropertyVerdict, Witness};
 use crate::{
     bisim::{
         BisimLabels, BisimOutcome, BisimResult, NonBisimAnalysis, analyze_bisimulation,
-        check_bisimulation, check_completed_simulation,
+        check_bisimulation, check_completed_simulation, check_completed_simulation_quotient,
     },
     canonical::{CommonFields, project_labels},
     isomorphism::{
@@ -522,20 +522,40 @@ pub fn diff_programs_with_iso_budget(
                 }
             }
 
-            let a_refines_b = check_completed_simulation(
-                &ga,
-                &gb,
-                &proj.a_labels,
-                &proj.b_labels,
-                common.a_has_extra_fields,
-            );
-            let b_refines_a = check_completed_simulation(
-                &gb,
-                &ga,
-                &proj.b_labels,
-                &proj.a_labels,
-                common.b_has_extra_fields,
-            );
+            let (a_refines_b, b_refines_a) = if let Some(quots) = deferred_bisim
+                .as_deref()
+                .and_then(|analysis| analysis.build_quotients(&ga, &gb, &proj.a_labels, &proj.b_labels))
+            {
+                (
+                    check_completed_simulation_quotient(
+                        &quots.qa,
+                        &quots.qb,
+                        common.a_has_extra_fields,
+                    ),
+                    check_completed_simulation_quotient(
+                        &quots.qb,
+                        &quots.qa,
+                        common.b_has_extra_fields,
+                    ),
+                )
+            } else {
+                (
+                    check_completed_simulation(
+                        &ga,
+                        &gb,
+                        &proj.a_labels,
+                        &proj.b_labels,
+                        common.a_has_extra_fields,
+                    ),
+                    check_completed_simulation(
+                        &gb,
+                        &ga,
+                        &proj.b_labels,
+                        &proj.a_labels,
+                        common.b_has_extra_fields,
+                    ),
+                )
+            };
             match (a_refines_b, b_refines_a) {
                 (Some(true), Some(false)) => {
                     notes.push(format!(
