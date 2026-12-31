@@ -298,6 +298,9 @@ pub struct TypeEnv {
     pub sum_fields: HashMap<String, HashMap<String, String>>,
     pub structs: BTreeMap<String, StructDef>,
     pub sentinels: HashMap<String, SentinelInfo>,
+    /// Numeric set, fixed atom and record-set unions where distinct
+    /// configured absences required an explicit sum representation.
+    pub(crate) mixed_payloads: BTreeSet<[String; 3]>,
     pub consts: BTreeMap<String, ConstInfo>,
     /// Constant overrides from `.cfg` (`C <- MCOp`), mapping base name -> override op name.
     pub cfg_overrides: HashMap<String, String>,
@@ -3435,6 +3438,18 @@ pub(crate) fn extract_string_set(
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     if rec(expr, defs, &mut seen, &mut out) { Some(out) } else { None }
+}
+
+pub(crate) fn mixed_payload(expr: &Expr) -> Option<[String; 3]> {
+    let arms = flatten_cup(expr);
+    let [values, absent, records] = arms.as_slice() else { return None };
+    let (ExprKind::Ident(values), ExprKind::SetLit(items), ExprKind::Ident(records)) =
+        (&values.kind, &absent.kind, &records.kind)
+    else {
+        return None;
+    };
+    let [Expr { kind: ExprKind::Ident(name), .. }] = items.as_slice() else { return None };
+    Some([values.clone(), name.clone(), records.clone()])
 }
 
 pub(crate) fn flatten_cup(expr: &Expr) -> Vec<&Expr> {
@@ -7810,6 +7825,44 @@ fn collect_bare_model_value_atoms(
                     atom_attachments.entry(domain.to_string()).or_default().insert(alias.clone());
                 }
             }
+        }
+    }
+
+    // An integer domain, an opaque configured absence and a record
+    // already need distinct sum arms. Use an atom for this absence so
+    // it cannot alias the None of an unrelated optional field.
+    if env.sentinels.len() > 1
+        && env.sentinels.keys().all(|n| {
+            bare_mvs.get(n) == Some(n) && bare_mvs.values().filter(|v| *v == n).count() == 1
+        })
+    {
+        for d in &module.defs {
+            let ExprKind::RecordSet(fields) = &d.body.kind else { continue };
+            if !d.params.is_empty() {
+                continue;
+            }
+            for (_, domain) in fields {
+                let Some([values, name, records]) = mixed_payload(domain) else { continue };
+                if env.sentinels.contains_key(&name)
+                    && cfg.constants.iter().any(|c| {
+                        c.module.is_none()
+                            && c.name == values
+                            && matches!(&c.kind,AssignKind::Value(CfgVal::Set(xs))
+                            if !xs.is_empty() && xs.iter().all(|x|matches!(x,CfgVal::Int(_))))
+                    })
+                    && !cfg.constants.iter().any(|c| c.name == records)
+                    && module.defs.iter().any(|r| {
+                        r.name == records
+                            && r.params.is_empty()
+                            && matches!(r.body.kind, ExprKind::RecordSet(_))
+                    })
+                {
+                    env.mixed_payloads.insert([values, name, records]);
+                }
+            }
+        }
+        for [_, name, _] in &env.mixed_payloads {
+            env.sentinels.remove(name);
         }
     }
 

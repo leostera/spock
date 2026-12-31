@@ -2982,6 +2982,14 @@ impl<'a> Emitter<'a> {
             )
             && let Some(sd) = self.env.sums.get(sn).cloned()
         {
+            // TLC checks these unions from left to right. A record
+            // compared with the first integer errors immediately. An
+            // integer reaches the record test only if the set missed it.
+            let mixed = !self.env.mixed_payloads.is_empty()
+                && crate::infer::mixed_payload(rhs).is_some_and(|parts| {
+                    self.env.mixed_payloads.contains(&parts)
+                        && parts.iter().all(|n| !scope.locals.contains_key(n))
+                });
             let mut set_arms: Vec<&Expr> = Vec::new();
             let mut lit_items: Vec<&Expr> = Vec::new();
             for arm in flatten_cup(rhs) {
@@ -2994,6 +3002,10 @@ impl<'a> Emitter<'a> {
             let mut match_arms = Vec::new();
             for (ctor, vty) in &sd.variants {
                 let fq = self.env.format_ctor(sn, ctor);
+                if mixed && matches!(vty, Ty::Struct(_)) {
+                    match_arms.push(format!("{fq} {{ .. }} => {}", missing_field_value(&Ty::Bool)));
+                    continue;
+                }
                 let sv = fresh_local_name("_sv", scope);
                 let mut inner_scope = scope.clone();
                 inner_scope.locals.insert(sv.clone(), sv.clone());
@@ -3044,6 +3056,9 @@ impl<'a> Emitter<'a> {
                     } else {
                         disj.push(format!("{sv} in {{{}}}", rendered.join(", ")));
                     }
+                }
+                if mixed && matches!(vty, Ty::Int) {
+                    disj.push(format!("({})", missing_field_value(&Ty::Bool)));
                 }
                 if disj.is_empty() {
                     match_arms.push(format!("{fq} {{ .. }} => false"));
