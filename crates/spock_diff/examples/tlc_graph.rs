@@ -433,6 +433,26 @@ TypeOK == msgs \subseteq Message
     }
 
     #[test]
+    fn paired_response_tags_require_distinct_confirmed_payloads() {
+        let valid = r#"[["Msg","ReplyWithSize",["mtype",{"atom":"Reply"},["ok","size"]]],["Msg","ReplyWithIndex",["mtype",{"atom":"Reply"},["ok","index"]]]]"#;
+        let check = |value: &str| {
+            let (_, _, variants) = values::metadata(&format!("  - variant labels: {value}"))?;
+            values::validate_tags(&variants, || Ok("CONSTANTS Reply = Reply".into()))
+        };
+        check(valid).unwrap();
+        for bad in [
+            valid.replace("mtype", "type"),
+            valid.replace("ReplyWithSize", "Reply"),
+            valid.replace("ReplyWithIndex", "ReplyWithOther"),
+            valid.replace("\"index\"", "\"size\""),
+            valid.replace(",\"size\"", ""),
+            valid.replace("ReplyWithIndex", "ReplyWithSize"),
+        ] {
+            assert!(check(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn atom_discriminants_round_trip_without_string_coercion() {
         let source = r#"---- MODULE Tags ----
 EXTENDS Sequences

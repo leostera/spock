@@ -88,7 +88,12 @@ fn variant_labels(text: &str) -> Result<Variants, String> {
                     || atom.bytes().all(|b| b.is_ascii_digit() || b==b'_'))
                 || fields.contains(key)
                 || unique.len() != fields.len()
-                || !tags.insert((name, tag.clone()))
+                || !tags.insert((
+                    name,
+                    tag.clone(),
+                    (key == "mtype" && matches!(tag, RecordTag::ModelValue { .. }))
+                        .then_some(unique),
+                ))
             {
                 return Err("ambiguous tagged record".into());
             }
@@ -110,19 +115,42 @@ pub fn validate_tags(
     use spock_migrate::cfg::{AssignKind, CfgVal, parse_cfg};
     let mut atoms = BTreeSet::new();
     let mut literal = false;
+    use spock_migrate::infer::to_variant_name;
     for ctors in variants.values() {
+        let mut layouts = BTreeMap::new();
         for (ctor, record) in ctors {
             match record {
-                Some((key, RecordTag::ModelValue { atom }, _)) => {
-                    if !matches!(key.as_str(), "type" | "mtype")
-                        || *ctor != spock_migrate::infer::to_variant_name(atom)
-                        || !atoms.insert(atom)
-                    {
-                        return Err("ambiguous model-value variant".into());
+                Some((key, RecordTag::ModelValue { atom }, fields)) => {
+                    if !matches!(key.as_str(), "type" | "mtype") {
+                        return Err("unknown model-value discriminant".into());
                     }
+                    layouts.entry(atom).or_insert_with(Vec::new).push((ctor, key, fields));
                 }
                 Some((_, RecordTag::Literal(_), _)) => literal = true,
                 None => {}
+            }
+        }
+        for (atom, shapes) in layouts {
+            if !atoms.insert(atom) || shapes.len() > 2 {
+                return Err("ambiguous model-value variant".into());
+            }
+            for (ctor, key, fields) in &shapes {
+                let mut expected = to_variant_name(atom);
+                if let Some((_, _, other)) = shapes.iter().find(|(name, _, _)| name != ctor) {
+                    // Two responses with the same tag must be distinguishable
+                    // in both directions by their actual payload fields.
+                    let Some(field) = fields.iter().find(|f| !other.contains(f)) else {
+                        return Err("ambiguous response layout".into());
+                    };
+                    if *key != "mtype" {
+                        return Err("duplicate model-value tag".into());
+                    }
+                    expected.push_str("With");
+                    expected.push_str(&to_variant_name(field));
+                }
+                if **ctor != expected {
+                    return Err("unconfirmed model-value constructor".into());
+                }
             }
         }
     }
