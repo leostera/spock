@@ -63,9 +63,11 @@ With `--check-advisories` the runner can confirm duplicate variable declarations
 
 ### Constant invariant advisories
 
-sTLA+ warns when a configured invariant contains no state variables and evaluates to true. The default comparison keeps that case under review. Pass `--check-advisories` to run two further checks on temporary copies. The original warning must be the only one, the model must complete a nonempty search with identical counts and depth, and the importer must have no diagnostics.
+sTLA+ warns when a configured invariant contains no state variables and evaluates to true. The default comparison keeps that case under review. Pass `--check-advisories` to run two further checks on temporary copies. The original warning must be the only one, both tools must complete the same nonempty search or reproduce an identical deadlock with matching counts and depth, and the importer must have no diagnostics.
 
 The positive control conjoins the original invariant with equality of a state variable to itself. Both tools must finish the same search without warnings. The negative control conjoins it with the opposite comparison. Both tools must fail the new invariant at the same typed initial state. The `controlled-invariant` result retains the original advisory and both control logs. It certifies that the original verdicts agree and both tools detect the injected failure. A constant true invariant imposes no restriction on reachable states. These runs cannot earn timing credit.
+
+For a deadlock the positive control must reproduce every typed state, the original failure and all three graph metrics. The negative control must still fail in the first state. This produces `controlled-deadlock`. If TLC repeats a literal `Print` while reconstructing a deadlock, the line between its two error headers must match the initial and trailing output, the source expression and the generated Spock expression.
 
 ### Alternate invariant witnesses
 

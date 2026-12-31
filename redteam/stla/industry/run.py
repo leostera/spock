@@ -56,13 +56,16 @@ def run_one(case, root, opts, folder, reverse):
         result.update(classify(
             result["reference"], logs["reference"], result["check"], logs["check"], **model,
         ))
-        if opts.check_advisories and result["status"] == "warnings-review":
+        deadlock = result["reference"] == result["check"] == 11
+        if opts.check_advisories and (result["status"] == "warnings-review" or deadlock):
             target = check_advisory(
                 case, root, opts.spock, opts.seconds, result, logs["reference"], model,
                 stla=opts.stla, dest=folder, spock_gib=opts.spock_gib,
+                deadlock_check=logs["check"] if deadlock else None,
             )
             if target:
-                result.update(status="controlled-invariant", advisory=target, eligible=False)
+                status = "controlled-deadlock" if deadlock else "controlled-invariant"
+                result.update(status=status, advisory=target, eligible=False)
             elif pluscal_control(case, root, opts.spock, opts.seconds, result, logs["reference"],
                                  model, stla=opts.stla, dest=folder, workers=opts.workers,
                                  spock_gib=opts.spock_gib):

@@ -45,7 +45,8 @@ class IndustryInputs(unittest.TestCase):
             expected += [k + ".replay.log" for k, r in regressions.items()
                          if r["status"] in REPLAYED]
             expected += [f"{k}.{control}.log" for k, r in regressions.items()
-                         if r["status"] == "controlled-invariant" for control in CONTROLS]
+                         if r["status"] in ("controlled-invariant", "controlled-deadlock")
+                         for control in CONTROLS]
             self.assertEqual(sorted(archive.namelist()), sorted(expected))
             self.assertIsNone(archive.testzip())
         for ident, row in regressions.items():

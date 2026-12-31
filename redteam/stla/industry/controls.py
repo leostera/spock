@@ -22,9 +22,7 @@ ADVISORY = re.compile(
 CONTROLS = {"positive": "=", "negative": "#"}
 
 
-def _candidate(original, reference, model):
-    if original.get("status") != "warnings-review":
-        return None
+def _candidate(reference, model):
     notice = ADVISORY.search(reference)
     if (not notice or len(WARNING.findall(reference)) != 1
             or reference.find("Computing initial states...") < notice.end()):
@@ -82,9 +80,18 @@ def _stage(case, root, folder, source, config):
 
 
 def check_advisory(case, root, spock, seconds, original, reference, model, *,
-                   stla=None, dest=None, captured=None, spock_gib=4):
+                   stla=None, dest=None, captured=None, spock_gib=4, deadlock_check=None):
     """Run live and save logs, or recheck both controls against archived logs."""
-    candidate = _candidate(original, reference, model)
+    positive = 0
+    if deadlock_check is not None:
+        if (original.get("status") != "same-failure-class-review"
+                or original.get("kind") != "deadlock" or original.get("witness_review") != "diagnostics"
+                or not _exact_deadlock(ADVISORY.sub("", reference, count=1), deadlock_check, model)):
+            return None
+        positive = 11
+    elif original.get("status") != "warnings-review":
+        return None
+    candidate = _candidate(reference, model)
     if not candidate or (stla is None) == (captured is None):
         return None
     target, variable, config = candidate
@@ -98,7 +105,7 @@ def check_advisory(case, root, spock, seconds, original, reference, model, *,
             if stla is not None:
                 rc, _, log, _ = execute(derived, staging, stla, "reference", seconds)
             else:
-                rc, log = (0 if label == "positive" else 12), captured[label]
+                rc, log = (positive if label == "positive" else 12), captured[label]
             # The archived regression suite alone uses the trusted local CLI.
             imp, _, migration, code = execute(
                 derived, staging, spock, "migrate", seconds, sandbox=stla is not None,
@@ -113,11 +120,18 @@ def check_advisory(case, root, spock, seconds, original, reference, model, *,
             for suffix, text in (("tla", source), ("cfg", config), ("log", log),
                                  ("spock", code), ("migration", migration), ("check", check)):
                 (dest / f"{label}.{suffix}").write_text(text)
-        result = classify(rc, log, exit_code, check, code=code, migration=migration,
-                          config=config, source=source)
+        variant = dict(code=code, migration=migration, config=config, source=source)
+        result = classify(rc, log, exit_code, check, **variant)
         if label == "positive":
-            if (result["status"] != "clean-match"
-                    or any(result[k] != original[k] for k in ("generated", "distinct", "depth"))):
+            if rc != positive or exit_code != positive:
+                return None
+            if positive == 11:
+                if (not _exact_deadlock(log, deadlock_check, variant)
+                        or not _exact_deadlock(log, check, variant)):
+                    return None
+            elif result["status"] != "clean-match":
+                return None
+            if any(result[k] != original[k] for k in ("generated", "distinct", "depth")):
                 return None
         elif (result["status"] != "witness-match" or result.get("ref_target") != "SpockControl"
               or result["trace_length"] != 1 or result["depth"] != 1):

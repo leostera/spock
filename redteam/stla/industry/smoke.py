@@ -78,15 +78,17 @@ def main():
                             spock_gib=8 if opts.extended else 4,
                         )):
                     status = "controlled-declarations"
-                if oracle["status"] == "controlled-invariant":
+                if (oracle["status"] in ("controlled-invariant", "controlled-deadlock")
+                        and rc == oracle["reference"] == (11 if oracle["status"] == "controlled-deadlock" else 0)):
                     captured = {
                         name: oracles.read(f"{k}.{name}.log").decode() for name in CONTROLS
                     }
                     if check_advisory(
                         case, root, exe, timeout, result, reference, model,
                         captured=captured, spock_gib=8 if opts.extended else 4,
+                        deadlock_check=log if rc == 11 else None,
                     ):
-                        status = "controlled-invariant"
+                        status = oracle["status"]
                 output = log
             if status != oracle["status"] or status not in CONFIRMED:
                 print(case["project"], case["config"], status, output[:450])
