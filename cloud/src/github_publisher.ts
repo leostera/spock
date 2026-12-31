@@ -131,6 +131,23 @@ export async function publishFindingToGithub(opts: {
   readonly portalClaimUrl?: string;
   readonly fetchImpl?: typeof fetch;
 }): Promise<PublishFindingResult> {
+  // Idempotent retry: an already-published finding (status "pr_opened") must return
+  // its existing PR/issue links without re-running the verified-status gate.
+  if (opts.mode !== "ghsa" && opts.finding.prUrl) {
+    const issueMatch = /\/issues\/(\d+)(?:[/?#]|$)/.exec(opts.finding.githubIssueUrl ?? "");
+    const prMatch = /\/pulls\/(\d+)(?:[/?#]|$)/.exec(opts.finding.prUrl);
+    const existingPrNumber = opts.finding.githubPrNumber ?? (prMatch ? Number(prMatch[1]) : undefined);
+    const existingIssueNumber = issueMatch ? Number(issueMatch[1]) : undefined;
+    return {
+      route: "public_pr",
+      ...(existingIssueNumber ? { issueNumber: existingIssueNumber } : {}),
+      ...(opts.finding.githubIssueUrl ? { issueUrl: opts.finding.githubIssueUrl } : {}),
+      ...(existingPrNumber ? { prNumber: existingPrNumber } : {}),
+      prUrl: opts.finding.prUrl,
+      branchName: `fix/${opts.finding.bugSlug.slice(0, 60)}`,
+    };
+  }
+
   const elig = evaluatePublishEligibility(
     opts.finding,
     opts.reproPatch,

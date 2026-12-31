@@ -3918,6 +3918,40 @@ async function handlePublicMcpRequest(c: AppContext): Promise<Response> {
       }),
     getCampaignStatus: (id) => getCampaignStatusService(c.env, storage, id),
     getCampaignLogs: (id, limit, afterSeq) => getCampaignLogsService(c.env, id, limit, afterSeq),
+    submitFinding: (input) => submitFindingService(c.env, storage, identity, publish, input),
+    verifyFinding: (id, opts) => verifyFindingService(c.env, storage, publish, id, opts ?? {}),
+    publishFinding: async (id, opts) => {
+      const detail = await getFindingDetailService(c.env, storage, id);
+      if (!detail) throw new Error(`finding not found: ${id}`);
+      const { token, isAppInstalled } = await resolveGithubTokenForRepo(c.env, detail.finding.repo);
+      const result = await publishFindingToGithub({
+        token,
+        finding: detail.finding,
+        reproPatch: detail.repro_patch,
+        fixPatch: detail.fix_patch,
+        reportMd: detail.report_md,
+        baseBranch: "main",
+        mode: "auto",
+        openIssueFirst: isAppInstalled,
+        draftPr: opts?.draft !== false,
+      });
+      const updated = await storage.updateFinding(id, {
+        ...(result.prUrl ? { status: "pr_opened", prUrl: result.prUrl } : {}),
+        ...(result.issueUrl ? { githubIssueUrl: result.issueUrl } : {}),
+        ...(result.prNumber ? { githubPrNumber: result.prNumber } : {}),
+        ...(result.ghsaId ? { ghsaId: result.ghsaId } : {}),
+        ...(result.ghsaUrl ? { ghsaUrl: result.ghsaUrl } : {}),
+        disclosureState: result.route === "private_advisory" ? "ghsa_draft" : "pr_opened",
+      });
+      if (updated) publish({ type: "finding:updated", finding: updated });
+      return { finding: updated ?? detail.finding, result } as unknown as Record<string, unknown>;
+    },
+    runFindingSecurityTriage: async (id) => {
+      const out = await runFindingSecurityTriageService(c.env, storage, publish, id);
+      if (!out) throw new Error(`finding not found: ${id}`);
+      return out as unknown as Record<string, unknown>;
+    },
+    startCampaign: (id, opts) => startCampaignService(c.env, storage, publish, id, opts ?? {}),
     runInlineCommand: async (kind, input) => {
       const reqBody =
         kind === "check"

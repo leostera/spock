@@ -1000,6 +1000,33 @@ new file mode 100644
     assert.equal(issueCreateCount, 0, "must skip createGithubIssue when githubIssueUrl already exists");
     assert.equal(pub.issueNumber, 42);
     assert.equal(prTitleSeen, "fix: handle empty chunk");
+
+    // Re-publishing an already-published finding (status="pr_opened") must reuse its
+    // existing links instead of failing the verified-status eligibility gate.
+    const republish = await publishFindingToGithub({
+      token: "tok",
+      finding: {
+        ...baseFinding,
+        status: "pr_opened",
+        githubIssueUrl: "https://github.com/acme/lib/issues/42",
+        prUrl: "https://github.com/acme/lib/pull/43",
+        githubPrNumber: 43,
+      },
+      reproPatch,
+      fixPatch,
+      reportMd: "desc",
+      baseBranch: "main",
+      mode: "auto",
+      openIssueFirst: true,
+      fetchImpl: async () => {
+        throw new Error("idempotent republish must not call GitHub");
+      },
+    });
+    assert.equal(republish.route, "public_pr");
+    assert.equal(republish.prUrl, "https://github.com/acme/lib/pull/43");
+    assert.equal(republish.prNumber, 43);
+    assert.equal(republish.issueUrl, "https://github.com/acme/lib/issues/42");
+    assert.equal(republish.issueNumber, 42);
   });
 
   it("repo_vetting fails closed on invalid repo, non-200 GitHub metadata/root, unparseable package.json, and scans extra build files", async () => {

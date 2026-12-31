@@ -658,6 +658,52 @@ describe("operator/public REST and MCP admin gating for campaign starts", () => 
       const allowedBody = await allowed.json();
       assert.notEqual(allowedBody.result.isError, true, "bootstrap admin device token can scan via MCP");
       assert.equal(JSON.parse(allowedBody.result.content[0].text).already_running, true);
+
+      // Admin device-token MCP must wire the campaign/finding service dependencies,
+      // not fail with "not configured" from missing deps.
+      const expectHandlerError = async (name, args, expectedSubstr) => {
+        const res = await mcpCall(adminTok, name, args);
+        const body = await res.json();
+        const parsed = JSON.parse(body.result.content[0].text);
+        assert.equal(body.result.isError, true, `${name} expected error for missing env/finding`);
+        assert.ok(
+          String(parsed.error ?? "").includes(expectedSubstr),
+          `${name} should reach its handler (${expectedSubstr}), got: ${JSON.stringify(parsed).slice(0, 200)}`,
+        );
+      };
+      await expectHandlerError(
+        "spock_cloud_campaign_start",
+        { campaign_id: "camp-existing" },
+        "CAMPAIGN_AGENT Durable Object binding is not configured",
+      );
+      await expectHandlerError(
+        "spock_cloud_finding_submit",
+        {
+          repo: "acme/repo",
+          base_sha: "a".repeat(40),
+          bug_slug: "e2e",
+          title: "e2e",
+          repro_cmd: "true",
+          repro_patch: "",
+          fix_patch: "",
+        },
+        "01-repro.patch must be non-empty",
+      );
+      await expectHandlerError(
+        "spock_cloud_finding_verify",
+        { finding_id: "missing-finding" },
+        "finding not found: missing-finding",
+      );
+      await expectHandlerError(
+        "spock_cloud_finding_publish",
+        { finding_id: "missing-finding" },
+        "finding not found: missing-finding",
+      );
+      await expectHandlerError(
+        "spock_cloud_finding_security_triage",
+        { finding_id: "missing-finding" },
+        "Workers AI binding (AI) is not configured",
+      );
     });
   });
 });
