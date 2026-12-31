@@ -6,6 +6,7 @@ mod fixed_function;
 mod guard_order;
 mod init_fields;
 mod model_types;
+mod record_scopes;
 mod recursive_maps;
 mod singleton_maps;
 
@@ -263,6 +264,9 @@ pub(super) fn emit_configured(
             if retry.typecheck_errors.is_empty() && retry.diagnostics.is_empty() {
                 return retry;
             }
+        }
+        if let Some(retry) = record_scopes::retry(&selected, cfg, opts) {
+            return retry;
         }
     }
     output

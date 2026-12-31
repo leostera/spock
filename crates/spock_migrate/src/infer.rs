@@ -1183,14 +1183,14 @@ pub(super) fn infer_with_string_enums(
     cfg: &TlcConfig,
     string_enums: bool,
 ) -> TypeEnv {
-    infer_layout(module, cfg, string_enums, false, &BTreeSet::new())
+    infer_layout(module, cfg, string_enums, false, &BTreeSet::new(), false)
 }
 
 // After specializing configured branches, the dead code that revealed a
 // shared domain may be gone. Give model values one carrier, preserving the
 // explicitly configured subsets and leaving sentinels to Option lowering.
 pub(super) fn infer_specialized(module: &TlaModule, cfg: &TlcConfig) -> TypeEnv {
-    infer_layout(module, cfg, false, true, &BTreeSet::new())
+    infer_layout(module, cfg, false, true, &BTreeSet::new(), false)
 }
 
 pub(super) fn infer_without_hints(
@@ -1198,7 +1198,11 @@ pub(super) fn infer_without_hints(
     cfg: &TlcConfig,
     ignored: &BTreeSet<usize>,
 ) -> TypeEnv {
-    infer_layout(module, cfg, true, false, ignored)
+    infer_layout(module, cfg, true, false, ignored, false)
+}
+
+pub(super) fn infer_record_scope(module: &TlaModule, cfg: &TlcConfig) -> TypeEnv {
+    infer_layout(module, cfg, false, false, &BTreeSet::new(), true)
 }
 
 fn infer_layout(
@@ -1207,6 +1211,7 @@ fn infer_layout(
     string_enums: bool,
     shared_atoms: bool,
     ignored: &BTreeSet<usize>,
+    record_scope: bool,
 ) -> TypeEnv {
     let mut env = TypeEnv::default();
     let mut solver = Solver::new(string_enums);
@@ -1755,6 +1760,9 @@ fn infer_layout(
                 }
             }
         }
+    }
+    if record_scope {
+        pin_empty_record_elements(module, &env, &mut solver);
     }
     // Resolve final op_raw_sigs after all passes so `Ty::Var` upgrades propagate transitively!
     let raw_keys: Vec<String> = op_raw_sigs.keys().cloned().collect();
@@ -2317,6 +2325,68 @@ fn fill_override_vars(ty: &Ty, hint: &Ty) -> Option<Ty> {
         }
         (a, b) if a == b => Some(a.clone()),
         _ => None,
+    }
+}
+
+// A literal empty payload has no elements to observe. If no consumer
+// supplies a type, choose a concrete carrier only after solving all other
+// constraints. Distinguish {} from <<>> at every call of the constructor.
+fn pin_empty_record_elements(module: &TlaModule, env: &TypeEnv, solver: &mut Solver) {
+    fn empty(e: &Expr, seq: bool) -> bool {
+        match &e.kind {
+            ExprKind::TupleLit(xs) => seq && xs.is_empty(),
+            ExprKind::SetLit(xs) => !seq && xs.is_empty(),
+            _ => false,
+        }
+    }
+    fn all_empty(e: &Expr, name: &str, index: usize, seq: bool, seen: &mut bool) -> bool {
+        if let ExprKind::Apply { callee, args } = &e.kind
+            && matches!(&callee.kind,ExprKind::Ident(n) if n==name)
+        {
+            *seen = true;
+            if !args.get(index).is_some_and(|arg| empty(arg, seq)) {
+                return false;
+            }
+        }
+        let mut ok = true;
+        crate::emit::visit_expr_children(e, &mut |child| {
+            ok = ok && all_empty(child, name, index, seq, seen)
+        });
+        ok
+    }
+    for def in &module.defs {
+        let ExprKind::RecordLit(fields) = &def.body.kind else { continue };
+        let Some(record) = env.match_struct(fields) else { continue };
+        for (key, value) in fields {
+            let Some((_, ty)) = record.fields.iter().find(|(name, _)| name == key) else {
+                continue;
+            };
+            let ty = solver.resolve(ty);
+            let (seq, element) = match &ty {
+                Ty::Seq(t) => (true, t),
+                Ty::Set(t) => (false, t),
+                _ => continue,
+            };
+            if !matches!(**element, Ty::Var(_)) {
+                continue;
+            }
+            if !empty(value, seq) {
+                let ExprKind::Ident(n) = &value.kind else { continue };
+                let Some(index) = def.params.iter().position(|p| p.name == *n) else { continue };
+                let mut seen = false;
+                if !module
+                    .defs
+                    .iter()
+                    .map(|d| &d.body)
+                    .chain(module.assumes.iter().map(|a| &a.expr))
+                    .all(|e| all_empty(e, &def.name, index, seq, &mut seen))
+                    || !seen
+                {
+                    continue;
+                }
+            }
+            solver.unify(element, &Ty::Int);
+        }
     }
 }
 
