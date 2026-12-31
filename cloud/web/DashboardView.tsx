@@ -266,7 +266,7 @@ export function DashboardView({
             <div className="font-mono text-2xl font-bold tracking-tight">
               {totals.verifiedFindings.toLocaleString()}
             </div>
-            <div className="text-[11px] font-mono text-[var(--spock-ink-3)] flex items-center gap-2">
+            <div className="text-[11px] font-mono text-[var(--spock-ink-3)] flex flex-wrap items-center gap-2">
               <span className="text-[var(--spock-teal)]">{prCount} Fix PRs</span>
               <span>·</span>
               <span className="text-rose-600 dark:text-rose-400">
@@ -292,7 +292,7 @@ export function DashboardView({
                   Daily exploration &amp; proof throughput over the last {rangeDays} days
                 </p>
               </div>
-              <div className="inline-flex rounded border border-[var(--spock-hair)] bg-[var(--spock-paper)] p-0.5 text-[10px] font-mono">
+              <div className="inline-flex shrink-0 rounded border border-[var(--spock-hair)] bg-[var(--spock-paper)] p-0.5 text-[10px] font-mono">
                 <button
                   type="button"
                   onClick={() => setMetricChart("states")}

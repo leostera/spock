@@ -24,6 +24,33 @@ jobs:
       - name: Test release guards, publishers, site and verifier without external actions
         run: bun run test:release
 
+  cloud:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Typecheck and test spock-cloud
+        working-directory: cloud
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run types
+          npm run typecheck
+          npm test
+      - name: Install Playwright browsers for the responsive harness
+        working-directory: cloud
+        run: npx playwright install --with-deps chromium webkit
+      - name: Run responsive browser regression suite
+        working-directory: cloud
+        env:
+          CI: "1"
+        run: npm run test:responsive
+
   rust:
     runs-on: ubuntu-24.04
     timeout-minutes: 50

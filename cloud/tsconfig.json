@@ -12,5 +12,5 @@
     "skipLibCheck": true,
     "isolatedModules": true
   },
-  "include": ["src/**/*.ts", "web/**/*.ts", "web/**/*.tsx", "cloudflare.config.ts", ".cloudflare/types/**/*.d.ts"]
+  "include": ["src/**/*.ts", "web/**/*.ts", "web/**/*.tsx", "test/**/*.ts", "playwright.config.ts", "cloudflare.config.ts", ".cloudflare/types/**/*.d.ts"]
 }

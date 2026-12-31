@@ -942,7 +942,7 @@ export function OperatorSettingsSection({
   if (section === "users") {
     return (
       <div className="space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs">
           <div className="rounded-lg border border-[var(--spock-hair)] bg-[var(--spock-surface)] p-3.5 space-y-1">
             <div className="flex items-center justify-between">
               <span className="font-semibold">FOSS</span>

@@ -600,13 +600,38 @@ function AppInner() {
   );
   const [selectedRepoKeys, setSelectedRepoKeys] = useState<Set<string>>(() => new Set());
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const paletteTriggerRef = useRef<HTMLElement | null>(null);
+  const wasPaletteOpenRef = useRef(false);
   const [toast, setToast] = useState<string | null>(null);
+
+  const openPalette = (trigger?: HTMLElement | null) => {
+    paletteTriggerRef.current =
+      trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    setPaletteOpen(true);
+  };
+
+  useEffect(() => {
+    if (wasPaletteOpenRef.current && !paletteOpen) {
+      const trigger = paletteTriggerRef.current;
+      paletteTriggerRef.current = null;
+      if (trigger && trigger.isConnected) {
+        window.requestAnimationFrame(() => trigger.focus());
+      }
+    }
+    wasPaletteOpenRef.current = paletteOpen;
+  }, [paletteOpen]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setPaletteOpen((open) => !open);
+        setPaletteOpen((open) => {
+          if (open) return false;
+          paletteTriggerRef.current =
+            document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          return true;
+        });
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -1483,7 +1508,7 @@ function AppInner() {
         <div className="px-2 pt-2">
           <button
             type="button"
-            onClick={() => setPaletteOpen(true)}
+            onClick={(e) => openPalette(e.currentTarget)}
             title="Search & jump (⌘K)"
             className={`w-full flex items-center ${
               sidebarCollapsed ? "justify-center px-0" : "justify-between px-2.5"
@@ -1606,13 +1631,13 @@ function AppInner() {
 
       <div className="cloud-content flex-1 flex flex-col min-w-0 overflow-hidden">
         <header className="cloud-mobile-bar">
-          <button ref={mobileNavButtonRef} type="button" aria-label="Open navigation" aria-haspopup="dialog" onClick={() => mobileNavRef.current?.showModal()}>
+          <button ref={mobileNavButtonRef} type="button" aria-label="Open navigation" aria-haspopup="dialog" aria-expanded={mobileNavOpen} onClick={() => { setMobileNavOpen(true); mobileNavRef.current?.showModal(); }}>
             <ListIcon size={22} />
           </button>
           <a href="/" onClick={(e) => handleLinkClick(e, "dashboard")} className="flex items-center gap-2 font-display font-bold">
             <SpockMark mode={mode} size={22} /> Spock
           </a>
-          <button type="button" aria-label="Search and jump" onClick={() => setPaletteOpen(true)}>
+          <button type="button" aria-label="Search and jump" onClick={(e) => openPalette(e.currentTarget)}>
             <MagnifyingGlassIcon size={20} />
           </button>
         </header>
@@ -1972,7 +1997,7 @@ function AppInner() {
                     <h2 className="font-display text-base font-bold">{selectedFinding.title}</h2>
                   </div>
 
-                  <div className="h-9 px-5 border-b border-[var(--spock-hair)] bg-[var(--spock-paper)]/50 flex items-center gap-4 text-xs">
+                  <div className="cloud-finding-tabs min-h-9 px-5 border-b border-[var(--spock-hair)] bg-[var(--spock-paper)]/50 flex flex-wrap items-center gap-x-4 gap-y-0 text-xs">
                     {(
                       [
                         ["report", "Report", FileTextIcon],
@@ -1997,7 +2022,7 @@ function AppInner() {
                             q: route.q,
                           })
                         }
-                        className={`h-full inline-flex items-center gap-1.5 border-b-2 no-underline ${
+                        className={`h-9 inline-flex items-center gap-1.5 border-b-2 no-underline ${
                           route.tab === id
                             ? "border-[var(--spock-teal)] text-[var(--spock-ink)] font-semibold"
                             : "border-transparent text-[var(--spock-ink-2)]"
@@ -3567,6 +3592,7 @@ function AppInner() {
         })()}
       </div>
       <dialog ref={mobileNavRef} className="cloud-mobile-nav" aria-label="Navigation" onClose={() => {
+        setMobileNavOpen(false);
         if (window.matchMedia("(max-width: 768px)").matches) mobileNavButtonRef.current?.focus();
       }} onClick={(e) => {
         if (e.target === e.currentTarget) e.currentTarget.close();

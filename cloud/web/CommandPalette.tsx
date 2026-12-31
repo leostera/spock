@@ -343,9 +343,14 @@ export function CommandPalette({
             placeholder="Jump to repositories, findings, campaigns, nodes, or actions…"
             className="flex-1 bg-transparent text-sm text-[var(--spock-ink)] placeholder:text-[var(--spock-ink-3)] focus:outline-none"
           />
-          <kbd className="px-1.5 py-0.5 rounded border border-[var(--spock-hair)] bg-[var(--spock-paper)] font-mono text-[10px] text-[var(--spock-ink-3)]">
+          <button
+            type="button"
+            aria-label="Close search"
+            onClick={onClose}
+            className="cloud-command-close border border-[var(--spock-hair)] bg-[var(--spock-paper)] font-mono text-[10px] text-[var(--spock-ink-3)]"
+          >
             ESC
-          </kbd>
+          </button>
         </div>
 
         <div className="max-h-[52vh] overflow-y-auto py-1.5">

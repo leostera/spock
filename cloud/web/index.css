@@ -206,20 +206,23 @@
   background: rgba(255, 118, 96, 0.16);
 }
 
-/* Flex/grid items must shrink around long repository names, model IDs and logs.
-   Keep overflow local to tables/code rather than hiding it on the document. */
-:where(.cloud-app, .cloud-standalone) :where(div, main, section, form, header, nav) {
-  min-width: 0;
-}
-:where(.cloud-app, .cloud-standalone) :where(p, h1, h2, h3, label) {
-  overflow-wrap: anywhere;
-}
-:where(.cloud-app, .cloud-standalone) pre {
-  max-width: 100%;
-  overflow-x: auto;
-}
 .cloud-mobile-bar, .cloud-settings-back {
   display: none;
+}
+.cloud-command-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 24px;
+  padding: 0 4px;
+  border-radius: 4px;
+  color: var(--spock-ink-3);
+  cursor: pointer;
+}
+.cloud-command-close:hover {
+  background: var(--spock-paper);
+  color: var(--spock-ink);
 }
 .cloud-mobile-nav {
   position: fixed;
@@ -259,6 +262,26 @@
 .cloud-mobile-nav :where(a, button):hover { background: var(--spock-sidebar-hover); }
 
 @media (max-width: 768px) {
+  /* Flex/grid items must shrink around long repository names, model IDs and logs.
+     Keep overflow local to tables/code rather than hiding it on the document.
+     Mobile only: at >=769px these unlayered rules would override Tailwind utilities. */
+  :where(.cloud-app, .cloud-standalone) :where(div, main, section, form, header, nav) {
+    min-width: 0;
+  }
+  :where(.cloud-app, .cloud-standalone) :where(p, h1, h2, h3, label) {
+    overflow-wrap: anywhere;
+  }
+  :where(.cloud-app, .cloud-standalone) pre {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .cloud-command-close {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .cloud-finding-tabs a {
+    min-height: 44px;
+  }
   .cloud-app, .cloud-standalone, .cloud-device-login {
     width: 100%;
     height: 100dvh;
