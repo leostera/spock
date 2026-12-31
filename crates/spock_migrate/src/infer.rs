@@ -5277,11 +5277,16 @@ fn infer_expr(
                         solver.unify(&arg_tys[2], &Ty::Int);
                         return solver.unify(&arg_tys[0], &Ty::Seq(Box::new(e)));
                     }
-                    "SetToSortSeq" if builtin && arg_tys.len() == 2 => {
+                    "SetToSortSeq" | "SortSeq" if builtin && arg_tys.len() == 2 => {
                         let item = solver.fresh();
-                        let set = solver.unify(&arg_tys[0], &Ty::Set(Box::new(item.clone())));
-                        let item = match solver.resolve(&set) {
-                            Ty::Set(ty) => *ty,
+                        let collection = if fname == "SortSeq" {
+                            Ty::Seq(Box::new(item.clone()))
+                        } else {
+                            Ty::Set(Box::new(item.clone()))
+                        };
+                        let ty = solver.unify(&arg_tys[0], &collection);
+                        let item = match solver.resolve(&ty) {
+                            Ty::Set(ty) | Ty::Seq(ty) => *ty,
                             _ => solver.resolve(&item),
                         };
                         if let ExprKind::Lambda { params, body } = &args[1].kind

@@ -13657,16 +13657,29 @@ impl<'a> Emitter<'a> {
                         "{{let {x} = {a}; let {y} = {b}; {x}.len() <= {y}.len() && {y}.slice({y}.len() - {x}.len(), {y}.len()) == {x} }}"
                     );
                 }
-                "SetToSortSeq" if builtin && args.len() == 2 => {
-                    let elem = match self.guess_expr_ty(&args[0], scope) {
-                        Some(Ty::Set(t)) if !matches!(*t, Ty::Unknown(_)) => *t,
+                "SetToSortSeq" | "SortSeq" if builtin && args.len() == 2 => {
+                    let sequence = fname == "SortSeq";
+                    let element = if sequence {
+                        self.sequence_element(&args[0], scope)
+                    } else {
+                        match self.guess_expr_ty(&args[0], scope) {
+                            Some(Ty::Set(t)) => Some(*t),
+                            _ => None,
+                        }
+                    };
+                    let elem = match element {
+                        Some(t) if !matches!(t, Ty::Unknown(_)) => t,
                         _ => match expected {
                             Some(Ty::Seq(t)) => *t.clone(),
                             _ => Ty::Int,
                         },
                     };
-                    let set =
-                        self.emit_expr(&args[0], scope, Some(&Ty::Set(Box::new(elem.clone()))));
+                    let hint = if sequence {
+                        Ty::Seq(Box::new(elem.clone()))
+                    } else {
+                        Ty::Set(Box::new(elem.clone()))
+                    };
+                    let input = self.emit_expr(&args[0], scope, Some(&hint));
                     let t = elem.render();
                     let left = fresh_local_name("_sort_left", scope);
                     let right = fresh_local_name("_sort_right", scope);
@@ -13695,16 +13708,14 @@ impl<'a> Emitter<'a> {
                             format!("{recv}{name}({left}, {right})")
                         }
                         _ => {
-                            return self.unresolved_expr(
-                                "SetToSortSeq needs a binary comparison operator".into(),
-                            );
+                            return self.unresolved_expr(format!(
+                                "{fname} needs a binary comparison operator"
+                            ));
                         }
                     };
                     let pred = format!("fn({left}: {t}, {right}: {t}) {{ {body} }}");
-                    // SequencesExt chooses an injective enumeration of S,
-                    // then sorts it. Pick each member exactly once. Never
-                    // treat comparator ties as equality of set elements.
-                    let mut helper = format!("_sort_set_{}", self.extra_helpers.len());
+                    let kind = if sequence { "seq" } else { "set" };
+                    let mut helper = format!("_sort_{kind}_{}", self.extra_helpers.len());
                     while self
                         .op_names
                         .values()
@@ -13712,6 +13723,32 @@ impl<'a> Emitter<'a> {
                     {
                         helper.push('_');
                     }
+                    if sequence {
+                        // TLC inserts each item from left to right, comparing
+                        // against the sorted prefix from its end. Reversing
+                        // the comparisons can demand a partial comparator
+                        // for a pair TLC never visits.
+                        let code = format!(
+                            "fn {helper}_insert(x: {t}, xs: Seq<{t}>, cmp: fn({t}, {t}) -> Bool) -> Seq<{t}> {{
+                                if xs.is_empty() {{ [x] }} else {{
+                                    let i = xs.len() - 1;
+                                    if cmp(x, xs[i]) {{ {helper}_insert(x, xs.slice(0, i), cmp) ++ [xs[i]] }}
+                                    else {{ xs ++ [x] }}
+                                }}
+                            }}
+                            fn {helper}(xs: Seq<{t}>, cmp: fn({t}, {t}) -> Bool) -> Seq<{t}> {{
+                                if xs.len() <= 1 {{ xs }} else {{
+                                    let i = xs.len() - 1;
+                                    {helper}_insert(xs[i], {helper}(xs.slice(0, i), cmp), cmp)
+                                }}
+                            }}"
+                        );
+                        self.extra_helpers.push((helper.clone(), code));
+                        return format!("{helper}({input}, {pred})");
+                    }
+                    // SequencesExt chooses an injective enumeration of S,
+                    // then sorts it. Pick each member exactly once. Never
+                    // treat comparator ties as equality of set elements.
                     let code = format!(
                         "fn {helper}_insert(x: {t}, xs: Seq<{t}>, cmp: fn({t}, {t}) -> Bool) -> Seq<{t}> {{
                             if xs.is_empty() {{ [x] }}
@@ -13726,7 +13763,7 @@ impl<'a> Emitter<'a> {
                         }}"
                     );
                     self.extra_helpers.push((helper.clone(), code));
-                    return format!("{helper}({set}, {pred})");
+                    return format!("{helper}({input}, {pred})");
                 }
                 "SelectSeq" | "SelectInSeq" | "SelectLastInSeq" if builtin && args.len() == 2 => {
                     let elem_ty = self.sequence_element(&args[0], scope).unwrap_or(Ty::Int);
@@ -15761,6 +15798,11 @@ impl<'a> Emitter<'a> {
                         }
                         "IsSuffix" | "Contains" if builtin && args.len() == 2 => {
                             return Some(Ty::Bool);
+                        }
+                        "SortSeq" if builtin && args.len() == 2 => {
+                            return self
+                                .sequence_element(&args[0], scope)
+                                .map(|t| Ty::Seq(Box::new(t)));
                         }
                         "SetToSortSeq" if builtin && args.len() == 2 => {
                             if let Some(Ty::Set(t)) = self.guess_expr_ty(&args[0], scope) {
