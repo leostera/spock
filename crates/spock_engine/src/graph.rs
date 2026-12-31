@@ -2391,7 +2391,13 @@ fn explore_here_with_hash_stats(
     let init_res = walk.run(&mut heap, &compiled.init, &[], &mut |heap, state, emit| {
         st.generated += 1;
         if st.generated.is_multiple_of(256) {
-            maybe_promote_native(&compiled.code, heap.store, st.state_depth.len(), st.generated, started);
+            maybe_promote_native(
+                &compiled.code,
+                heap.store,
+                st.state_depth.len(),
+                st.generated,
+                started,
+            );
         }
         if let Some(0) = options.max_depth {
             st.truncate("max_depth (0)".to_owned());
@@ -2460,7 +2466,13 @@ fn explore_here_with_hash_stats(
 
             // Tier 0 (VM) -> Tier 1 (Cranelift JIT) promotion aligned with `search.rs`.
             // Runs at the quiescent level barrier so every parallel worker shares the native code.
-            maybe_promote_native(&compiled.code, &store, st.state_depth.len(), st.generated, started);
+            maybe_promote_native(
+                &compiled.code,
+                &store,
+                st.state_depth.len(),
+                st.generated,
+                started,
+            );
 
             let level_started = Instant::now();
             let gen_before = st.generated;
@@ -2684,7 +2696,7 @@ fn explore_here_with_hash_stats(
     st.parent.shrink_to_fit();
 
     Ok((
-    ExploredGraph {
+        ExploredGraph {
             state_words,
             word_width,
             succ_offsets: st.succ_offsets,
@@ -2780,7 +2792,6 @@ fn compact_live_store(
 #[cfg(test)]
 mod tests {
     use super::*;
-
 
     fn load_model(source: &str, model: &str) -> Program {
         spock_types::load("<test>", source, Some(model)).expect("valid test spec")
@@ -2958,7 +2969,6 @@ model m {
             assert_graphs_identical(&native_graph, &vm_graph);
         }
     }
-
 
     fn load_spec(source: &str, model: &str) -> Program {
         spock_types::load("graph_unit.spock", source, Some(model))
