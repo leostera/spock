@@ -544,7 +544,12 @@ fn emit_layout(
         for tagged in env.tagged_enums.values() {
             for v in &tagged.variants {
                 let fields: Vec<_> = v.fields.iter().map(|(name, _)| name).collect();
-                let record = (&tagged.tag_field, &v.tla_tag, fields);
+                let tag = if env.model_value_tags {
+                    serde_json::json!({"atom": &v.tla_tag})
+                } else {
+                    serde_json::json!(&v.tla_tag)
+                };
+                let record = (&tagged.tag_field, tag, fields);
                 labels.push((&tagged.name, &v.ctor_name, Some(record)));
             }
         }

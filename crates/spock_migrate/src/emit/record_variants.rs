@@ -1,5 +1,6 @@
 //! Two record unions can share storage without sharing membership. A
 //! sequence nested in one variant may only contain the other variants.
+mod model_tags;
 use super::*;
 
 pub(super) fn retry(module: &TlaModule, cfg: &TlcConfig, opts: &EmitOptions) -> Option<EmitOutput> {
@@ -13,11 +14,18 @@ pub(super) fn retry(module: &TlaModule, cfg: &TlcConfig, opts: &EmitOptions) -> 
             changed = true;
         }
     }
-    if !changed {
-        return None;
-    }
+    let (expanded, tags) = match model_tags::Tags::resolve(&expanded, cfg) {
+        Some((lowered, tags)) => (lowered, Some(tags)),
+        None if changed => (expanded, None),
+        None => return None,
+    };
     let mut env = crate::infer::infer_module(&expanded, cfg);
-    share_storage(&mut env)?;
+    if changed {
+        share_storage(&mut env)?;
+    }
+    if let Some(tags) = tags {
+        tags.check(&mut env)?;
+    }
     let out = emit_layout(&expanded, cfg, &env, opts, None);
     (out.typecheck_errors.is_empty() && out.diagnostics.is_empty()).then_some(out)
 }

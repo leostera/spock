@@ -290,6 +290,8 @@ pub struct TypeEnv {
     /// Widening one also changes every binder and membership check on that set.
     pub closed_domain_enums: HashSet<String>,
     pub tagged_enums: BTreeMap<String, TaggedEnumDef>,
+    /// The discriminants in this layout are configured model values.
+    pub(crate) model_value_tags: bool,
     pub sums: BTreeMap<String, SumDef>,
     /// Projection of a common field whose payload has different scalar types
     /// on the record variants. Preserve each record's concrete storage.
