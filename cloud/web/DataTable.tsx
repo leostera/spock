@@ -104,7 +104,7 @@ export function DataTable<T>({
         <div className="flex flex-wrap items-center gap-2">
           {filters}
           {onSearchChange && (
-            <div className="relative flex-1 min-w-[220px]">
+            <div className="relative flex-1 basis-[220px] min-w-0">
               <MagnifyingGlassIcon
                 size={14}
                 className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--spock-ink-3)] pointer-events-none z-10"

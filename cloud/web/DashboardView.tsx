@@ -279,7 +279,7 @@ export function DashboardView({
         {/* Over-Time Charts */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <section className="rounded-xl border border-[var(--spock-hair)] bg-[var(--spock-surface)] p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-xs font-semibold">
                   {metricChart === "states"

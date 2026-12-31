@@ -441,7 +441,7 @@ export function JobDetail({
                 return (
                   <div
                     key={entry.seq}
-                    className="px-3 py-1.5 text-xs font-mono flex items-baseline gap-3 hover:bg-[var(--spock-paper)]"
+                    className="cloud-job-log px-3 py-1.5 text-xs font-mono flex items-baseline gap-3 hover:bg-[var(--spock-paper)]"
                   >
                     <span className="text-[var(--spock-ink-3)] w-[84px] shrink-0 tabular-nums">
                       {new Date(entry.ts).toISOString().slice(11, 23)}

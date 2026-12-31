@@ -352,7 +352,7 @@ export function OnboardAgentView({
 
           <div className="p-4 space-y-4">
             <form onSubmit={(e) => void createToken(e)} className="flex flex-wrap items-end gap-2">
-              <div className="flex-1 min-w-[200px]">
+              <div className="flex-1 basis-[200px] min-w-0">
                 <Input
                   label="Token label"
                   placeholder="e.g. Claude Code on MacBook"

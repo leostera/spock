@@ -89,7 +89,7 @@ export function CliLoginView({
   const isExpired = Boolean(info && typeof info.expires_at === "number" && info.expires_at < Date.now());
 
   return (
-    <div className="min-h-screen w-screen bg-[var(--spock-paper)] text-[var(--spock-ink)] flex flex-col items-center justify-center p-6">
+    <div className="cloud-device-login min-h-screen w-screen bg-[var(--spock-paper)] text-[var(--spock-ink)] flex flex-col items-center justify-center p-6">
       <div className="w-full max-w-md rounded-xl border border-[var(--spock-hair)] bg-[var(--spock-surface)] p-6 shadow-sm space-y-5">
         <div className="flex items-center gap-2.5">
           <SpockMark mode={mode} size={28} />

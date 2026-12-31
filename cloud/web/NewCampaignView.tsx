@@ -289,7 +289,7 @@ export function NewCampaignView({
                     ]}
                   />
                 )}
-                <div className="relative flex-1 min-w-[200px]">
+                <div className="relative flex-1 basis-[200px] min-w-0">
                   <MagnifyingGlassIcon
                     size={14}
                     className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--spock-ink-3)] pointer-events-none z-10"

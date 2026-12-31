@@ -9,6 +9,7 @@
     "build": "cf build",
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.mjs",
+    "test:responsive": "playwright test",
     "dev": "cf dev",
     "deploy": "cf deploy"
   },
@@ -26,6 +27,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.3",
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^24.0.0",
     "@types/react": "^19.3.3",

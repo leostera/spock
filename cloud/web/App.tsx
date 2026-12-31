@@ -21,6 +21,7 @@ import {
   LinkSimpleIcon,
   LockKeyIcon,
   MagnifyingGlassIcon,
+  ListIcon,
   MoonIcon,
   PauseIcon,
   PlayIcon,
@@ -493,7 +494,18 @@ function AppInner() {
     return window.localStorage?.getItem("spock-sidebar-collapsed") === "1";
   });
 
+  const mobileNavRef = useRef<HTMLDialogElement>(null);
+  const mobileNavButtonRef = useRef<HTMLButtonElement>(null);
   const [locationPath, setLocation] = useLocation();
+  useEffect(() => {
+    mobileNavRef.current?.close();
+  }, [locationPath]);
+  useEffect(() => {
+    const desktop = window.matchMedia("(min-width: 769px)");
+    const closeOnDesktop = () => { if (desktop.matches) mobileNavRef.current?.close(); };
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => desktop.removeEventListener("change", closeOnDesktop);
+  }, []);
   const searchStr = useSearch();
   const route = useMemo(
     () => parsePortalLocation(locationPath, searchStr ? `?${searchStr}` : ""),
@@ -1113,7 +1125,7 @@ function AppInner() {
   if (!me) {
     const nextReturn = `${window.location.pathname}${window.location.search}`;
     return (
-      <div className="h-screen w-screen flex flex-col bg-[var(--spock-paper)] text-[var(--spock-ink)] overflow-hidden">
+      <div className="cloud-standalone h-screen w-screen flex flex-col bg-[var(--spock-paper)] text-[var(--spock-ink)] overflow-hidden">
         <div className="h-12 px-5 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
             <SpockMark mode={mode} size={22} />
@@ -1180,7 +1192,7 @@ function AppInner() {
   /* ========================================================================= */
   if (route.nav === "connect") {
     return (
-      <div className="h-screen w-screen flex flex-col bg-[var(--spock-paper)] text-[var(--spock-ink)] overflow-hidden">
+      <div className="cloud-standalone h-screen w-screen flex flex-col bg-[var(--spock-paper)] text-[var(--spock-ink)] overflow-hidden">
         <div className="flex-1 flex items-center justify-center p-6 overflow-y-auto">
           <div className="w-full max-w-2xl rounded-xl border border-[var(--spock-hair)] bg-[var(--spock-surface)] shadow-sm overflow-hidden flex flex-col">
             <div className="px-6 py-4 border-b border-[var(--spock-hair)] flex items-center justify-between gap-3">
@@ -1302,7 +1314,7 @@ function AppInner() {
                   {displayedRepos.map((r) => (
                     <div
                       key={r.repo}
-                      className={`px-6 py-2.5 flex items-center justify-between gap-3 ${
+                      className={`cloud-connect-row px-6 py-2.5 flex items-center justify-between gap-3 ${
                         r.connected ? "bg-[var(--spock-paper)]/60" : ""
                       }`}
                     >
@@ -1418,11 +1430,16 @@ function AppInner() {
     ...(isOperator ? ([["jobs", "Jobs", TerminalWindowIcon, false]] as const) : []),
     ["playground", "Playground", CodeIcon, false],
   ] as const;
+  const mobileNav = [
+    ...primaryNav,
+    ["onboard", "Onboard your agent", RobotIcon, false],
+    ["settings", "Settings", GearSixIcon, false],
+  ] as const;
 
   return (
-    <div className="h-screen w-screen flex bg-[var(--spock-surface)] text-[var(--spock-ink)] overflow-hidden">
+    <div className="cloud-app h-screen w-screen flex bg-[var(--spock-surface)] text-[var(--spock-ink)] overflow-hidden">
       <aside
-        className={`${
+        className={`cloud-sidebar ${
           sidebarCollapsed ? "w-[56px]" : "w-[220px]"
         } shrink-0 border-r border-[var(--spock-hair)] bg-[var(--spock-sidebar)] flex flex-col transition-[width] duration-150`}
       >
@@ -1584,7 +1601,18 @@ function AppInner() {
         </div>
       </aside>
 
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+      <div className="cloud-content flex-1 flex flex-col min-w-0 overflow-hidden">
+        <header className="cloud-mobile-bar">
+          <button ref={mobileNavButtonRef} type="button" aria-label="Open navigation" aria-haspopup="dialog" onClick={() => mobileNavRef.current?.showModal()}>
+            <ListIcon size={22} />
+          </button>
+          <a href="/" onClick={(e) => handleLinkClick(e, "dashboard")} className="flex items-center gap-2 font-display font-bold">
+            <SpockMark mode={mode} size={22} /> Spock
+          </a>
+          <button type="button" aria-label="Search and jump" onClick={() => setPaletteOpen(true)}>
+            <MagnifyingGlassIcon size={20} />
+          </button>
+        </header>
         {toast && (
           <div className="px-4 py-2 border-b border-emerald-200 dark:border-emerald-800/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 text-xs flex items-center justify-between gap-2 shrink-0">
             <span className="inline-flex items-center gap-2">
@@ -3257,8 +3285,8 @@ function AppInner() {
           );
 
           return (
-            <div className="flex-1 flex min-h-0 overflow-hidden">
-              <aside className="w-[220px] shrink-0 border-r border-[var(--spock-hair)] bg-[var(--spock-paper)]/50 flex flex-col">
+            <div className={`cloud-settings ${route.itemId ? "cloud-settings-detail" : ""} flex-1 flex min-h-0 overflow-hidden`}>
+              <aside className="cloud-settings-menu w-[220px] shrink-0 border-r border-[var(--spock-hair)] bg-[var(--spock-paper)]/50 flex flex-col">
                 <div className="h-12 px-4 border-b border-[var(--spock-hair)] flex items-center">
                   <span className="font-display text-sm font-bold tracking-tight">Settings</span>
                 </div>
@@ -3278,7 +3306,10 @@ function AppInner() {
                 </div>
               </aside>
 
-              <main className="flex-1 overflow-y-auto p-6">
+              <main className="cloud-settings-pane min-w-0 flex-1 overflow-y-auto p-6">
+                <a href="/settings" onClick={(e) => handleLinkClick(e, "settings")} className="cloud-settings-back">
+                  <ArrowLeftIcon size={16} /> All settings
+                </a>
                 <div className="max-w-2xl space-y-5">
                   {activeSection === "defaults" && (
                     <>
@@ -3531,6 +3562,31 @@ function AppInner() {
           );
         })()}
       </div>
+      <dialog ref={mobileNavRef} className="cloud-mobile-nav" aria-label="Navigation" onClose={() => {
+        if (window.matchMedia("(max-width: 768px)").matches) mobileNavButtonRef.current?.focus();
+      }} onClick={(e) => {
+        if (e.target === e.currentTarget) e.currentTarget.close();
+      }}>
+        <div className="cloud-mobile-nav-sheet">
+          <div className="flex items-center justify-between border-b border-[var(--spock-hair)] pb-2">
+            <span className="font-display font-bold">Spock</span>
+            <button type="button" aria-label="Close navigation" onClick={() => mobileNavRef.current?.close()}><XIcon size={22} /></button>
+          </div>
+          <nav aria-label="Main navigation">
+            {mobileNav.map(([id, label, Icon]) => (
+              <a key={id} href={buildPortalUrl(route.basePrefix, id)} aria-current={route.nav === id ? "page" : undefined}
+                onClick={(e) => { handleLinkClick(e, id); mobileNavRef.current?.close(); }}>
+                <Icon size={18} /><span>{label}</span>
+              </a>
+            ))}
+          </nav>
+          <div className="mt-auto border-t border-[var(--spock-hair)] pt-2">
+            <div className="px-3 py-2 break-words text-xs">@{me.user.login}</div>
+            <button type="button" onClick={cycleTheme}><DesktopIcon size={18} />Theme: {themePref}</button>
+            <button type="button" onClick={() => { mobileNavRef.current?.close(); void handleSignOut(); }}><SignOutIcon size={18} />Sign out</button>
+          </div>
+        </div>
+      </dialog>
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}

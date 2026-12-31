@@ -353,7 +353,7 @@ export function PlaygroundView({
   }
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+    <div className="cloud-playground flex-1 flex flex-col min-h-0 overflow-hidden">
       <div className="px-4 py-2 border-b border-[var(--spock-hair)] bg-[var(--spock-surface)] flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex flex-wrap items-center gap-2">
           <SpockSelect
@@ -390,7 +390,7 @@ export function PlaygroundView({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="cloud-toolbar flex items-center gap-2">
           {notice && <span className="text-[11px] text-[var(--spock-teal)]">{notice}</span>}
           {validation && (
             <Badge variant={validation.ok ? "success" : "error"}>
@@ -485,7 +485,7 @@ export function PlaygroundView({
         </div>
       )}
 
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+      <div className="cloud-playground-panes flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
         <SpockEditor
           value={source}
           onChange={setSource}
