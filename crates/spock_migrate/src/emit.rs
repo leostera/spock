@@ -16745,7 +16745,25 @@ impl<'a> Emitter<'a> {
         let mut projected = false;
         fields.iter().all(|item| {
             let ExprKind::Ident(v) = &item.kind else {
-                return self.constant_fair_view(item, scope);
+                if self.constant_fair_view(item, scope) {
+                    return true;
+                }
+                // A changing field need not change a computed projection
+                // (x % 1), and another field (x + y) might be unbound.
+                // Compare the actual expressions in the witness search.
+                // Only direct variable reads are primed by prime_state_vars.
+                let mut refs = HashSet::new();
+                free_idents(item, &mut refs);
+                if !self.is_step_pred_expr(action)
+                    || refs.iter().any(|n| {
+                        scope.temporal_vars.contains_key(n)
+                            || self.env.ops.get(n).is_some_and(|op| op.uses_state)
+                    })
+                {
+                    return false;
+                }
+                projected = true;
+                return true;
             };
             if !self.var_set.contains(v.as_str()) || scope.locals.contains_key(v) {
                 return self.constant_fair_view(item, scope);
@@ -16843,11 +16861,13 @@ impl<'a> Emitter<'a> {
             matches!(&v.kind, ExprKind::Ident(n) if self.var_set.contains(n.as_str())
                 && !scope.locals.contains_key(n))
         };
-        let bound_view = Self::view_captures_binder(&f.vars, &scope)
-            && self.complete_fair_action(&self.inline_step_action(&f.action, 8));
+        let expanded = self.inline_step_action(&f.action, 8);
+        let witness = self.projected_action(&expanded, view, &scope)
+            || (Self::view_captures_binder(&f.vars, &scope)
+                && self.complete_fair_action(&expanded));
         if f.instance_guard.is_none()
             && f.shadowed.is_empty()
-            && !bound_view
+            && !witness
             && !selector(view)
             && !matches!(&view.kind, ExprKind::TupleLit(xs) if xs.iter().any(selector))
             && !self.constant_fair_view(view, &scope)
@@ -16858,20 +16878,18 @@ impl<'a> Emitter<'a> {
         }
         if f.instance_guard.is_none()
             && f.shadowed.is_empty()
-            && !bound_view
+            && !witness
             && self.is_step_pred_expr(&f.action)
         {
             // Mixed disjunctions share a single enabledness test. For one
             // projected field each equality or choice determines that test.
-            let expanded = self.inline_step_action(&f.action, 8);
-            if !self.projected_action(&expanded, view, &scope)
-                && (self.var_set.len() != 1
-                    || split_disjuncts(&expanded).iter().any(|a| {
-                        self.is_step_pred_expr(a)
-                            && !matches!(&a.kind,
+            if self.var_set.len() != 1
+                || split_disjuncts(&expanded).iter().any(|a| {
+                    self.is_step_pred_expr(a)
+                        && !matches!(&a.kind,
                         ExprKind::Infix(InfixOp::Eq | InfixOp::In, _, rhs)
                         if self.complete_fair_action(a) && !self.is_step_pred_expr(rhs))
-                    }))
+                })
             {
                 return self.unresolved_expr(
                     "fairness mixing a state predicate with a compound action needs explicit successor bindings".into()

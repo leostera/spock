@@ -1939,3 +1939,47 @@ Live == \A i \in {1, 2} : (WF_(<<x, i>>)(A) => <>(y = i))
     let progress = tla.replace("<<x, i>>", "<<y, i>>");
     assert_ends_as_tlc("WF_y", &progress, cfg, Tlc::Ok(6));
 }
+
+#[test]
+fn computed_fairness_compares_the_projection_after_a_witness_exists() {
+    let model = r"---- MODULE Partial ----
+EXTENDS Integers
+VARIABLES x, y
+vars == <<x, y>>
+Init == x = 0 /\ y = 0
+A == ACTION
+Next == x' = 1 - x /\ y' = y
+Spec == Init /\ [][Next]_vars
+Live == FAIR => <>(x = 1)
+====";
+    let cfg = "SPECIFICATION Spec\nPROPERTY Live\n";
+    for kw in ["WF", "SF"] {
+        for assumption in [false, true] {
+            let source = if assumption {
+                model.replace(
+                    "Live == FAIR =>",
+                    r"  /\ FAIR
+Live ==",
+                )
+            } else {
+                model.to_string()
+            };
+            let check = |action: &str, view: &str| {
+                source.replace("ACTION", action).replace("FAIR", &format!("{kw}_({view})(A)"))
+            };
+            let flip = "x' = 1 - x";
+            assert_ends_as_tlc(kw, &check(flip, "x % 1"), cfg, Tlc::Liveness);
+            assert_ends_as_tlc(kw, &check(flip, "x + 1"), cfg, Tlc::Ok(2));
+            assert_ends_as_tlc(kw, &check(r"x' \in {}", "x + y"), cfg, Tlc::Liveness);
+            // A supplies no y'. Never report a checked success by looking
+            // only at the change to x, or by copying y from the source.
+            for optimize in [false, true] {
+                let opts = MigrateOptions { optimize, ..Default::default() };
+                let m = migrate_str(&check(flip, "x + y"), Some(cfg), &opts).unwrap();
+                assert!(m.typecheck_errors.is_empty(), "{:?}\n{}", m.typecheck_errors, m.code);
+                let r = check_migrated("partial.spock", &m.code);
+                assert!(matches!(r.outcome, Outcome::Error { .. }), "{:?}\n{}", r.outcome, m.code);
+            }
+        }
+    }
+}
