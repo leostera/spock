@@ -1094,12 +1094,12 @@ model m { init = B::init; next = B::next; }
         rep_unknown.notes
     );
 
-    // 2. Genuinely proven NotIsomorphic without field mapping -> reports non-isomorphic accurately.
+    // 2. Genuinely NotIsomorphic from sound invariants/search without field mapping -> reports non-isomorphic note accurately.
     let rep_not_iso = diff_programs(info_a, &prog_a, info_b, &prog_b_diff, &DiffOptions::default());
     assert_eq!(rep_not_iso.verdict, Verdict::Unknown);
     assert!(
         rep_not_iso.notes.iter().any(|n| n.contains("transition systems are non-isomorphic")),
-        "expected proven non-isomorphic note, got {:?}",
+        "expected non-isomorphic note, got {:?}",
         rep_not_iso.notes
     );
     assert!(

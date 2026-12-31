@@ -31,7 +31,11 @@ const NONE: u32 = u32::MAX;
 pub enum BisimResult {
     /// Proven bisimilar (blocks independently verified).
     Bisimilar,
-    /// Proven non-bisimilar, with an optional independently verified distinguishing HML formula.
+    /// Non-bisimilar according to Paige–Tarjan partition refinement, with an optional
+    /// independently verified distinguishing HML formula. When `distinguishing` is `None`,
+    /// non-bisimilarity rests on the coarsest-partition property of Paige–Tarjan refinement,
+    /// which is not independently checked here; `spock_diff` only acts on `Some(hml)`, so
+    /// verdicts are unaffected.
     NotBisimilar { distinguishing: Option<HmlWitness> },
     /// Exceeded bisimulation computation budget.
     Unknown(String),
@@ -42,8 +46,10 @@ pub enum BisimResult {
 pub enum BisimOutcome<'a> {
     /// Independently verified observable bisimulation between `a` and `b`.
     Bisimilar,
-    /// Independently verified non-bisimulation carrying the verified partition and compact
-    /// `O(n)` split tree for lazy HML synthesis.
+    /// Non-bisimilar outcome carrying the independently verified partition and compact
+    /// `O(n)` split tree for lazy HML synthesis. With `distinguishing: None`, non-bisimilarity
+    /// relies on Paige–Tarjan producing the coarsest partition (not independently checked);
+    /// `spock_diff` only acts on a verified HML witness.
     NotBisimilar(Box<NonBisimAnalysis<'a>>),
     /// Exceeded state or memory budget, or internal verification failed.
     Unknown(String),
@@ -1313,6 +1319,15 @@ fn distinguish_same_root_pair(
 }
 
 /// Flat CSR strong-bisimulation quotient graph over observable labels.
+///
+/// # Invariants for externally constructed values
+///
+/// The public fields are trusted by certificate verifiers and solvers: `head` must have
+/// `labels.len() + 1` monotonically non-decreasing entries bounded by `succs.len()`, every
+/// `succs` target must be `< labels.len()`, and `initial_count <= labels.len()`. A malformed
+/// value built directly through the public fields can panic during indexing, but cannot
+/// produce a wrong verdict: verifiers still validate certificate contents and return `None`
+/// on any failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuotientGraph {
     pub initial_count: usize,
@@ -2103,20 +2118,28 @@ pub fn check_completed_simulation_quotient(
     dst: &QuotientGraph,
     allow_stutter: bool,
 ) -> Option<bool> {
-    match solve_completed_simulation_quotient(src, dst, allow_stutter) {
+    verify_simulation_outcome(
+        src,
+        dst,
+        allow_stutter,
+        solve_completed_simulation_quotient(src, dst, allow_stutter),
+    )
+}
+
+/// Independently verifies a raw solver outcome, returning `Some(true)` or `Some(false)` only
+/// when the corresponding certificate passes verification, and `None` otherwise.
+fn verify_simulation_outcome(
+    src: &QuotientGraph,
+    dst: &QuotientGraph,
+    allow_stutter: bool,
+    outcome: SimOutcome,
+) -> Option<bool> {
+    match outcome {
         SimOutcome::Simulated(cert) => {
-            if verify_positive_support_cert(src, dst, allow_stutter, &cert) {
-                Some(true)
-            } else {
-                None
-            }
+            verify_positive_support_cert(src, dst, allow_stutter, &cert).then_some(true)
         }
         SimOutcome::NotSimulated(cert) => {
-            if verify_negative_rank_cert(src, dst, allow_stutter, &cert) {
-                Some(false)
-            } else {
-                None
-            }
+            verify_negative_rank_cert(src, dst, allow_stutter, &cert).then_some(false)
         }
         SimOutcome::Undecided(_) => None,
     }
@@ -2235,5 +2258,63 @@ mod tests {
         assert_eq!(nodes[3].parent, 0);
         assert_eq!(nodes[4].parent, 2);
         assert_eq!(nodes[5].parent, 2);
+    }
+
+    #[test]
+    fn partition_verification_rejects_bad_successor_blocks_and_deadlock_mixing() {
+        // Successor-block mismatch: 0 -> [2], 1 -> [2, 3], 2 and 3 dead. Grouping 0 and 1 in
+        // block 0 (with 2 in block 1 and 3 in block 2) matches label and deadlock status but
+        // gives state 0 successor blocks {1} and state 1 successor blocks {1, 2}.
+        let a = make_test_graph(1, vec![vec![2], vec![2, 3], vec![], vec![]]);
+        let empty = make_test_graph(0, vec![]);
+        let view = DisjointUnionView::new(&a, &empty, None, None);
+        assert!(!verify_partition_is_bisimulation(&view, &[0, 0, 1, 2], 3));
+
+        // Deadlock mismatch: grouping live state 0 (0 -> 1) with dead state 1 in one block is
+        // rejected. Note the explicit deadlock check is redundant with successor-block equality
+        // (a state is dead iff it has no successor blocks), so this test also protects the
+        // invariant if the successor-block check is ever relaxed.
+        let b = make_test_graph(1, vec![vec![1], vec![]]);
+        let view_b = DisjointUnionView::new(&b, &empty, None, None);
+        assert!(!verify_partition_is_bisimulation(&view_b, &[0, 0], 1));
+    }
+
+    #[test]
+    fn simulation_outcome_verification_rejects_corrupted_certificates() {
+        let live = make_test_graph(1, vec![vec![1], vec![]]);
+        let src = QuotientGraph::from_raw(&live, &[0, 0]);
+        let dst = src.clone();
+
+        let positive = solve_completed_simulation_quotient(&src, &dst, false);
+        assert_eq!(verify_simulation_outcome(&src, &dst, false, positive.clone()), Some(true));
+        let SimOutcome::Simulated(valid_pos) = positive else { panic!("expected Simulated") };
+        let mut bad_pos = valid_pos.clone();
+        bad_pos.init_witness.clear();
+        assert_eq!(
+            verify_simulation_outcome(&src, &dst, false, SimOutcome::Simulated(bad_pos)),
+            None
+        );
+        let mut bad_pos2 = valid_pos;
+        bad_pos2.step_witnesses.clear();
+        assert_eq!(
+            verify_simulation_outcome(&src, &dst, false, SimOutcome::Simulated(bad_pos2)),
+            None
+        );
+
+        // Negative certificate path: chain 0->1->2 labels [0,1,2] is not simulated by the
+        // 2-cycle 0->1->0 labels [0,1].
+        let chain = make_test_graph(1, vec![vec![1], vec![2], vec![]]);
+        let cycle = make_test_graph(1, vec![vec![1], vec![0]]);
+        let nsrc = QuotientGraph::from_raw(&chain, &[0, 1, 2]);
+        let ndst = QuotientGraph::from_raw(&cycle, &[0, 1]);
+        let negative = solve_completed_simulation_quotient(&nsrc, &ndst, false);
+        assert_eq!(verify_simulation_outcome(&nsrc, &ndst, false, negative.clone()), Some(false));
+        let SimOutcome::NotSimulated(valid_neg) = negative else { panic!("expected NotSimulated") };
+        let mut bad_neg = valid_neg;
+        bad_neg.failing_init = 5;
+        assert_eq!(
+            verify_simulation_outcome(&nsrc, &ndst, false, SimOutcome::NotSimulated(bad_neg)),
+            None
+        );
     }
 }

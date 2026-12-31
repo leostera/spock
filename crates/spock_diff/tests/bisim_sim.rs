@@ -555,6 +555,65 @@ fn corrupted_positive_support_certificate_mutations_are_all_rejected() {
 }
 
 #[test]
+fn positive_certificate_rejects_stutter_teleport_empty_support_and_short_witnesses() {
+    // (a) Stutter must stay on the same destination state (`b_next == b`).
+    // A: 0 -> 1 (labels [0, 0]), 1 dead.
+    // B: b0 -> b2 -> b1 with labels [0, 0, 1] (b1 dead, b2 label 1).
+    // Without `b_next == b`, `{(0, b0), (1, b1)}` would pass because `b1` has the same label
+    // as `b0` and A's label does not change; with it, `b1` is neither a successor of `b0`
+    // nor a legal same-state stutter.
+    let a = make_graph(1, vec![vec![1], vec![]]);
+    let b = make_graph(1, vec![vec![2], vec![], vec![1]]);
+    let qa = QuotientGraph::from_raw(&a, &[0, 0]);
+    let qb = QuotientGraph::from_raw(&b, &[0, 0, 1]);
+    let teleport = PositiveSupportCert {
+        init_witness: vec![0],
+        pairs: vec![(0, 0), (1, 1)],
+        step_offsets: vec![0, 1, 1],
+        step_witnesses: vec![1],
+    };
+    assert!(
+        !verify_positive_support_cert(&qa, &qb, true, &teleport),
+        "must reject stutter teleporting to another same-label state"
+    );
+
+    // (b) Every initial witness pair must be present in the support set.
+    let empty_support = PositiveSupportCert {
+        init_witness: vec![0],
+        pairs: vec![],
+        step_offsets: vec![0],
+        step_witnesses: vec![],
+    };
+    assert!(
+        !verify_positive_support_cert(&qa, &qa, false, &empty_support),
+        "must reject empty support even when init_witness is populated"
+    );
+    let missing_init_pair = PositiveSupportCert {
+        init_witness: vec![0],
+        pairs: vec![(1, 1)],
+        step_offsets: vec![0, 0],
+        step_witnesses: vec![],
+    };
+    assert!(
+        !verify_positive_support_cert(&qa, &qa, false, &missing_init_pair),
+        "must reject support that omits the initial pair (0, 0)"
+    );
+
+    // (c) Each pair must have exactly one witness per outgoing transition; fewer witnesses
+    // must not be accepted via zip truncation.
+    let short_witnesses = PositiveSupportCert {
+        init_witness: vec![0],
+        pairs: vec![(0, 0), (1, 1)],
+        step_offsets: vec![0, 0, 0],
+        step_witnesses: vec![],
+    };
+    assert!(
+        !verify_positive_support_cert(&qa, &qa, false, &short_witnesses),
+        "must reject fewer step witnesses than outgoing transitions"
+    );
+}
+
+#[test]
 fn corrupted_negative_rank_certificate_mutations_are_all_rejected() {
     // A: 0 -> 1 -> 2 (labels [0, 1, 2], deadlocks at 2)
     // B: 0 -> 1 -> 0 (labels [0, 1], 2-cycle)

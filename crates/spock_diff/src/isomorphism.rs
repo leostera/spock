@@ -20,8 +20,9 @@ pub enum IsoResult {
         /// True when the bijection also preserves exact state valuations field-for-field.
         exact_states: bool,
     },
-    /// Mathematically proven non-isomorphic (different sizes, structural/color invariants, or
-    /// exhausted individualization-refinement search).
+    /// Determined non-isomorphic by sound structural/color invariants or exhausted
+    /// individualization-refinement search. No separate certificate is carried; `spock diff`
+    /// only uses this to add an `unknown` note when both graphs are complete.
     NotIsomorphic,
     /// Could not decide within the isomorphism search budget.
     Unknown(String),
@@ -32,7 +33,8 @@ pub enum IsoResult {
 pub enum LabeledIsoResult {
     /// Proven bijection `phi: V_A -> V_B` preserving labels, initial flags, and directed edges.
     Isomorphic(Vec<u32>),
-    /// Mathematically proven non-isomorphic.
+    /// Determined non-isomorphic by sound invariants or exhausted search (no separate
+    /// certificate is carried).
     NotIsomorphic,
     /// Could not decide within the configured isomorphism budget.
     Unknown(String),

@@ -181,10 +181,12 @@ typechecked, and explored identically to native `.spock` specs.
      bijection is independently verified in $O(|V| + |E|)$ time (`verify_bijection`) before
      returning `identical`. Resource usage is bounded by `IsoBudget` (default `1_000_000`
      states memory guard, `50_000` search nodes, `100_000_000` work units); budget exhaustion
-     yields `IsoResult::Unknown` and is explicitly distinguished in `notes` from mathematically
-     proven `NotIsomorphic`. The verifier, directed refinement invariance, twin automorphism
-     reindexing, and prefix-fixing orbit pruning soundness are formally proved in Lean 4
-     (`formal/TypedTLA/TypedTLA/GraphIso.lean`).
+     yields `IsoResult::Unknown` and is explicitly distinguished in `notes` from `NotIsomorphic`
+     (an invariant/refinement/backtracking conclusion without a separate certificate). The
+     specification-level soundness of the verifier, directed refinement invariance, twin
+     automorphism reindexing, and prefix-fixing orbit pruning is formally proved in Lean 4
+     (`formal/TypedTLA/TypedTLA/GraphIso.lean`); the Lean development proves verifier
+     specifications, not the Rust linear-time implementations.
 
    On truncated pairs, the optional isomorphic-prefix hint note is guarded to the $O(|V| + |E|)$
    exact-state fast path on large graphs (falling back to a tightly budgeted renaming check
@@ -225,9 +227,11 @@ typechecked, and explored identically to native `.spock` specs.
      **positive support certificate** or a strictly decreasing **negative rank certificate**.
      Both certificates are independently verified before deciding `true` or `false`; any
      verification failure degrades to undecided (`unknown`), never a false verdict.
-   - The Paige–Tarjan refinement invariants, split-tree HML soundness, strong-bisimulation
-     quotient invariance (both strict and stuttering), and positive/negative certificate
-     soundness are mechanized in `formal/TypedTLA/TypedTLA/BisimSim.lean`.
+   - The specification-level soundness of the Paige–Tarjan refinement invariants, split-tree
+     HML soundness, strong-bisimulation quotient invariance (both strict and stuttering), and
+     positive/negative certificate verifiers is mechanized in
+     `formal/TypedTLA/TypedTLA/BisimSim.lean` (Lean proves the verifier specifications, not
+     the Rust linear-time implementations).
 4. **Witnessed divergence (`differs`)**:
    - Shortest concrete observable trace via subset-construction BFS on common fields, verified
      on both graphs within `complete_depth`.

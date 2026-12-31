@@ -111,10 +111,14 @@ isomorphism through a verified multi-stage pipeline (`spock_diff::isomorphism`):
 All structural isomorphism phases share a checked `IsoBudget` (default: `1_000_000` states
 memory guard, `50_000` search nodes, `100_000_000` elementary refinement/probe work units).
 If a pathological graph exhausts the budget, `spock diff` returns `unknown` with an explicit
-`isomorphism undecided` note and never misreports the pair as non-isomorphic. The soundness
-of the bijection verifier, initial invariants, directed active-cell refinement, twin
-reindexing, and verified prefix-fixing orbit pruning is mechanized in Lean 4 in
-`formal/TypedTLA/TypedTLA/GraphIso.lean`.
+`isomorphism undecided` note and never reports the pair as `identical`. Every `identical`
+verdict carries an independently verified bijection (`verify_bijection`); `NotIsomorphic` is a
+search/invariant conclusion without a separate certificate and is only surfaced as an
+`unknown` note when both graphs are complete. The specification-level soundness of the
+bijection verifier, initial invariants, directed active-cell refinement, twin reindexing, and
+verified prefix-fixing orbit pruning is mechanized in Lean 4 in
+`formal/TypedTLA/TypedTLA/GraphIso.lean` (the Lean development proves the verifier
+specifications, not the Rust linear-time implementations).
 
 ### Raising `--max-states`: what it buys, what it costs
 

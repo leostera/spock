@@ -716,7 +716,7 @@ pub fn diff_programs_with_iso_budget(
         );
     } else {
         notes.push(
-            "transition systems are non-isomorphic but no verified witness could be constructed without a field mapping"
+            "transition systems are non-isomorphic by invariant/refinement search (no independent non-isomorphism certificate), but no verified witness could be constructed without a field mapping"
                 .into(),
         );
     }
