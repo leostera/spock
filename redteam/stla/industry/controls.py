@@ -7,7 +7,7 @@ import tempfile
 
 from compare import UNREDUCED, WARNING, _configured, _field_name, _unique, classify, load_check
 from runner import execute, relative
-from witness_constants import configuration_text, finite_binding, named_literal
+from witness_constants import _BUILTINS, _module_body, configuration_text, finite_binding, named_literal
 from witness_values import enum_labels
 
 ADVISORY = re.compile(
@@ -139,10 +139,13 @@ def check_advisory(case, root, spock, seconds, original, reference, model, *,
     return target
 
 
+SYMMETRY = re.compile(r"^[ \t]*SYMMETRY[ \t]+[a-zA-Z_]\w*[ \t]*$", re.MULTILINE)
+
+
 def _unreduced(config):
     """Delete exactly one standalone directive. Reject ambiguous config text."""
     cfg = configuration_text(config)
-    pattern = re.compile(r"^[ \t]*SYMMETRY[ \t]+[a-zA-Z_]\w*[ \t]*$", re.MULTILINE)
+    pattern = SYMMETRY
     if (not cfg or re.search(r"\b(?:VIEW|ALIAS)\b|<-", cfg)
             or len(re.findall(r"\bSYMMETRY\b", cfg)) != 1
             or len(pattern.findall(config)) != 1 or len(pattern.findall(cfg)) != 1):
@@ -151,6 +154,69 @@ def _unreduced(config):
     if re.search(r"\bSYMMETRY\b", configuration_text(result)):
         return None
     return result
+
+
+def _empty_operator(case, root, spock, seconds, model, sandbox):
+    """Confirm a single empty-set override by re-importing literal empty domains.
+
+    Only direct calls to one imported unary operator as an existential
+    domain may be replaced. Use the same complete pinned module group.
+    """
+    override = re.compile(r"^[ \t]*([A-Za-z]\w*)[ \t]+<-[ \t]+([A-Za-z]\w*)[ \t]*$", re.M)
+    cfg = model["config"]
+    pairs = override.findall(cfg)
+    if (len(pairs) != 1 or override.findall(configuration_text(cfg)) != pairs
+            or configuration_text(cfg).count("<-") != 1):
+        return None
+    config = SYMMETRY.sub("", cfg)
+    plain = _unreduced(override.sub("", cfg))
+    if not plain or override.sub("", config) != plain:
+        return None
+    name, target = pairs[0]
+    source = model["source"]
+    child = _module_body(source) or ""
+    dependency = re.match(r"\s*EXTENDS (\w+), TLC\n", child)
+    empty = rf"^{target}\([A-Za-z]\w*\) == \{{\}}\n(?=[A-Za-z]\w*(?:\([^\n()]*\))? ==)"
+    if (not dependency or not re.search(empty, child, re.M)
+            or len(re.findall(rf"\b{target}\b", child)) != 1):
+        return None
+    modules = [p for p in case["files"] if p.endswith(".tla")]
+    imported = [p for p in modules if Path(p).stem == dependency[1]]
+    if len(imported) != 1 or any(Path(p).stem in _BUILTINS for p in modules):
+        return None
+    call = re.compile(rf"(?<=\\in ){name}\(([A-Za-z]\w*)\)(?= :)")
+    with tempfile.TemporaryDirectory() as tmp:
+        staging = Path(tmp)
+        derived = _stage(case, root, staging, source, cfg)
+        if derived["files"] != case["files"]:
+            return None
+        folder = staging / case["project"]
+        parent = (folder / imported[0]).read_text()
+        body = _module_body(parent) or ""
+        declaration = rf"^-{{4,}} MODULE {dependency[1]} -{{4,}}$"
+        if (not re.search(declaration, parent, re.M)
+                or not re.match(r"\s*EXTENDS Naturals, FiniteSets, Sequences\n", body)
+                or len(re.findall(rf"^{name}\([A-Za-z]\w*\) ==\s*$", body, re.M)) != 1
+                or re.search(r"\b(?:INSTANCE|LOCAL)\b", child + body)
+                or len(re.findall(r"\bEXTENDS\b", child + body)) != 2):
+            return None
+        # Require every original call to appear in the simple quantified form.
+        arguments = call.findall(child + body)
+        quantified = re.findall(rf"\\E [A-Za-z]\w* \\in {name}\(([A-Za-z]\w*)\) :", child + body)
+        if (not arguments or arguments != quantified or call.findall(source + parent) != arguments
+                or len(re.findall(rf"\b{name}\b", child + body)) != len(arguments) + 1
+                or any(not re.search(rf"^[ \t]*{arg} = \{{\w+(?:, \w+)*\}}$", plain, re.M)
+                       for arg in set(arguments))):
+            return None
+        inline = dict(model, source=call.sub("{}", source), extension=call.sub("{}", parent), config=plain)
+        for file, part in ((case["module"], "source"), (imported[0], "extension"), (case["config"], "config")):
+            data = inline[part].encode()
+            (folder / file).write_bytes(data)
+            derived["files"][file] = sha256(data).hexdigest()
+        rc, _, notes, code = execute(derived, staging, spock, "migrate", seconds, sandbox=sandbox)
+        if rc or code != model["code"] or notes != model["migration"]:
+            return None
+    return config, inline
 
 
 def _finite_symmetry_model(model):
@@ -239,10 +305,16 @@ def symmetry_control(case, root, spock, seconds, reference, check, model, *,
     if (stla is None) == (captured is None) or expected not in UNREDUCED:
         return False
     config = _unreduced(model["config"])
-    if config is None:
-        return expected == 11 and _finite_symmetry_control(
+    if config is None and expected == 11:
+        return _finite_symmetry_control(
             case, root, spock, seconds, reference, check, model, stla, dest, captured, spock_gib,
         )
+    inline = None
+    if config is None:
+        verified = _empty_operator(case, root, spock, seconds, model, stla is not None)
+        if not verified:
+            return False
+        config, inline = verified
     # Removing the directive may remove a single notice that explains why
     # Spock already explored the full graph. Require every other byte of the
     # migration log to agree, including all enum and variant metadata.
@@ -250,7 +322,7 @@ def symmetry_control(case, root, spock, seconds, reference, check, model, *,
     notice = (f"diagnostics:\n  - SYMMETRY {name} disabled: shared model-value type "
               "includes fixed atoms, exploring unreduced states\n")
     notes = model["migration"].replace(notice, "", 1)
-    plain = dict(model, config=config, migration=notes)
+    plain = inline or dict(model, config=config, migration=notes)
     if classify(expected, reference, expected, check, **plain)["status"] != "witness-match":
         return False
     with tempfile.TemporaryDirectory() as tmp:
