@@ -4621,7 +4621,8 @@ fn infer_expr(
                         || matches!(&r_res, Ty::Sum(n) if env.record_sum(n).is_some())
                     {
                         Ty::Set(Box::new(Ty::Str))
-                    } else if matches!(&r_res, Ty::Seq(item) if !matches!(item.as_ref(), Ty::Var(_)))
+                    } else if matches!(&rhs.kind, ExprKind::TupleLit(items) if items.is_empty())
+                        || matches!(&r_res, Ty::Seq(item) if !matches!(item.as_ref(), Ty::Var(_)))
                     {
                         // An empty tuple can also initialize a sparse map.
                         // Do not freeze its key type before an update reveals it.

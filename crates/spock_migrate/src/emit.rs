@@ -2359,7 +2359,10 @@ impl<'a> Emitter<'a> {
             }
             return self.try_emit_structural_subset(lhs, inner, scope, depth);
         }
-        let lty = self.guess_expr_ty(lhs, scope);
+        let lty = self.guess_expr_ty(lhs, scope).or_else(|| match &lhs.kind {
+            ExprKind::TupleLit(items) if items.len() > 1 => self.domain_operand_ty(lhs, scope),
+            _ => None,
+        });
         if !self.is_structural_set_rhs(rhs, lty.as_ref(), depth) {
             return None;
         }
@@ -2610,6 +2613,35 @@ impl<'a> Emitter<'a> {
         }
 
         // 4. `FuncSet` `[Dom -> Cod]`: recursively decompose nested maps/records/seqs!
+        // TLA+ tuples are functions on 1..Len. Native products have no
+        // keys() method. Demand the tuple and both finite sets once before
+        // testing their domains, including for an empty tuple.
+        if let ExprKind::FuncSet { domain, codomain } = &rhs.kind
+            && let Some(len) = match eff_ty {
+                Some(Ty::Tuple(items)) => Some(items.len()),
+                Some(Ty::Seq(_)) if lhs_str == "[]" => Some(0),
+                _ => None,
+            }
+            && !self.is_structural_set_rhs(codomain, None, depth + 1)
+        {
+            let tuple = fresh_local_name("_tuple", scope);
+            let keys = fresh_local_name("_keys", scope);
+            let values = fresh_local_name("_values", scope);
+            let dom = self.emit_set_value(domain, scope);
+            let cod = self.emit_set_value(codomain, scope);
+            let mut check = String::from("({ ");
+            if len > 0 {
+                check.push_str(&format!("let {tuple} = {lhs_str}; "));
+            }
+            check.push_str(&format!(
+                "let {keys} = {dom}; let {values} = {cod}; {keys} == (1..={len})"
+            ));
+            for i in 0..len {
+                check.push_str(&format!(" && ({tuple}.{i} in {values})"));
+            }
+            check.push_str(" })");
+            return check;
+        }
         if let ExprKind::FuncSet { domain, codomain } = &rhs.kind
             && let Some(Ty::Seq(et)) = eff_ty
         {
@@ -8007,6 +8039,11 @@ impl<'a> Emitter<'a> {
                     }
                 }
                 PrefixOp::Domain => {
+                    // The empty tuple has no elements to evaluate and no element
+                    // type to infer. Variable operands may still be sparse maps.
+                    if matches!(&rhs.kind, ExprKind::TupleLit(items) if items.is_empty()) {
+                        return "(1..=0)".into();
+                    }
                     let s = self.emit_expr(rhs, scope, None);
                     match self.domain_operand_ty(rhs, scope) {
                         Some(Ty::Seq(_)) => format!("1..={}.len()", wrap_recv(&s, rhs)),
@@ -8121,8 +8158,17 @@ impl<'a> Emitter<'a> {
                         if let Some((lo_opt, hi_s)) = bounds_lo_hi
                             && !deps.contains(nvar)
                         {
+                            // A quoted literal may lower to a uniquely inferred
+                            // enum constructor rather than a String.
                             let elem_ty_str = match self.guess_expr_ty(codomain, scope) {
                                 Some(Ty::Set(et)) => et.render(),
+                                _ if let ExprKind::SetLit(items) = &codomain.kind
+                                    && let Some(ExprKind::Str(s)) =
+                                        items.first().map(|e| &e.kind)
+                                    && let Some((name, _)) = self.env.resolve_enum_lit(s, None) =>
+                                {
+                                    Ty::Enum(name).render()
+                                }
                                 _ => match expected {
                                     Some(Ty::Set(inner)) => match inner.as_ref() {
                                         Ty::Seq(et) => et.render(),
