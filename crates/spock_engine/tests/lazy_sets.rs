@@ -384,3 +384,213 @@ fn build_limit_contracts_are_preserved_by_lazy_lowerings() {
     let (mc_ok, _) = check_limit(over, "{ y for y in 1..=self.n if y % 16777216 == 1 }.len() == 2");
     assert_eq!(mc_ok, Outcome::Ok);
 }
+
+#[test]
+fn dependent_domain_errors_are_preserved_in_quantifiers_and_emptiness() {
+    let make = |holds: &str| {
+        format!(
+            "struct State {{ done: Bool, qs: Seq<Int> }}
+            impl State {{
+                action init() -> State {{ State {{ done: false, qs: [1, 0] }} }}
+                action next(self) -> State {{ require !self.done; Self {{ ..self, done: true }} }}
+                fn holds(self) -> Bool {{ !self.done || ({holds}) }}
+            }}
+            model m {{
+                init = State::init;
+                next = State::next;
+                invariants = [State::holds];
+                deadlock = false;
+            }}"
+        )
+    };
+    for holds in [
+        // Canonical set of [1, 0] is {0, 1}; x = 0 hits 10 / 0 before x = 1 can short-circuit.
+        "exists x in self.qs.elements(), y in {10 / x} { y == 10 }",
+        "all x in self.qs.elements(), y in {10 / x} { y == 99 }",
+        "exists x in [{1}, {0}].elements().flatten(), y in {10 / x} { y == 10 }",
+        "all x in [{1}, {0}].elements().flatten(), y in {10 / x} { y == 99 }",
+        // Multi-binder SetOf.is_empty() must not short-circuit on x = 1 or x = -1 past 10 / 0.
+        "{ (x, y) for x in [1, 0].elements(), y in {10 / x} }.is_empty()",
+        "!{ (x, y) for x in [1, 0].elements(), y in {10 / x} }.is_empty()",
+        "{ (x, y) for x in {-1, 0}, y in {10 / x} }.is_empty()",
+        "!{ (x, y) for x in {-1, 0}, y in {10 / x} }.is_empty()",
+    ] {
+        let source = make(holds);
+        for backend in BOTH {
+            let report = run(&source, backend);
+            match report.outcome {
+                Outcome::Error { message, .. } => {
+                    assert!(
+                        message.contains("division by zero"),
+                        "`{holds}` on {backend:?}: expected division by zero, got `{message}`"
+                    );
+                }
+                other => panic!("`{holds}` on {backend:?}: expected error, got {other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn cartesian_membership_enforces_exact_build_limit_and_empty_factors() {
+    let make = |a_hi: i64, b_hi: i64, c_hi: i64, holds: &str| {
+        format!(
+            "struct Pair {{ a: Int, b: Int }}
+            type Tagged = | Empty | Two(Int, Int) | Three(Int, Int, Int)
+            struct State {{ done: Bool, a: Set<Int>, b: Set<Int>, c: Set<Int> }}
+            impl State {{
+                action init() -> State {{
+                    State {{
+                        done: false,
+                        a: 1..={a_hi},
+                        b: 1..={b_hi},
+                        c: 1..={c_hi},
+                    }}
+                }}
+                action next(self) -> State {{ require !self.done; Self {{ ..self, done: true }} }}
+                fn holds(self) -> Bool {{ !self.done || ({holds}) }}
+            }}
+            model m {{
+                init = State::init;
+                next = State::next;
+                invariants = [State::holds];
+                deadlock = false;
+            }}"
+        )
+    };
+    let assert_ok = |a_hi: i64, b_hi: i64, c_hi: i64, holds: &str| {
+        let source = make(a_hi, b_hi, c_hi, holds);
+        for backend in BOTH {
+            let report = run(&source, backend);
+            assert_eq!(report.outcome, Outcome::Ok, "`{holds}` failed on {backend:?}");
+            assert_eq!(report.distinct, 2);
+        }
+    };
+    let assert_limit = |a_hi: i64, b_hi: i64, c_hi: i64, holds: &str| {
+        let source = make(a_hi, b_hi, c_hi, holds);
+        for backend in BOTH {
+            let report = run(&source, backend);
+            match report.outcome {
+                Outcome::Error { message, .. } => {
+                    assert!(
+                        message.contains("this set has more elements than spock builds"),
+                        "`{holds}` on {backend:?}: expected build limit, got `{message}`"
+                    );
+                }
+                other => panic!("`{holds}` on {backend:?}: expected build limit, got {other:?}"),
+            }
+        }
+    };
+
+    // Exact boundary: 4096^2 == 2^24 == MAX_ELEMENTS passes for Struct, Ctor, and reversed Tuple.
+    assert_ok(
+        4096,
+        4096,
+        1,
+        "Pair { a: 4096, b: 1 } in { Pair { a, b } for a in self.a, b in self.b }",
+    );
+    assert_ok(
+        4096,
+        4096,
+        1,
+        "!(Pair { a: 0, b: 1 } in { Pair { a, b } for a in self.a, b in self.b })",
+    );
+    assert_ok(4096, 4096, 1, "Two(1, 4096) in { Two(a, b) for a in self.a, b in self.b }");
+    assert_ok(4096, 4096, 1, "!(Empty in { Two(a, b) for a in self.a, b in self.b })");
+    assert_ok(4096, 4096, 1, "(4096, 1) in { (b, a) for a in self.a, b in self.b }");
+
+    // One past boundary: 4097^2 > 2^24 triggers the exact MAX_ELEMENTS build-limit error,
+    // even when the probed element mismatches a field or constructor tag (matching main).
+    assert_limit(
+        4097,
+        4097,
+        1,
+        "Pair { a: 1, b: 1 } in { Pair { a, b } for a in self.a, b in self.b }",
+    );
+    assert_limit(
+        4097,
+        4097,
+        1,
+        "Pair { a: -1, b: -1 } in { Pair { a, b } for a in self.a, b in self.b }",
+    );
+    assert_limit(4097, 4097, 1, "Two(1, 1) in { Two(a, b) for a in self.a, b in self.b }");
+    assert_limit(4097, 4097, 1, "Empty in { Two(a, b) for a in self.a, b in self.b }");
+    assert_limit(4097, 4097, 1, "(1, 1) in { (b, a) for a in self.a, b in self.b }");
+    assert_limit(1, 1, 1, "(1, 1) in { (b, a) for a in 0..=4096, b in 0..=4096 }");
+
+    // Empty factor: 0 * 50000, 50000 * 0, and 4097 * 4097 * 0 all have cardinality 0 (no error).
+    assert_ok(
+        0,
+        50000,
+        1,
+        "!(Pair { a: 1, b: 1 } in { Pair { a, b } for a in self.a, b in self.b })",
+    );
+    assert_ok(
+        50000,
+        0,
+        1,
+        "!(Pair { a: 1, b: 1 } in { Pair { a, b } for a in self.a, b in self.b })",
+    );
+    assert_ok(
+        4097,
+        4097,
+        0,
+        "!(Three(1, 1, 1) in { Three(a, b, c) for a in self.a, b in self.b, c in self.c })",
+    );
+}
+
+#[test]
+fn map_probe_preserves_fallible_map_errors_when_left_set_is_empty() {
+    let make = |holds: &str| {
+        format!(
+            "type Key = 1..=3;
+            struct State {{ done: Bool, z: Int, empty_s: Set<Int>, km: Map<Key, Int> }}
+            impl State {{
+                action init() -> State {{
+                    State {{ done: false, z: 0, empty_s: {{}}, km: {{1 -> 10, 2 -> 20, 3 -> 30}} }}
+                }}
+                action next(self) -> State {{ require !self.done; Self {{ ..self, done: true }} }}
+                fn holds(self) -> Bool {{ !self.done || ({holds}) }}
+            }}
+            model m {{
+                init = State::init;
+                next = State::next;
+                invariants = [State::holds];
+                deadlock = false;
+            }}"
+        )
+    };
+    // Slotted-map positive/negative checks including empty dynamic LHS.
+    for holds in [
+        "self.empty_s <= self.km.keys()",
+        "{1, 2} <= self.km.keys() && !({1, 9} <= self.km.keys())",
+        "2 in self.km.keys() && !(9 in self.km.keys())",
+    ] {
+        let source = make(holds);
+        for backend in BOTH {
+            let report = run(&source, backend);
+            assert_eq!(report.outcome, Outcome::Ok, "`{holds}` failed on {backend:?}");
+        }
+    }
+    // Fallible map RHS must still evaluate and fail even when the left set is empty.
+    for holds in [
+        "{} <= ({ 1 -> 10 / self.z }).keys()",
+        "self.empty_s <= ({ 1 -> 10 / self.z }).keys()",
+        "{1, 2} <= ({ 1 -> 10 / self.z }).keys()",
+        "1 in ({ 1 -> 10 / self.z }).keys()",
+    ] {
+        let source = make(holds);
+        for backend in BOTH {
+            let report = run(&source, backend);
+            match report.outcome {
+                Outcome::Error { message, .. } => {
+                    assert!(
+                        message.contains("division by zero"),
+                        "`{holds}` on {backend:?}: expected division by zero, got `{message}`"
+                    );
+                }
+                other => panic!("`{holds}` on {backend:?}: expected error, got {other:?}"),
+            }
+        }
+    }
+}
