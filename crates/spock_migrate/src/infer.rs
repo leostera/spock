@@ -1892,30 +1892,6 @@ fn infer_layout(
     // (e.g. `EXCEPT !.op = "Free"` in MCInnerSequential, `[type |-> "genesis", ...]` in NanoBlockchain)
     // is registered as a variant of that enum!
     expand_enum_variants_from_struct_uses(module, &mut env);
-    // String enums are a storage optimization for TLA+ String sets. Declare
-    // their variants in original TLA+ string order so Set iteration and
-    // CHOOSE order match plain String values.
-    for ed in env.enums.values_mut() {
-        ed.variants.sort_by(|a, b| a.0.cmp(&b.0));
-        ed.variants.dedup_by(|a, b| a.0 == b.0);
-        // Normalization is lossy: e.g. both "(" and ")" become Empty.
-        // Reserve native spellings first, including a literal like "Empty2".
-        let mut used: HashSet<_> = ed.variants.iter().map(|(_, v)| v.clone()).collect();
-        if used.len() != ed.variants.len() {
-            let mut counts = HashMap::new();
-            for (_, ctor) in &mut ed.variants {
-                let count = counts.entry(ctor.clone()).or_insert(0usize);
-                *count += 1;
-                if *count > 1 {
-                    while !used.insert(format!("{ctor}{count}")) {
-                        *count += 1;
-                    }
-                    ctor.push_str(&count.to_string());
-                }
-            }
-        }
-    }
-
     // 10c. Detect structurally-polymorphic non-recursive pure operators called with distinct
     // `Ty::Struct` argument types across call sites (e.g. `hasMatchLink`, `pureChannel` in SDP).
     detect_polymorphic_struct_ops(
@@ -2204,6 +2180,32 @@ fn infer_layout(
                 uses_state: class.uses_state,
             },
         );
+    }
+
+    // Rechecking polymorphic operators can introduce additional string
+    // literals. Assign constructor names only after the last inference pass.
+    // String enums are a storage optimization for TLA+ String sets. Declare
+    // their variants in original TLA+ string order so Set iteration and
+    // CHOOSE order match plain String values.
+    for ed in env.enums.values_mut() {
+        ed.variants.sort_by(|a, b| a.0.cmp(&b.0));
+        ed.variants.dedup_by(|a, b| a.0 == b.0);
+        // Normalization is lossy: e.g. both "(" and ")" become Empty.
+        // Reserve native spellings first, including a literal like "Empty2".
+        let mut used: HashSet<_> = ed.variants.iter().map(|(_, v)| v.clone()).collect();
+        if used.len() != ed.variants.len() {
+            let mut counts = HashMap::new();
+            for (_, ctor) in &mut ed.variants {
+                let count = counts.entry(ctor.clone()).or_insert(0usize);
+                *count += 1;
+                if *count > 1 {
+                    while !used.insert(format!("{ctor}{count}")) {
+                        *count += 1;
+                    }
+                    ctor.push_str(&count.to_string());
+                }
+            }
+        }
     }
 
     // 13. Detect duplicate constructor names across enums & tagged enums so emitter qualifies them.

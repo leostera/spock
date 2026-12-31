@@ -155,3 +155,50 @@ Bad == token # ")"
         }
     }
 }
+
+#[test]
+fn late_string_domains_keep_both_case_sensitive_labels() {
+    let source = r#"
+---- MODULE LateLabels ----
+VARIABLE x
+Init == \E r \in {"A", "a"} : x = [selector |-> r]
+Next == \E r \in {"Other", "*"} :
+          LET b == x.selector # "a" IN IF b THEN x' = x ELSE UNCHANGED x
+Bad == x.selector = "a"
+====
+"#;
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT Bad\n";
+    let module = spock_migrate::parse::parse_tla(source).unwrap();
+    let config = spock_migrate::cfg::parse_cfg(cfg).unwrap();
+    let env = spock_migrate::infer::infer_module(&module, &config);
+    // Inspect the optimized layout before any retry using plain strings.
+    let labels = &env.enums["Elem"].variants;
+    assert!(labels.windows(2).all(|pair| pair[0].0 < pair[1].0), "{labels:?}");
+    assert!(labels.contains(&("A".into(), "A".into())));
+    assert!(labels.contains(&("a".into(), "A2".into())));
+    for optimize in [true, false] {
+        for valid in [true, false] {
+            let control = if valid {
+                source.replace("Bad == x.selector = \"a\"", "Bad == x = x")
+            } else {
+                source.to_owned()
+            };
+            let out = migrate_str(
+                &control,
+                Some(cfg),
+                &MigrateOptions { optimize, ..Default::default() },
+            )
+            .unwrap();
+            assert!(out.typecheck_errors.is_empty(), "{:?}", out.typecheck_errors);
+            assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+            let program = spock_types::load("labels.spock", &out.code, None).unwrap();
+            let report = check(&program, &Options::exact());
+            if valid {
+                assert_eq!(report.outcome, Outcome::Ok);
+                assert_eq!(report.distinct, 2);
+            } else {
+                assert!(matches!(report.outcome, Outcome::InvariantViolated { .. }));
+            }
+        }
+    }
+}
