@@ -2,6 +2,8 @@
 //! Constructing an enum first would require a string payload to already inhabit the
 //! very domain being tested. Check exact field names and each field's value instead.
 
+mod products;
+
 use std::collections::{BTreeSet, HashMap};
 
 use crate::action::subst_expr;
@@ -107,6 +109,11 @@ impl Expander<'_> {
             && let Some(keys) = empty_field_domain(fields, expr.span)
         {
             return keys;
+        }
+        if let ExprKind::Infix(op @ (InfixOp::Eq | InfixOp::Neq), a, b) = &expr.kind
+            && let Some(test) = products::compare_empty(op, a, b)
+        {
+            return test;
         }
         if self.builtin_numbers
             && !self.bound.iter().any(|(n, _)| matches!(n.as_str(), "Nat" | "Int"))

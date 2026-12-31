@@ -8772,6 +8772,10 @@ impl<'a> Emitter<'a> {
                 format!("maps({d}, {c})")
             }
             ExprKind::FuncApply { base, args } => {
+                if let Some(value) = self.literal_product_lookup(base, args) {
+                    let emitted = self.emit_expr(&value, scope, expected);
+                    return group_compound(&value, emitted);
+                }
                 // Building a set of scalar literals does not require TLC to
                 // compare its members. An ignored UNION of literal sets need
                 // not enumerate an infinite operand either. Keep the regular
@@ -10720,6 +10724,35 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    // Applying an infinite table to a concrete point only demands
+    // that point. Do not substitute a negative Nat or a partial argument.
+    fn literal_product_lookup(&self, base: &Expr, args: &[Expr]) -> Option<Expr> {
+        let ExprKind::FuncLit { bounds, body } = &base.kind else { return None };
+        let [bound] = bounds.as_slice() else { return None };
+        let [BoundPat::Ident(name)] = bound.pats.as_slice() else { return None };
+        let mut factors = Vec::new();
+        flatten_cart_prod(&bound.domain, &mut factors);
+        let coords = match args {
+            [Expr { kind: ExprKind::TupleLit(items), .. }] => items.as_slice(),
+            _ => args,
+        };
+        if coords.len() < 2 || factors.len() != coords.len() {
+            return None;
+        }
+        for (factor, coord) in factors.iter().zip(coords) {
+            if !literal_number(coord) || self.known_empty_set(factor) != Some(false) {
+                return None;
+            }
+            match &factor.kind {
+                ExprKind::IntSet => (),
+                ExprKind::NatSet if matches!(coord.kind,ExprKind::Int(n) if n>=0) => (),
+                _ => return None,
+            }
+        }
+        let point = Expr::new(ExprKind::TupleLit(coords.to_vec()), base.span);
+        Some(subst_expr(body, &HashMap::from([(name.clone(), point)])))
+    }
+
     // A product with Int as a factor cannot be enumerated. Retain the
     // product at its use site when each factor is a total integer domain.
     fn integer_product<'b>(&self, expr: &'b Expr, scope: &Scope) -> Option<Vec<&'b Expr>> {
@@ -10731,16 +10764,12 @@ impl<'a> Emitter<'a> {
         flatten_cart_prod(b, &mut parts);
         let integers =
             |e: &Expr| matches!(e.kind, ExprKind::IntSet) && self.known_empty_set(e) == Some(false);
-        let finite = |set: &Expr| match &set.kind {
-            ExprKind::SetLit(items) => !items.is_empty() && items.iter().all(literal_number),
-            _ => crate::membership::literal_range_len(set).is_some(),
-        };
         let total = |p: &&Expr| {
             integers(p)
-                || finite(p)
+                || literal_integer_set(p)
                 || self.seq_domain(p, scope).is_some_and(integers)
                 || matches!(&p.kind, ExprKind::FuncSet { domain, codomain }
-                    if finite(domain) && finite(codomain))
+                    if literal_integer_set(domain) && literal_integer_set(codomain))
         };
         if !parts.iter().any(|p| integers(p)) || !parts.iter().all(total) {
             return None;
@@ -10777,6 +10806,37 @@ impl<'a> Emitter<'a> {
                 .join(", ");
             let check = format!("(({value}) in {{{strings}}})");
             return if matches!(op, InfixOp::NotIn) { format!("!{check}") } else { check };
+        }
+        // Intersect a one-based function space with a Cartesian
+        // product by testing the tuples, rather than building maps.
+        if matches!(op, InfixOp::Cap) {
+            for (family, product) in [(lhs, rhs), (rhs, lhs)] {
+                if let ExprKind::FuncSet { domain, codomain } = &family.kind
+                    && let ExprKind::Infix(InfixOp::Range, lo, _) = &domain.kind
+                    && matches!(lo.kind, ExprKind::Int(1))
+                    && let Some(n) = crate::membership::literal_range_len(domain)
+                    && let ExprKind::Infix(InfixOp::CartProd | InfixOp::GroupedCartProd, a, b) =
+                        &product.kind
+                    && literal_integer_set(codomain)
+                {
+                    let mut factors = Vec::new();
+                    flatten_cart_prod(a, &mut factors);
+                    flatten_cart_prod(b, &mut factors);
+                    if n as usize == factors.len() && factors.iter().all(|f| literal_integer_set(f))
+                    {
+                        let candidate = fresh_local_name("_tuple", scope);
+                        let entries = self.emit_set_value(product, scope);
+                        let values = self.emit_set_value(codomain, scope);
+                        let tests = (0..n)
+                            .map(|i| format!("({candidate}.{i} in {values})"))
+                            .collect::<Vec<_>>();
+                        return format!(
+                            "{{ {candidate} for {candidate} in {entries} if {} }}",
+                            tests.join(" && ")
+                        );
+                    }
+                }
+            }
         }
         // Scalar entries selected by an integer key need not have one
         // common map type. Reuse the fixed tuple layout on either side.
@@ -17784,6 +17844,13 @@ fn is_comparison_expr(expr: &Expr) -> bool {
             _
         )
     )
+}
+
+fn literal_integer_set(set: &Expr) -> bool {
+    match &set.kind {
+        ExprKind::SetLit(items) => !items.is_empty() && items.iter().all(literal_number),
+        _ => crate::membership::literal_range_len(set).is_some(),
+    }
 }
 
 fn literal_number(expr: &Expr) -> bool {
