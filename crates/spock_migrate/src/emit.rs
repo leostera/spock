@@ -1,5 +1,6 @@
 //! Idiomatic, optimizing Spock code emitter with formatting and type-check validation.
 
+mod closed_tables;
 mod enabled;
 mod fixed_function;
 mod guard_order;
@@ -249,6 +250,15 @@ pub(super) fn emit_configured(
     {
         let env = crate::infer::infer_module(&indexed, cfg);
         let retry = emit_layout(&indexed, cfg, &env, opts, None);
+        if retry.typecheck_errors.is_empty() && retry.diagnostics.is_empty() {
+            return retry;
+        }
+    }
+    if !output.typecheck_errors.is_empty()
+        && let Some(tables) = closed_tables::specialize(&selected, cfg)
+    {
+        let env = crate::infer::infer_module(&tables, cfg);
+        let retry = emit_layout(&tables, cfg, &env, opts, None);
         if retry.typecheck_errors.is_empty() && retry.diagnostics.is_empty() {
             return retry;
         }
