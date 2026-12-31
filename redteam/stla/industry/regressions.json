@@ -7812,6 +7812,14 @@
       "status": "clean-match",
       "reference": 0,
       "extended": true
+    },
+    "bf5748caaad50a970d56": {
+      "project": "antithesishq/etcd-raft-formalized",
+      "module": "antithesis-fm/spec/MCEtcd.tla",
+      "config": "antithesis-fm/spec/MCBoot.cfg",
+      "status": "unreduced-invariant",
+      "reference": 12,
+      "extended": true
     }
   }
 }
