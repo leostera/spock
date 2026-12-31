@@ -663,21 +663,22 @@ model m { init = State::init; next = State::next; invariants = [State::ok]; dead
         eprintln!("[RAW R21 OK] P0-S/constset_residual    write=InvViol cmp=Ok");
     }
 
-    // Direct verification of red-team /tmp/spock-audit/r21/gpu/constset/* and seed_9088.spock if present.
+    // Direct verification of redteam/gpu/regress/constset/* (including seed_9088.spock).
     let mut extra_files: Vec<std::path::PathBuf> = Vec::new();
-    let constset_dir = std::path::Path::new("/tmp/spock-audit/r21/gpu/constset");
-    if constset_dir.is_dir() {
-        for ent in std::fs::read_dir(constset_dir).unwrap() {
-            let p = ent.unwrap().path();
-            if p.extension().and_then(|s| s.to_str()) == Some("spock") {
-                extra_files.push(p);
-            }
+    let constset_dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../redteam/gpu/regress/constset");
+    for ent in std::fs::read_dir(&constset_dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", constset_dir.display()))
+    {
+        let p = ent.unwrap().path();
+        if p.extension().and_then(|s| s.to_str()) == Some("spock") {
+            extra_files.push(p);
         }
-        extra_files.sort();
     }
-    let seed_9088 = std::path::Path::new("/tmp/spock-audit/r21/gfz6/seed_9088.spock");
-    if seed_9088.is_file() {
-        extra_files.push(seed_9088.to_path_buf());
+    extra_files.sort();
+    let seed_9088 = constset_dir.join("seed_9088.spock");
+    if !extra_files.contains(&seed_9088) {
+        extra_files.push(seed_9088);
     }
     for path in extra_files {
         let src = std::fs::read_to_string(&path).unwrap();
@@ -1350,30 +1351,29 @@ fn parity_p2ai_p2aj_and_paxos() {
     tcp.model.properties.clear();
     assert_parity("tcp::two_peers", &tcp);
     // 3. P2-AI #1 repro (was Apple AGX DominatorTree SIGSEGV before noinline check_step_props!)
-    let p2ai = PathBuf::from("/tmp/spock-audit/redteam/repros/gpu/p2ai_metal_compiler_crash.spock");
-    if p2ai.exists() {
-        let src = std::fs::read_to_string(&p2ai).expect("read p2ai repro");
-        let prog = load_src(&src, "m");
-        let opts = Options::default();
-        let cpu = spock_engine::check(&prog, &opts);
-        let gpu = gpu_check(&prog, &opts, Backend::Auto).expect("gpu p2ai");
-        match gpu {
-            GpuCheckResult::Checked { report, stats, .. } => {
-                assert_eq!(
-                    outcome_tag(&cpu.outcome),
-                    outcome_tag(&report.outcome),
-                    "p2ai outcome mismatch: cpu={:?} gpu={:?}",
-                    cpu.outcome,
-                    report.outcome
-                );
-                eprintln!(
-                    "[PARITY OK] p2ai_metal_compiler_crash    outcome={:?} gpu_jit={:.1}ms gpu_bfs={:.2}ms",
-                    report.outcome, stats.compile_ms, stats.bfs_ms
-                );
-            }
-            GpuCheckResult::Ineligible(e) => {
-                panic!("p2ai unexpectedly fell back to CPU: {e}");
-            }
+    let p2ai = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../redteam/repros/gpu/p2ai_metal_compiler_crash.spock");
+    let src = std::fs::read_to_string(&p2ai).expect("read p2ai repro");
+    let prog = load_src(&src, "m");
+    let opts = Options::default();
+    let cpu = spock_engine::check(&prog, &opts);
+    let gpu = gpu_check(&prog, &opts, Backend::Auto).expect("gpu p2ai");
+    match gpu {
+        GpuCheckResult::Checked { report, stats, .. } => {
+            assert_eq!(
+                outcome_tag(&cpu.outcome),
+                outcome_tag(&report.outcome),
+                "p2ai outcome mismatch: cpu={:?} gpu={:?}",
+                cpu.outcome,
+                report.outcome
+            );
+            eprintln!(
+                "[PARITY OK] p2ai_metal_compiler_crash    outcome={:?} gpu_jit={:.1}ms gpu_bfs={:.2}ms",
+                report.outcome, stats.compile_ms, stats.bfs_ms
+            );
+        }
+        GpuCheckResult::Ineligible(e) => {
+            panic!("p2ai unexpectedly fell back to CPU: {e}");
         }
     }
 }
@@ -1542,28 +1542,22 @@ model and { init = State::init; next = State::n_and; deadlock = false; }
 
     let mut paths: Vec<PathBuf> = Vec::new();
     for single in [
-        "/tmp/spock-audit/redteam/repros/gpu/p2ah_runtime_composite_compare.spock",
-        "/tmp/spock-audit/redteam/repros/gpu/p2ak_static_false_guard_drops_error.spock",
-        "/tmp/spock-audit/r21/gfz8s/seed_20025.spock",
-        "/tmp/spock-audit/r21/gfz10/seed_22309.spock",
+        "../../redteam/repros/gpu/p2ah_runtime_composite_compare.spock",
+        "../../redteam/repros/gpu/p2ak_static_false_guard_drops_error.spock",
+        "../../redteam/gpu/regress/fuzzseeds/seed_20025.spock",
+        "../../redteam/gpu/regress/fuzzseeds/seed_22309.spock",
     ] {
-        let p = PathBuf::from(single);
-        if p.exists() {
-            paths.push(p);
-        }
+        paths.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(single));
     }
-    for dir in ["/tmp/spock-audit/r21/gpu/cmp", "/tmp/spock-audit/r21/gpu/guardfold"] {
-        let d = PathBuf::from(dir);
-        if d.is_dir() {
-            let mut entries: Vec<_> = std::fs::read_dir(d)
-                .unwrap()
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().is_some_and(|x| x == "spock"))
-                .collect();
-            entries.sort();
-            paths.extend(entries);
-        }
-    }
+    let cmp_guard_dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../redteam/gpu/regress/cmp_guard");
+    let mut entries: Vec<_> = std::fs::read_dir(&cmp_guard_dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", cmp_guard_dir.display()))
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "spock"))
+        .collect();
+    entries.sort();
+    paths.extend(entries);
     for p in paths {
         run_file_raw(&p);
     }
@@ -1635,34 +1629,9 @@ model const_elem { init = State::init; next = State::const_elem; invariants = [S
 
     // P2-AN: Out-of-type elements in temporary sets MUST return SetDomainExceeded on BOTH raw
     // packed and metal (ZERO false violations, ZERO packed/metal mismatch, api=Ineligible)!
-    let p2an_path = std::path::Path::new(
-        "/tmp/spock-audit/redteam/repros/gpu/p2an_out_of_type_temp_set_flagged.spock",
-    );
-    let p2an_src = if p2an_path.is_file() {
-        std::fs::read_to_string(p2an_path).unwrap()
-    } else {
-        r#"
-struct State { s: Set<0..=20>, k: 0..=1, r: 0..=9 }
-impl State {
-    action init() -> State { State { s: {0, 7, 15}, k: 0, r: 0 } }
-    action inter(self) -> State { require self.k == 0; any x in self.s { Self { ..self, s: {x} & (self.s | {x * 2}), k: 1 } } }
-    action minus(self) -> State { require self.k == 0; any x in self.s { Self { ..self, s: (self.s | {x * 2}) - {x * 2}, k: 1 } } }
-    action len_val(self) -> State { require self.k == 0; any x in self.s { Self { ..self, k: 1, r: (self.s | {x * 2}).len() } } }
-    action len_guard(self) -> State { require self.k == 0; any x in self.s { require (self.s | {x * 2}).len() == 4; Self { ..self, k: 1, r: x % 10 } } }
-    action member(self) -> State { require self.k == 0; any x in self.s { require (x * 2) in (self.s | {x * 2}); Self { ..self, k: 1, r: x % 10 } } }
-    action all_tmp(self) -> State { require self.k == 0; any x in self.s { require all y in (self.s | {x * 2}) { y < 150 }; Self { ..self, k: 1, r: x % 10 } } }
-    action eq_tmp(self) -> State { require self.k == 0; any x in self.s { require (self.s | {x * 2}) == (self.s | {x * 2}); Self { ..self, k: 1, r: x % 10 } } }
-}
-model inter { init = State::init; next = State::inter; deadlock = false; }
-model minus { init = State::init; next = State::minus; deadlock = false; }
-model len_val { init = State::init; next = State::len_val; deadlock = false; }
-model len_guard { init = State::init; next = State::len_guard; deadlock = false; }
-model member { init = State::init; next = State::member; deadlock = false; }
-model all_tmp { init = State::init; next = State::all_tmp; deadlock = false; }
-model eq_tmp { init = State::init; next = State::eq_tmp; deadlock = false; }
-"#
-        .to_owned()
-    };
+    let p2an_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../redteam/repros/gpu/p2an_out_of_type_temp_set_flagged.spock");
+    let p2an_src = std::fs::read_to_string(&p2an_path).expect("read p2an repro");
     for m in ["inter", "minus", "len_val", "len_guard", "member", "all_tmp", "eq_tmp"] {
         let (cpu, packed, metal, api) = run_raw_one(&p2an_src, m);
         assert!(matches!(cpu, Outcome::Ok), "P2-AN {m}: cpu={cpu:?}");
@@ -1676,44 +1645,9 @@ model eq_tmp { init = State::init; next = State::eq_tmp; deadlock = false; }
 
     // P2-AM: lower_quant static-mask collapse MUST preserve ascending evaluation order so
     // division-by-zero at x = 5 wins over later statically false/true elements!
-    let p2am_path = std::path::Path::new(
-        "/tmp/spock-audit/redteam/repros/gpu/p2am_quant_static_mask_order.spock",
-    );
-    let p2am_src = if p2am_path.is_file() {
-        std::fs::read_to_string(p2am_path).unwrap()
-    } else {
-        r#"
-struct P { a: 0..=9, b: Bool }
-struct State { w: Set<0..=99>, n: Set<0..=15>, p: Set<P>, k: 0..=1 }
-impl State {
-    action init() -> State {
-        State { w: {5, 70}, n: {5, 13}, p: {P { a: 5, b: false }, P { a: 8, b: true }}, k: 0 }
-    }
-    action step(self) -> State { require self.k == 0; Self { ..self, k: 1 } }
-    action guarded(self) -> State {
-        require self.k == 1 && (all x in self.w { 10 / (x - 5) > 0 });
-        Self { ..self }
-    }
-    action next_guard(self) -> State { any { self.step(), self.guarded() } }
-    fn wide_all(self) -> Bool { self.k == 0 || (all x in self.w { 10 / (x - 5) > 0 }) }
-    fn wide_any(self) -> Bool { self.k == 0 || (exists x in self.w { 10 / (x - 5) == 0 }) }
-    fn small_all(self) -> Bool { self.k == 0 || (all x in self.n { 10 / (x - 5) > 3 }) }
-    fn small_any(self) -> Bool { self.k == 0 || (exists x in self.n { 10 / (x - 5) == 1 }) }
-    fn struct_all(self) -> Bool { self.k == 0 || (all x in self.p { 10 / (x.a - 5) > 3 }) }
-    fn struct_any(self) -> Bool { self.k == 0 || (exists x in self.p { 10 / (x.a - 5) == 3 }) }
-    fn const_chunk(self) -> Bool { self.k == 0 || (exists x in ({ y for y in self.w if y < 64 } | {70}) { 10 / (x - 5) == 0 }) }
-}
-model wide_all { init = State::init; next = State::step; invariants = [State::wide_all]; deadlock = false; }
-model wide_any { init = State::init; next = State::step; invariants = [State::wide_any]; deadlock = false; }
-model wide_guard { init = State::init; next = State::next_guard; deadlock = false; }
-model small_all { init = State::init; next = State::step; invariants = [State::small_all]; deadlock = false; }
-model small_any { init = State::init; next = State::step; invariants = [State::small_any]; deadlock = false; }
-model struct_all { init = State::init; next = State::step; invariants = [State::struct_all]; deadlock = false; }
-model struct_any { init = State::init; next = State::step; invariants = [State::struct_any]; deadlock = false; }
-model const_chunk { init = State::init; next = State::step; invariants = [State::const_chunk]; deadlock = false; }
-"#
-        .to_owned()
-    };
+    let p2am_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../redteam/repros/gpu/p2am_quant_static_mask_order.spock");
+    let p2am_src = std::fs::read_to_string(&p2am_path).expect("read p2am repro");
     for m in [
         "wide_all",
         "wide_any",
