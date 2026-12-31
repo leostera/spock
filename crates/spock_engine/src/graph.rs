@@ -2867,22 +2867,27 @@ model m {
 
     #[test]
     fn explore_graph_promotes_small_state_heavy_action_mid_level_and_matches_vm() {
+        // Multi-state single-level frontier (10 initial states, self-loops only -> depth == 1,
+        // no second BFS level barrier) so JIT tier-up must trigger via the per-state mid-level
+        // `u_usize > level_start` check inside `expand_inline_level`.
         let src = r#"
 struct State {
-    x: 0..=11,
+    x: 0..=9,
 }
 impl State {
     action init() -> State {
-        State { x: 0 }
+        any x in 0..=9 {
+            State { x }
+        }
     }
     action next(self) -> State {
-        require self.x < 11;
-        any k in 0..=500 {
-            State { x: if k == 500 { self.x + 1 } else { self.x } }
+        require self.x < 9;
+        any k in 0..=400 {
+            State { x: self.x }
         }
     }
     fn inv_small(self) -> Bool {
-        self.x < 10
+        self.x < 9
     }
 }
 model m {
@@ -2892,23 +2897,27 @@ model m {
 }
 "#;
         let program = load_model(src, "m");
-        let vm_opts = GraphOptions { backend: Backend::Vm, ..GraphOptions::default() };
+        let vm_opts = GraphOptions { backend: Backend::Vm, workers: 1, ..GraphOptions::default() };
         let (vm_graph, vm_promoted) =
             explore_here_with_stats(&program, &vm_opts).expect("VM explore_graph");
         assert!(!vm_promoted);
-        assert_eq!(vm_graph.state_count(), 12);
+        assert_eq!(vm_graph.state_count(), 10);
+        assert_eq!(vm_graph.depth, 1);
         assert_eq!(vm_graph.deadlocks, 1);
-        assert_eq!(vm_graph.invariant_violations.get("State::inv_small"), Some(&10));
+        assert_eq!(vm_graph.invariant_violations.get("State::inv_small"), Some(&9));
 
         #[cfg(not(target_family = "wasm"))]
         {
-            let native_opts =
-                GraphOptions { backend: Backend::MachineCode, ..GraphOptions::default() };
+            let native_opts = GraphOptions {
+                backend: Backend::MachineCode,
+                workers: 1,
+                ..GraphOptions::default()
+            };
             let (native_graph, native_promoted) =
                 explore_here_with_stats(&program, &native_opts).expect("Native explore_graph");
             assert!(
                 native_promoted,
-                "small-state heavy-action model should promote on generated transitions / time"
+                "single-level multi-state heavy-action model should promote mid-level on generated transitions"
             );
             assert_graphs_identical(&native_graph, &vm_graph);
         }
