@@ -1724,9 +1724,31 @@ fn standard_set_fold(def: &OpDef) -> bool {
     {
         return false;
     }
+    // The community module also spells the remainder as a local
+    // definition: LET T == S \ {w} IN FoldSet(Op, Op(v, w), T).
+    let (body, alias) = match &body.kind {
+        ExprKind::Let { defs, body } => {
+            let [alias] = defs.as_slice() else { return false };
+            if !alias.params.is_empty()
+                || alias.is_recursive
+                || alias.name == chosen.name
+                || alias.name == def.name
+                || def.params.iter().any(|p| p.name == alias.name)
+            {
+                return false;
+            }
+            (body, Some(alias))
+        }
+        _ => (body, None),
+    };
     let ExprKind::Apply { callee, args } = &body.kind else { return false };
     let [f, next, rest] = args.as_slice() else { return false };
     let ExprKind::Apply { callee: combine, args: pair } = &next.kind else { return false };
+    let rest = match alias {
+        Some(d) if ident(rest, &d.name) => &d.body,
+        Some(_) => return false,
+        None => rest,
+    };
     let ExprKind::Infix(InfixOp::SetMinus, original, removed) = &rest.kind else { return false };
     ident(callee, &def.name)
         && ident(f, &op.name)
