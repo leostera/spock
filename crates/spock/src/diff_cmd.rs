@@ -17,6 +17,9 @@ const USAGE_ERROR: u8 = 2;
 const SPEC_ERROR: u8 = 150;
 
 #[derive(clap::Args)]
+#[command(
+    after_help = "Environment:\n  SPOCK_WORKERS      default for --workers\n  SPOCK_NO_CACHE=1   equivalent to --no-cache\n  SPOCK_CACHE_DIR    cache root containing migrate/v2\n  SPOCK_TIMINGS=1    print per-phase timings on stderr"
+)]
 pub struct DiffArgs {
     /// Pair mode: `A B`, `a.tla a.cfg b.spock`, `a.spock b.tla b.cfg`, or `a.tla a.cfg b.tla b.cfg`.
     /// Omit all positional arguments for git mode (diff changed specs vs `--base`).
@@ -55,7 +58,8 @@ pub struct DiffArgs {
     #[arg(long)]
     quiet: bool,
 
-    /// Bypass the on-disk TLA+/Quint migration cache (disables both cache reads and writes).
+    /// Bypass the on-disk TLA+/Quint migration cache (disables reads and writes;
+    /// also controlled by `SPOCK_NO_CACHE=1`).
     #[arg(long)]
     no_cache: bool,
 }
