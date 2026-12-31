@@ -4,7 +4,7 @@
 // `coderabbitai`, `changeset-bot`, CI check-run failures) and human maintainer comments.
 //
 // Safety guarantees:
-// - Never blindly applies bot suggestions: every follow-up patch MUST pass airgapped VerifierSandbox
+// - Never blindly applies bot suggestions: every follow-up patch MUST pass VerifierSandbox
 //   re-verification + static security belt-and-suspenders check before pushing.
 // - Hard-capped at MAX_SHEPHERD_ITERATIONS (3) automated follow-up rounds per PR.
 // - Every follow-up commit includes `Co-Authored-By: Spock Cloud <369865939+SpockCloud@users.noreply.github.com>`.

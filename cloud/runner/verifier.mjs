@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // Mechanical 2-Commit Verifier HTTP server executing inside VerifierSandbox Cloudflare Container
-// (enableInternet: false, ZERO secrets).
+// (ZERO secrets). The Worker starts the container with outbound internet by default so untrusted
+// commands can install the project's dependencies; `SPOCK_AIRGAPPED=1` means it was started with
+// `enableInternet: false`. Network access is enforced by the container platform, not this file;
+// SPOCK_AIRGAPPED only adapts tool configuration and limits to the mode.
 //
 // Zero external npm dependencies: uses only Node.js built-in modules.
 
@@ -41,6 +44,36 @@ const MAX_TAR_CONSECUTIVE_META_HEADERS = 16;
 const MAX_TAR_META_HEADER_BYTES = 64 * 1024;
 const KILL_GRACE_MS = Number(process.env.SPOCK_KILL_GRACE_MS ?? "2000");
 const DEFAULT_VERIFY_TIMEOUT_MS = Number(process.env.SPOCK_VERIFY_TIMEOUT_MS ?? String(5 * 60 * 1000));
+
+/**
+ * Network mode the Worker started this container in. Anything other than an explicit "0"
+ * (internet) is treated as airgapped, so a missing variable never loosens limits.
+ */
+export function isAirgappedEnv(value) {
+  return value !== "0";
+}
+const AIRGAPPED = isAirgappedEnv(process.env.SPOCK_AIRGAPPED);
+
+/** Upper bound for explore `run_cmd`: dependency installs need longer when internet is available. */
+export function exploreRunCmdTimeoutMs(timeoutSec, airgapped) {
+  const maxMs = airgapped ? 60_000 : 300_000;
+  return Math.min(maxMs, Math.max(5_000, (Number(timeoutSec ?? 45) || 45) * 1000));
+}
+
+/**
+ * Mode-specific additions to the sanitized sandbox env. Airgapped mode adds nothing (unchanged
+ * from the historical no-network behavior). Internet mode lets `pip install --user` work against
+ * Debian's externally-managed Python and puts user-installed console scripts on PATH. Package
+ * install scripts stay disabled (NPM_CONFIG_IGNORE_SCRIPTS) in both modes.
+ */
+export function sandboxNetworkEnv(homeDir, basePath, airgapped) {
+  if (airgapped) return {};
+  return {
+    PATH: `${join(homeDir, ".local", "bin")}:${basePath}`,
+    PIP_BREAK_SYSTEM_PACKAGES: "1",
+    PIP_DISABLE_PIP_VERSION_CHECK: "1",
+  };
+}
 
 // Optional privilege drop when the controller runs as root inside the verifier container
 // (SPOCK_SANDBOX_UID / SPOCK_SANDBOX_GID set to the dedicated unprivileged `sandbox` user).
@@ -849,8 +882,10 @@ function makeSanitizedEnv(jobDir, vendorDir, phase = "base") {
   rmDirForce(tmpDir);
   mkdirSync(homeDir, { recursive: true, mode: 0o700 });
   mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+  const basePath =
+    process.env.PATH ?? "/opt/zig:/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
   const env = {
-    PATH: process.env.PATH ?? "/opt/zig:/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    PATH: basePath,
     HOME: homeDir,
     TMPDIR: tmpDir,
     LANG: "C.UTF-8",
@@ -868,6 +903,10 @@ function makeSanitizedEnv(jobDir, vendorDir, phase = "base") {
     GIT_COMMITTER_EMAIL: "spock@spocklang.dev",
     GIT_AUTHOR_DATE: "1700000000 +0000",
     GIT_COMMITTER_DATE: "1700000000 +0000",
+    // rustup proxies in /opt/cargo/bin need the shared toolchain dir (HOME is a fresh empty dir).
+    RUSTUP_HOME: process.env.RUSTUP_HOME ?? "/opt/rustup",
+    SPOCK_AIRGAPPED: AIRGAPPED ? "1" : "0",
+    ...sandboxNetworkEnv(homeDir, basePath, AIRGAPPED),
   };
   mkdirSync(env.TMPDIR, { recursive: true });
   if (vendorDir) {
@@ -1715,7 +1754,7 @@ async function handleExplore(req, signal) {
   if (action === "run_cmd") {
     const cmd = typeof body.cmd === "string" ? body.cmd.trim() : "";
     if (!cmd || cmd.length > 4000) throw new HttpError(400, "cmd must be 1..4000 chars");
-    const timeoutMs = Math.min(60_000, Math.max(5_000, (Number(body.timeout_sec ?? 45) || 45) * 1000));
+    const timeoutMs = exploreRunCmdTimeoutMs(body.timeout_sec, AIRGAPPED);
     return withSandboxLock(signal, async () => {
       scrubSandboxEnvironment();
       const exploreId = `${Date.now()}-${randomBytes(4).toString("hex")}`;

@@ -53,6 +53,8 @@ export interface McpFindingSubmitInput {
   tags?: string[];
   force?: boolean;
   verify_now?: boolean;
+  /** Opt-in: verify in an airgapped VerifierSandbox (no outbound network). Default false. */
+  airgapped?: boolean;
 }
 
 export interface McpHandlerDeps {
@@ -72,7 +74,10 @@ export interface McpHandlerDeps {
     pr_as_draft?: boolean;
     max_open_prs?: number;
   }) => Promise<Record<string, unknown>>;
-  readonly scanRepo?: (repo: string) => Promise<Record<string, unknown>>;
+  readonly scanRepo?: (
+    repo: string,
+    opts?: { airgapped?: boolean },
+  ) => Promise<Record<string, unknown>>;
   readonly getFindingReproPrompt?: (id: string) => Promise<Record<string, unknown> | null>;
   readonly acknowledgeFinding?: (id: string) => Promise<Record<string, unknown> | null>;
   readonly publishFinding?: (id: string, opts?: { draft?: boolean }) => Promise<Record<string, unknown>>;
@@ -99,7 +104,12 @@ export interface McpHandlerDeps {
   }) => Promise<{ artifact_hash: string; sha256: string; size: number; existed: boolean; storage: string }>;
   readonly verifyFinding?: (
     id: string,
-    opts?: { instanceType?: string; repoArtifactHash?: string; vendorArtifactHash?: string },
+    opts?: {
+      instanceType?: string;
+      repoArtifactHash?: string;
+      vendorArtifactHash?: string;
+      airgapped?: boolean;
+    },
   ) => Promise<Record<string, unknown>>;
   readonly triageFinding?: (
     id: string,
@@ -265,6 +275,12 @@ export const MCP_TOOLS = [
         duration_ms: { type: "integer", minimum: 60000 },
         budget_usd: { type: "number", minimum: 0 },
         notes: { type: "string" },
+        airgapped: {
+          type: "boolean",
+          default: false,
+          description:
+            "Opt-in: run containers with NO outbound network (dependencies cannot be installed). Default false: containers have internet so the project's dependencies can be installed and its code executed.",
+        },
       },
       required: ["repo", "base_sha"],
       additionalProperties: false,
@@ -376,6 +392,12 @@ export const MCP_TOOLS = [
         summary: { type: "string" },
         force: { type: "boolean", default: false },
         verify_now: { type: "boolean", default: false },
+        airgapped: {
+          type: "boolean",
+          default: false,
+          description:
+            "Opt-in: verify in an airgapped VerifierSandbox (no outbound network). Findings from airgapped campaigns are always verified airgapped.",
+        },
       },
       required: ["repo", "base_sha", "bug_slug", "title", "repro_cmd", "repro_patch", "fix_patch"],
       additionalProperties: false,
@@ -433,16 +455,22 @@ export const MCP_TOOLS = [
   {
     name: "spock_cloud_finding_verify",
     description:
-      "Run the hermetic VerifierSandbox (enableInternet: false) on a finding to mechanically verify Commit 1 FAILS on base_sha, Commit 2 PASSES, and build branch.bundle. For public GitHub repos without repo_artifact_hash, automatically fetches and stages the base_sha tarball into R2.",
+      "Run the VerifierSandbox on a finding to mechanically verify Commit 1 FAILS on base_sha, Commit 2 PASSES, and build branch.bundle. The sandbox has internet by default (so repro/suite commands may install dependencies); pass airgapped: true for no outbound network. For public GitHub repos without repo_artifact_hash, automatically fetches and stages the base_sha tarball into R2.",
     inputSchema: {
       type: "object",
       properties: {
         finding_id: { type: "string" },
         repo_artifact_hash: { type: "string", description: "Optional SHA-256 of pre-uploaded repo tar.gz" },
-        vendor_artifact_hash: { type: "string", description: "Optional SHA-256 of pre-uploaded offline vendor tar.gz" },
+        vendor_artifact_hash: { type: "string", description: "Optional SHA-256 of pre-uploaded vendor tar.gz (needed for dependencies in airgapped mode)" },
         instance_type: {
           type: "string",
           enum: ["lite", "basic", "standard-1", "standard-2", "standard-3", "standard-4"],
+        },
+        airgapped: {
+          type: "boolean",
+          default: false,
+          description:
+            "Opt-in: verify with NO outbound network. Can only tighten: findings submitted as airgapped always verify airgapped.",
         },
       },
       required: ["finding_id"],
@@ -507,6 +535,12 @@ export const MCP_TOOLS = [
       type: "object",
       properties: {
         repo: { type: "string", description: "Repository full name (owner/repo)" },
+        airgapped: {
+          type: "boolean",
+          default: false,
+          description:
+            "Opt-in: run containers with NO outbound network (dependencies cannot be installed). Default false: containers have internet so the project's dependencies can be installed and its code executed.",
+        },
       },
       required: ["repo"],
       additionalProperties: false,
@@ -649,6 +683,7 @@ export function projectAgentStateForUser(raw: Record<string, unknown>): Record<s
     ...(raw.durationMs !== undefined ? { durationMs: raw.durationMs } : {}),
     ...(raw.findingsSubmitted !== undefined ? { findingsSubmitted: raw.findingsSubmitted } : {}),
     ...(raw.findingsVerified !== undefined ? { findingsVerified: raw.findingsVerified } : {}),
+    ...(typeof raw.airgapped === "boolean" ? { airgapped: raw.airgapped } : {}),
     ...(typeof raw.summary === "string"
       ? { summary: sanitizeCampaignSummaryForUser(raw.summary) }
       : {}),
@@ -819,7 +854,7 @@ export async function handleMcpRequest(request: Request, deps: McpHandlerDeps): 
         if (!repoAllowed(repo, deps.allowedRepos)) {
           return rpcOk(id, toolText({ error: `repository not accessible: ${repo}` }, true));
         }
-        const out = await deps.scanRepo(repo);
+        const out = await deps.scanRepo(repo, { airgapped: args.airgapped === true });
         if (scope === "user" && out && typeof out === "object") {
           const rec = out as Record<string, unknown>;
           const sanitized: Record<string, unknown> = { ...rec };
@@ -998,6 +1033,7 @@ export async function handleMcpRequest(request: Request, deps: McpHandlerDeps): 
           budgetUsd: typeof args.budget_usd === "number" ? args.budget_usd : undefined,
           notes: typeof args.notes === "string" ? args.notes : undefined,
           user: deps.user,
+          airgapped: args.airgapped === true,
         });
         return rpcOk(id, toolText({ campaign }));
       }
@@ -1315,6 +1351,7 @@ export async function handleMcpRequest(request: Request, deps: McpHandlerDeps): 
             typeof args.vendor_artifact_hash === "string" && args.vendor_artifact_hash.trim()
               ? args.vendor_artifact_hash.trim()
               : undefined,
+          airgapped: args.airgapped === true,
         });
         return rpcOk(id, toolText(res));
       }

@@ -1,8 +1,11 @@
 # syntax=docker/dockerfile:1.7
-# Hermetic Mechanical 2-Commit Verifier container (enableInternet: false, ZERO secrets).
+# Mechanical 2-Commit Verifier container (ZERO secrets). Started with outbound internet by default
+# so untrusted repo commands can install dependencies; airgapped campaigns start it with
+# enableInternet: false (SPOCK_AIRGAPPED=1).
 # Multi-stage build so optional build-time CA certificates (.docker-build-ca.crt) never enter runtime.
 # Includes git + multi-ecosystem native toolchains (Node, Python + pytest, Ruby, Go, modern Rust via rustup, Zig)
-# for offline verification of standalone reproduction tests (Commit 1 FAIL) and minimal fixes (Commit 2 PASS).
+# (+ pip/venv for dependency installs when internet is enabled) for verification of standalone
+# reproduction tests (Commit 1 FAIL) and minimal fixes (Commit 2 PASS).
 
 FROM node:22-bookworm-slim AS builder
 
@@ -41,7 +44,9 @@ RUN apt-get update \
       git \
       patch \
       python3 \
+      python3-pip \
       python3-pytest \
+      python3-venv \
       ruby \
       gcc \
       libc6-dev \
@@ -75,7 +80,8 @@ COPY --chmod=0644 runner/verifier.mjs /opt/spock-verifier/verifier.mjs
 # Controller runs as root solely to drop privileges to unprivileged `sandbox` (10003:10003)
 # for every untrusted subprocess (repro_cmd, suite_cmd, lint_cmd, dst_verify_cmd, explore run_cmd),
 # keeping ARTIFACT_DIR, explore-cache, and SPOCK_CTRL_DIR (0700 root:root) unreadable/unwritable
-# by untrusted code. Container runs with enableInternet: false and zero secrets.
+# by untrusted code. Container holds zero secrets; network access is set per start by the Worker
+# (internet by default, enableInternet: false for airgapped campaigns).
 USER root
 WORKDIR /tmp/spock-verify
 

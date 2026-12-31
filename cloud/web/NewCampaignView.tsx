@@ -30,6 +30,7 @@ export function NewCampaignView({
   initialDurationMinutes,
   initialNotes,
   initialCompute,
+  initialAirgapped,
   clonedFromId,
   defaultDurationMinutes,
   onBack,
@@ -42,6 +43,8 @@ export function NewCampaignView({
   initialDurationMinutes?: number | null;
   initialNotes?: string | null;
   initialCompute?: string | null;
+  /** Pre-check "Airgapped" (e.g. when cloning an airgapped campaign). Default false. */
+  initialAirgapped?: boolean;
   clonedFromId?: string | null;
   defaultDurationMinutes: number;
   onBack: () => void;
@@ -88,6 +91,8 @@ export function NewCampaignView({
     initialCompute || initialMatch?.preferredNodeId || "repo_default",
   );
   const [notes, setNotes] = useState(initialNotes ?? "");
+  // Containers get internet by default so dependencies can be installed; airgapped is opt-in.
+  const [airgapped, setAirgapped] = useState<boolean>(initialAirgapped === true);
   const [submitting, setSubmitting] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -159,6 +164,7 @@ export function NewCampaignView({
                   duration_minutes: durationMinutes,
                   node_id: nodeId,
                   ...(notes.trim() ? { notes: notes.trim() } : {}),
+                  airgapped,
                 }),
               });
               const data = (await res.json().catch(() => ({}))) as {
@@ -386,6 +392,32 @@ export function NewCampaignView({
                   />
                 </div>
               </div>
+              <label
+                htmlFor="new-campaign-airgapped"
+                className="flex items-start gap-2.5 rounded-lg border border-[var(--spock-hair)] bg-[var(--spock-paper)] px-3.5 py-2.5 cursor-pointer hover:border-[var(--spock-hair-strong)]"
+              >
+                <input
+                  id="new-campaign-airgapped"
+                  type="checkbox"
+                  checked={airgapped}
+                  onChange={(e) => setAirgapped(e.target.checked)}
+                  aria-describedby="new-campaign-airgapped-help"
+                  className="mt-0.5 shrink-0 cursor-pointer accent-[var(--spock-teal)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--spock-teal)]/60 focus-visible:ring-offset-1"
+                />
+                <span className="min-w-0">
+                  <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--spock-ink)]">
+                    <ShieldCheckIcon size={13} className="text-[var(--spock-teal)] shrink-0" />
+                    Airgapped
+                  </span>
+                  <span
+                    id="new-campaign-airgapped-help"
+                    className="block text-[11px] text-[var(--spock-ink-2)] mt-0.5"
+                  >
+                    No outbound network in containers; dependencies cannot be installed. Leave
+                    unchecked to let Spock install dependencies and run your project’s tests.
+                  </span>
+                </span>
+              </label>
             </section>
 
             {/* Step 3: Optional Focus / Notes */}
@@ -410,7 +442,10 @@ export function NewCampaignView({
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="flex items-center gap-1.5 text-[11px] text-[var(--spock-ink-2)]">
                 <ShieldCheckIcon size={14} className="text-[var(--spock-teal)] shrink-0" />
-                <span>Airgapped verification · Security bugs stay private</span>
+                <span>
+                  {airgapped ? "Airgapped containers" : "Internet-enabled containers"} · Security
+                  bugs stay private
+                </span>
               </div>
               <div className="flex items-center gap-2">
                 <Button variant="secondary" size="base" type="button" onClick={onBack}>

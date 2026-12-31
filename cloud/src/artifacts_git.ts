@@ -1,8 +1,9 @@
 // Cloudflare Artifacts (`spock-findings` namespace) Git integration:
 // - One Cloudflare Artifacts Git repository per verified finding
 // - Worker pushes the self-contained 3-commit bundle (`base` -> `repro` -> `main`)
-//   produced by the airgapped `VerifierSandbox` directly via Git Smart HTTP v1
-//   (`git-receive-pack`), keeping `VerifierSandbox` at `enableInternet: false`
+//   produced by the `VerifierSandbox` directly via Git Smart HTTP v1
+//   (`git-receive-pack`), so the sandbox never holds Git push credentials (in either
+//   network mode: internet by default, `enableInternet: false` when airgapped)
 // - Mints short-lived repo-scoped `read` tokens for 1-click Agent Verification Prompts
 
 import type { FindingRecord } from "./storage.ts";

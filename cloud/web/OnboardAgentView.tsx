@@ -143,8 +143,8 @@ const USER_TOOL_GROUPS: ReadonlyArray<{
 
 const OPERATOR_EXTRA_TOOLS: ReadonlyArray<{ name: string; desc: string }> = [
   { name: "spock_finding_publish", desc: "Fail-closed GitHub publisher (Private GHSA / Draft PR)" },
-  { name: "spock_cloud_finding_submit", desc: "Submit a 2-commit bug finding for airgapped verification" },
-  { name: "spock_cloud_finding_verify", desc: "Run airgapped VerifierSandbox on a finding" },
+  { name: "spock_cloud_finding_submit", desc: "Submit a 2-commit bug finding for sandbox verification" },
+  { name: "spock_cloud_finding_verify", desc: "Run VerifierSandbox on a finding (internet by default, airgapped opt-in)" },
   { name: "spock_cloud_finding_security_triage", desc: "Run Clef-2 security classification & tags" },
   { name: "spock_cloud_jobs", desc: "List running and recent Spock runner jobs" },
   { name: "spock_cloud_config_get", desc: "Read live runner pool configuration" },

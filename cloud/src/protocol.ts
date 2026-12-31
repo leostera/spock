@@ -25,6 +25,8 @@ export interface TestShardRequest {
   entry_bins?: string[];
   runtime_cmds?: string[];
   shard_timeout_ms?: number;
+  /** Opt-in: run containers with no outbound network (default false = internet enabled). */
+  airgapped?: boolean;
 }
 
 export interface CloudTestRequest {
@@ -52,6 +54,8 @@ export interface CloudTestRequest {
   async?: boolean;
   /** Optional bounded per-shard timeout in ms (clamped to 10s..60m, default 15m). */
   shard_timeout_ms?: number;
+  /** Opt-in: run containers with no outbound network (default false = internet enabled). */
+  airgapped?: boolean;
 }
 
 export interface SnapshotCaptureRequest {
@@ -64,6 +68,8 @@ export interface SnapshotCaptureRequest {
   extra_args?: string[];
   label?: string;
   instance_type?: string;
+  /** Opt-in: run containers with no outbound network (default false = internet enabled). */
+  airgapped?: boolean;
 }
 
 export interface TestResultJson {
@@ -135,6 +141,8 @@ export interface CloudCheckRequest {
   no_por?: boolean;
   exact?: boolean;
   instance_type?: string;
+  /** Opt-in: run containers with no outbound network (default false = internet enabled). */
+  airgapped?: boolean;
 }
 
 export interface CloudProveRequest {
@@ -154,6 +162,8 @@ export interface CloudProveRequest {
   dump_smt?: boolean;
   triage_depth?: number | null;
   instance_type?: string;
+  /** Opt-in: run containers with no outbound network (default false = internet enabled). */
+  airgapped?: boolean;
 }
 
 export interface CommandRunResponse {

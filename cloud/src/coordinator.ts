@@ -3,6 +3,7 @@
 
 import type { JsonValue } from "keystonedb/shared";
 import type { CloudEvent } from "./events.ts";
+import { parseAirgapped, runnerPoolName } from "./network_policy.ts";
 import {
   type CloudTestRequest,
   type ShardResponse,
@@ -286,8 +287,13 @@ export class JobCoordinatorCore {
               controller.abort(new Error(curJob.summary ?? "cancelled"));
               return;
             }
-            const runnerName = `shard-${effectiveInstanceType}-${poolTag}${shard.index}`;
+            const airgapped = parseAirgapped(body.airgapped);
+            const runnerName = runnerPoolName(
+              `shard-${effectiveInstanceType}-${poolTag}${shard.index}`,
+              airgapped,
+            );
             const shardReq: TestShardRequest = {
+              airgapped,
               files: body.files,
               spec: body.spec,
               test_name: body.test_name,

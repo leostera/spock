@@ -136,6 +136,8 @@ interface PortalCampaignSummary {
   readonly findingsCount: number;
   readonly startedBy?: string;
   readonly notes?: string;
+  /** Containers had no outbound network (opt-in). */
+  readonly airgapped?: boolean;
 }
 
 interface PortalActiveRun {
@@ -557,6 +559,7 @@ function AppInner() {
         .trim();
       if (clean) sp.set("notes", clean);
     }
+    if (camp.airgapped) sp.set("airgapped", "1");
     setLocation(`/campaigns/new?${sp.toString()}`);
   };
 
@@ -2093,6 +2096,7 @@ function AppInner() {
               initialDurationMinutes={Number.isFinite(rawDur) && rawDur > 0 ? rawDur : null}
               initialNotes={sp.get("notes")}
               initialCompute={sp.get("compute")}
+              initialAirgapped={sp.get("airgapped") === "1"}
               clonedFromId={sp.get("clone")}
               defaultDurationMinutes={userSettings.defaultDurationMinutes}
               onBack={() => navigate("campaigns")}

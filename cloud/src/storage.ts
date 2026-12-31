@@ -135,6 +135,8 @@ export interface JobRecord {
   readonly promotionReason?: string;
   readonly summary?: string;
   readonly output?: JsonValue;
+  /** Containers ran with no outbound network. Absent on legacy records. */
+  readonly airgapped?: boolean;
 }
 
 export interface JobLogEntry {
@@ -274,6 +276,12 @@ export interface CampaignRecord {
   readonly proofsRun?: number;
   readonly obligationsProved?: number;
   readonly elapsedMs?: number;
+  /**
+   * Opt-in: run this campaign's containers with no outbound network. Absent
+   * (legacy records) or false means containers have internet so dependencies
+   * can be installed.
+   */
+  readonly airgapped?: boolean;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -489,6 +497,8 @@ export interface FindingRecord {
   readonly attributedTo?: string;
   readonly tags?: readonly string[];
   readonly securityTriage?: FindingSecurityTriage;
+  /** Verify this finding in an airgapped VerifierSandbox (no outbound network). */
+  readonly airgapped?: boolean;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly verifiedAt?: number;
@@ -772,6 +782,7 @@ export class SpockStorage {
     user: string;
     shardsRequested: number;
     executionTier?: ExecutionTier;
+    airgapped?: boolean;
   }): Promise<JobRecord> {
     const now = Date.now();
     const record: JobRecord = {
@@ -787,6 +798,7 @@ export class SpockStorage {
       updatedAt: now,
       runnerIds: [],
       ...(input.executionTier ? { executionTier: input.executionTier } : {}),
+      airgapped: input.airgapped === true,
     };
     const inv = invertTs(now);
     const json = record as unknown as JsonValue;
@@ -1784,6 +1796,7 @@ export class SpockStorage {
     user: string;
     startedBy?: string;
     attributedTo?: string;
+    airgapped?: boolean;
   }): Promise<CampaignRecord> {
     const now = Date.now();
     const record: CampaignRecord = {
@@ -1800,6 +1813,7 @@ export class SpockStorage {
       user: input.user,
       startedBy: input.startedBy ?? input.user,
       attributedTo: input.attributedTo ?? input.startedBy ?? input.user,
+      airgapped: input.airgapped === true,
       createdAt: now,
       updatedAt: now,
     };

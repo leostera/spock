@@ -688,7 +688,7 @@ export function FindingsTab({
             )}
             {pendingPrivateNoTarCount > 0 && (
               <span
-                title="Private repos without an uploaded repo_artifact_hash cannot be cloned by the airgapped VerifierSandbox; Clef-2 triage still runs on their patches/report."
+                title="Private repos without an uploaded repo_artifact_hash cannot be fetched by the VerifierSandbox (it holds no GitHub credentials); Clef-2 triage still runs on their patches/report."
                 className="text-[10px] font-mono text-[var(--spock-ink-3)] ml-auto"
               >
                 {pendingPrivateNoTarCount} private (no tarball)
@@ -1166,7 +1166,7 @@ export function FindingsTab({
                 !active.repoArtifactHash && (
                   <div className="rounded-md border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2">
                     <span>
-                      <strong>Pending sandbox verification:</strong> private repo submitted without a source tarball (<code>repo_artifact_hash</code>). Upload a repo tarball to verify in the airgapped sandbox, or click <strong>Mark Ready</strong> after local verification.
+                      <strong>Pending sandbox verification:</strong> private repo submitted without a source tarball (<code>repo_artifact_hash</code>). Upload a repo tarball to verify in the sandbox, or click <strong>Mark Ready</strong> after local verification.
                     </span>
                   </div>
                 )}

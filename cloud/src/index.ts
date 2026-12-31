@@ -85,6 +85,16 @@ import {
   projectAgentStateForUser,
   sanitizeCampaignForUser,
 } from "./mcp.ts";
+import {
+  DEFAULT_AIRGAPPED,
+  containerEnableInternet,
+  containerNeedsNetworkRestart,
+  containerNetworkEnv,
+  exploreRunCmdMaxTimeoutSec,
+  parseAirgapped,
+  runnerPoolName,
+  verifierSandboxName,
+} from "./network_policy.ts";
 import { NodeHub } from "./node_hub.ts";
 import {
   type ArtifactRef,
@@ -286,6 +296,8 @@ export interface Env extends KeystoneServiceEnv, AuthEnv {
   EVENT_HUB?: DurableObjectNamespace<EventHub>;
   KEYSTONE_OUTBOX_DRAINER?: DurableObjectNamespace<KeystoneOutboxDrainerDO>;
   SPOCK_CLOUD_VERSION?: string;
+  /** Git commit the deployed bundle was built from (set at deploy time; optional). */
+  SPOCK_CLOUD_COMMIT?: string;
   GITHUB_APP_ID?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
   GITHUB_APP_CLIENT_ID?: string;
@@ -639,7 +651,48 @@ export class SpockJobCoordinator extends DurableObject<Env> {
 }
 
 // ---------------------------------------------------------------------------
-// Hermetic Mechanical 2-Commit VerifierSandbox (enableInternet: false, ZERO secrets)
+// Container network mode (shared by SpockRunner + VerifierSandbox)
+// ---------------------------------------------------------------------------
+
+const CONTAINER_AIRGAPPED_KEY = "containerAirgapped";
+
+/**
+ * Resolve the network mode a request needs and make sure a running container
+ * matches it. `requested === undefined` (e.g. health probes) keeps whatever is
+ * running, or starts with the default (internet) when nothing is running.
+ * A running container whose recorded mode differs is destroyed so the caller
+ * restarts it in the right mode; fails closed if it does not stop. Returns the
+ * mode the container is (or will be started) in.
+ */
+async function reconcileContainerNetworkMode(
+  storage: DurableObjectStorage | undefined,
+  container: Container,
+  requested: boolean | undefined,
+  onReset: () => void,
+): Promise<boolean> {
+  const stored = await storage?.get<boolean>(CONTAINER_AIRGAPPED_KEY);
+  const runningAirgapped = typeof stored === "boolean" ? stored : undefined;
+  if (!container.running) return requested ?? DEFAULT_AIRGAPPED;
+  // Unknown (legacy) containers were all started airgapped.
+  const effectiveRunning = runningAirgapped ?? true;
+  const want = requested ?? effectiveRunning;
+  if (!containerNeedsNetworkRestart(runningAirgapped, want)) return effectiveRunning;
+  await container.destroy().catch(() => undefined);
+  for (let i = 0; i < 50 && container.running; i++) {
+    await scheduler.wait(200);
+  }
+  if (container.running) {
+    throw new Error(
+      `container is still running in ${effectiveRunning ? "airgapped" : "internet"} mode; refusing to reuse it for an ${want ? "airgapped" : "internet"} request`,
+    );
+  }
+  onReset();
+  return want;
+}
+
+// ---------------------------------------------------------------------------
+// Mechanical 2-Commit VerifierSandbox (ZERO secrets). Internet-enabled by
+// default so dependencies can be installed; `airgapped: true` => enableInternet: false.
 // ---------------------------------------------------------------------------
 
 export class VerifierSandbox extends DurableObject<Env> {
@@ -696,7 +749,7 @@ export class VerifierSandbox extends DurableObject<Env> {
       });
   }
 
-  private async ensureReady(instanceType?: string): Promise<Fetcher> {
+  private async ensureReady(instanceType?: string, airgapped?: boolean): Promise<Fetcher> {
     const cfg = await openStorage(this.env).getRunnerConfig();
     const requestedType = parseInstanceTypeOrThrow(
       instanceType,
@@ -708,7 +761,9 @@ export class VerifierSandbox extends DurableObject<Env> {
     );
     // Keep VerifierSandbox idle timeout short (<= 60s) so containers sleep promptly during AI backoff.
     const verifierIdleMs = Math.min(60_000, Math.max(15_000, cfg.inactivityTimeoutMs));
-    this.starting ??= this.startAndWaitForPort(requestedType, verifierIdleMs).finally(
+    // Serialize starts so a request never piggybacks on a start for a different network mode.
+    while (this.starting) await this.starting.catch(() => undefined);
+    this.starting = this.startAndWaitForPort(requestedType, verifierIdleMs, airgapped).finally(
       () => {
         this.starting = undefined;
       },
@@ -720,8 +775,15 @@ export class VerifierSandbox extends DurableObject<Env> {
   private async startAndWaitForPort(
     instanceType: InstanceTypeName,
     timeoutMs: number,
+    requestedAirgapped: boolean | undefined,
   ): Promise<void> {
     const container = this.getContainer();
+    const airgapped = await reconcileContainerNetworkMode(
+      this.ctx.storage,
+      container,
+      requestedAirgapped,
+      () => this.syncedHashes.clear(),
+    );
     const image = container.images.verifier;
     if (!image) {
       throw new Error("container image 'verifier' is not configured in cloudflare.config.ts");
@@ -738,14 +800,16 @@ export class VerifierSandbox extends DurableObject<Env> {
     if (!container.running) {
       this.syncedHashes.clear();
       const verifierToken = await this.rotateAuthToken();
+      await this.ctx.storage.put(CONTAINER_AIRGAPPED_KEY, airgapped);
       container.start({
         image,
         instance: instanceType,
-        enableInternet: false,
+        enableInternet: containerEnableInternet(airgapped),
         env: {
           PORT: String(CONTAINER_PORT),
           RUNNER_ID: `verifier-${this.ctx.id.toString().slice(0, 12)}`,
           SPOCK_VERIFIER_TOKEN: verifierToken,
+          ...containerNetworkEnv(airgapped),
         },
       });
       await this.ctx.storage.put("verifierImage", imageKey).catch(() => undefined);
@@ -843,8 +907,9 @@ export class VerifierSandbox extends DurableObject<Env> {
         repo_artifact_hash?: string;
         vendor_artifact_hash?: string | null;
         instance_type?: string;
+        airgapped?: unknown;
       };
-      const port = await this.ensureReady(parsed.instance_type);
+      const port = await this.ensureReady(parsed.instance_type, parseAirgapped(parsed.airgapped));
       const hashes = [parsed.repo_artifact_hash ?? ""];
       if (parsed.vendor_artifact_hash) hashes.push(parsed.vendor_artifact_hash);
       await this.syncHashes(port, hashes);
@@ -923,13 +988,19 @@ export class CampaignAgent extends DurableObject<Env> {
           if (!env.VERIFIER_SANDBOX) {
             throw new Error("VERIFIER_SANDBOX binding not configured");
           }
+          const exploreAirgapped = input.airgapped === true;
           const stub = env.VERIFIER_SANDBOX.getByName(
-            `verifier-v2-standard-2-${input.repoArtifactHash.slice(0, 8)}`,
+            verifierSandboxName("standard-2", input.repoArtifactHash, exploreAirgapped),
+          );
+          const exploreTimeoutSec = Math.min(
+            exploreRunCmdMaxTimeoutSec(exploreAirgapped),
+            Math.max(5, Number(input.timeout_sec ?? 45) || 45),
           );
           const res = await stub.fetch("http://verifier/internal/explore", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            signal: AbortSignal.timeout(75_000),
+            // Container cold start + artifact sync + the command's own bounded timeout.
+            signal: AbortSignal.timeout(Math.max(75_000, (exploreTimeoutSec + 30) * 1000)),
             body: JSON.stringify({
               repo_artifact_hash: input.repoArtifactHash,
               vendor_artifact_hash: input.vendorArtifactHash ?? null,
@@ -945,6 +1016,7 @@ export class CampaignAgent extends DurableObject<Env> {
               cmd: input.cmd,
               timeout_sec: input.timeout_sec,
               instance_type: "standard-2",
+              airgapped: exploreAirgapped,
             }),
           });
           const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -997,6 +1069,7 @@ export class CampaignAgent extends DurableObject<Env> {
               paths: ["campaign_model.spock"],
               model: input.model,
               json: true,
+              airgapped: input.airgapped === true,
             },
             env,
             storage,
@@ -1058,6 +1131,7 @@ export class CampaignAgent extends DurableObject<Env> {
               ...(input.solver ? { solver: input.solver } : {}),
               timeout: timeoutSec,
               json: false,
+              airgapped: input.airgapped === true,
             },
             env,
             storage,
@@ -1114,6 +1188,7 @@ export class CampaignAgent extends DurableObject<Env> {
               submitted_by: input.submittedBy,
               attributed_to: input.attributedTo,
               verify_now: canVerifyNow,
+              airgapped: input.airgapped === true,
             },
           );
           const f = submitted.finding;
@@ -1283,18 +1358,22 @@ export class SpockRunner extends DurableObject<Env> {
       });
   }
 
-  private async ensureReady(instanceType?: string): Promise<Fetcher> {
+  private async ensureReady(instanceType?: string, airgapped?: boolean): Promise<Fetcher> {
     const cfg = await openStorage(this.env).getRunnerConfig();
     const requestedType = parseInstanceTypeOrThrow(
       instanceType,
       cfg.defaultInstanceType,
       VALID_INSTANCE_TYPES,
     );
-    this.starting ??= this.startAndWaitForPort(requestedType, cfg.inactivityTimeoutMs).finally(
-      () => {
-        this.starting = undefined;
-      },
-    );
+    // Serialize starts so a request never piggybacks on a start for a different network mode.
+    while (this.starting) await this.starting.catch(() => undefined);
+    this.starting = this.startAndWaitForPort(
+      requestedType,
+      cfg.inactivityTimeoutMs,
+      airgapped,
+    ).finally(() => {
+      this.starting = undefined;
+    });
     await this.starting;
     return this.getContainer().getTcpPort(CONTAINER_PORT);
   }
@@ -1302,8 +1381,19 @@ export class SpockRunner extends DurableObject<Env> {
   private async startAndWaitForPort(
     instanceType: InstanceTypeName,
     timeoutMs: number,
+    requestedAirgapped: boolean | undefined,
   ): Promise<void> {
     const container = this.getContainer();
+    const airgapped = await reconcileContainerNetworkMode(
+      this.ctx.storage,
+      container,
+      requestedAirgapped,
+      () => {
+        this.syncedHashes.clear();
+        this.syncedSnapshots.clear();
+        this.syncedCwasmSnapshots.clear();
+      },
+    );
     if (!container.running) {
       this.syncedHashes.clear();
       this.syncedSnapshots.clear();
@@ -1313,14 +1403,16 @@ export class SpockRunner extends DurableObject<Env> {
         throw new Error("container image 'runner' is not configured in cloudflare.config.ts");
       }
       const runnerToken = await this.rotateAuthToken();
+      await this.ctx.storage.put(CONTAINER_AIRGAPPED_KEY, airgapped);
       container.start({
         image,
         instance: instanceType,
-        enableInternet: false,
+        enableInternet: containerEnableInternet(airgapped),
         env: {
           PORT: String(CONTAINER_PORT),
           RUNNER_ID: this.ctx.id.toString(),
           SPOCK_RUNNER_TOKEN: runnerToken,
+          ...containerNetworkEnv(airgapped),
         },
       });
     } else {
@@ -1531,7 +1623,7 @@ export class SpockRunner extends DurableObject<Env> {
 
       if (request.method === "POST" && url.pathname === "/internal/test") {
         const payload = (await request.json()) as TestShardRequest & { instance_type?: string };
-        const port = await this.ensureReady(payload.instance_type);
+        const port = await this.ensureReady(payload.instance_type, parseAirgapped(payload.airgapped));
         await this.syncArtifacts(port, payload.files);
         const syncTasks: Promise<void>[] = [];
         if (typeof payload.snapshot_id === "string" && payload.snapshot_id.length > 0) {
@@ -1554,7 +1646,7 @@ export class SpockRunner extends DurableObject<Env> {
         const payload = (await request.json()) as SnapshotCaptureRequest & {
           instance_type?: string;
         };
-        const port = await this.ensureReady(payload.instance_type);
+        const port = await this.ensureReady(payload.instance_type, parseAirgapped(payload.airgapped));
         const files: ArtifactRef[] =
           Array.isArray(payload.files) && payload.files.length > 0
             ? payload.files
@@ -1582,7 +1674,7 @@ export class SpockRunner extends DurableObject<Env> {
         const payload = (await request.json()) as (CloudCheckRequest | CloudProveRequest) & {
           instance_type?: string;
         };
-        const port = await this.ensureReady(payload.instance_type);
+        const port = await this.ensureReady(payload.instance_type, parseAirgapped(payload.airgapped));
         await this.syncArtifacts(port, payload.files);
         return this.fetchInternal(port, url.pathname, {
           method: "POST",
@@ -1672,7 +1764,9 @@ async function runCommandInContainer(
   const poolWidth =
     runnerCfg.maxInstances !== null ? Math.max(1, Math.min(4, runnerCfg.maxInstances)) : 4;
   const slot = parseInt(body.files[0].hash.slice(0, 8), 16) % poolWidth;
-  const runnerName = `${kind}-${effectiveInstanceType}-${slot}`;
+  const airgapped = parseAirgapped(body.airgapped);
+  body = { ...body, airgapped };
+  const runnerName = runnerPoolName(`${kind}-${effectiveInstanceType}-${slot}`, airgapped);
   const specLabel = (body.paths && body.paths[0]) || body.files[0].path;
 
   const jobId = crypto.randomUUID();
@@ -1686,6 +1780,7 @@ async function runCommandInContainer(
     user: identity.user,
     shardsRequested: 1,
     executionTier: kind === "check" && env.LOADER && env.ASSETS ? "tier1-dynamic" : "tier2-container",
+    airgapped,
   });
   publish({ type: "job:created", job: created });
 
@@ -1905,6 +2000,7 @@ function buildHealthPayload(
     ok: true,
     service: "spock-cloud",
     version: env.SPOCK_CLOUD_VERSION ?? DEFAULT_SPOCK_CLOUD_VERSION,
+    ...(env.SPOCK_CLOUD_COMMIT ? { commit: env.SPOCK_CLOUD_COMMIT } : {}),
     protocol_version: 1,
     storage: "keystonedb",
     runtimes: DEFAULT_RUNTIMES,
@@ -2476,6 +2572,7 @@ portalApi.get("/me", async (c) => {
       findingsCount: findingsByCampaign.get(camp.id) ?? 0,
       startedBy: camp.startedBy ?? camp.user,
       notes: camp.notes,
+      airgapped: camp.airgapped === true,
     }));
 
   const activeRuns = scopedCampaigns
@@ -3274,6 +3371,8 @@ export async function triggerRepoScanService(
     userAccessToken?: string;
     isPrivate?: boolean;
     enforceTierForUser?: { githubUserId: number; login: string };
+    /** Opt-in: no outbound network in this campaign's containers. Default false. */
+    airgapped?: boolean;
   },
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const repoLower = opts.repo.trim().toLowerCase();
@@ -3501,6 +3600,7 @@ export async function triggerRepoScanService(
     user: opts.actor,
     startedBy: opts.actor,
     attributedTo: opts.attributedTo,
+    airgapped: parseAirgapped(opts.airgapped),
   });
   publish({ type: "campaign:created", campaign });
 
@@ -3671,7 +3771,7 @@ async function handlePublicMcpRequest(c: AppContext): Promise<Response> {
       });
       return { repo: saved };
     },
-    scanRepo: async (repo) => {
+    scanRepo: async (repo, scanOpts) => {
       const [cfg, settings] = await Promise.all([
         storage.getConnectedRepo(repo),
         storage.getPortalUserSettings(ghUserId),
@@ -3691,6 +3791,7 @@ async function handlePublicMcpRequest(c: AppContext): Promise<Response> {
           ? { nodeOwnerKey: `gh:${ghUserId}`, nodeId: cfg.preferredNodeId }
           : {}),
         enforceTierForUser: { githubUserId: ghUserId, login: rec.user },
+        airgapped: parseAirgapped(scanOpts?.airgapped),
       });
       if (res.status >= 400) throw new Error(String(res.body.error ?? `HTTP ${res.status}`));
       return sanitizeCampaignResponseForUser(res.body);
@@ -3850,7 +3951,13 @@ portalApi.post("/repos/scan", async (c) => {
   const resolved = await resolvePortalSession(c, storage);
   if (!resolved) return c.json({ error: "not authenticated" }, 401);
 
-  let body: { repo?: string; duration_minutes?: number; node_id?: string | null; notes?: string };
+  let body: {
+    repo?: string;
+    duration_minutes?: number;
+    node_id?: string | null;
+    notes?: string;
+    airgapped?: boolean;
+  };
   try {
     body = await c.req.json();
   } catch {
@@ -3902,6 +4009,7 @@ portalApi.post("/repos/scan", async (c) => {
           nodeId: effectiveNodeId,
         }
       : {}),
+    airgapped: parseAirgapped(body.airgapped),
   });
   const tier = await resolvePortalUserTier(c.env, storage, resolved.session);
   const responseBody = tier === "admin" ? out.body : sanitizeCampaignResponseForUser(out.body);
@@ -4054,6 +4162,7 @@ portalApi.get("/campaigns/:id", async (c) => {
       durationMs: campaign.durationMs,
       startedBy: campaign.startedBy ?? campaign.user,
       notes: campaign.notes,
+      airgapped: campaign.airgapped === true,
     },
     findings,
     agent: agentState,
@@ -4525,6 +4634,7 @@ app.get("/api/me", async (c) => {
       updatedAt: camp.updatedAt,
       startedBy: camp.startedBy ?? camp.user,
       notes: camp.notes,
+      airgapped: camp.airgapped === true,
     }));
   const activeRuns = campaigns
     .filter(
@@ -4696,7 +4806,13 @@ app.post("/api/repos/scan", async (c) => {
   const storage = c.get("storage");
   const identity = c.get("identity");
   const publish = c.get("publish");
-  let body: { repo?: string; duration_minutes?: number; node_id?: string | null; notes?: string };
+  let body: {
+    repo?: string;
+    duration_minutes?: number;
+    node_id?: string | null;
+    notes?: string;
+    airgapped?: boolean;
+  };
   try {
     body = await c.req.json();
   } catch {
@@ -4725,6 +4841,7 @@ app.post("/api/repos/scan", async (c) => {
     notePrefix: "DST scan",
     ...(typeof body.notes === "string" && body.notes.trim() ? { notes: body.notes } : {}),
     ...(effectiveNodeId ? { nodeOwnerKey: `op:${identity.user}`, nodeId: effectiveNodeId } : {}),
+    airgapped: parseAirgapped(body.airgapped),
   });
   return c.json(out.body, out.status as 200 | 201 | 400 | 502);
 });
@@ -5211,6 +5328,8 @@ export async function submitFindingService(
       submittedBy,
       attributedTo,
       ...(initialTags && initialTags.length > 0 ? { tags: initialTags } : {}),
+      // Stricter wins: findings from an airgapped campaign always verify airgapped.
+      airgapped: parseAirgapped(input.airgapped) || linkedCampaign?.airgapped === true,
       createdAt: now,
       updatedAt: now,
     };
@@ -5364,8 +5483,9 @@ async function storeArtifactBytes(
 }
 
 /**
- * Worker-side public GitHub source auto-staging so VerifierSandbox stays strictly
- * `enableInternet: false` while 1-click verification works on public GitHub findings.
+ * Worker-side GitHub source auto-staging: the pinned tarball is fetched by the Worker (with any
+ * GitHub token) so tokens never enter containers, and airgapped (`enableInternet: false`)
+ * sandboxes can still verify public GitHub findings in one click.
  */
 export async function stagePublicGithubRepo(
   env: Env,
@@ -5454,7 +5574,13 @@ async function verifyFindingService(
   storage: SpockStorage,
   publish: (ev: CloudEvent) => void,
   id: string,
-  opts: { instanceType?: string; repoArtifactHash?: string; vendorArtifactHash?: string },
+  opts: {
+    instanceType?: string;
+    repoArtifactHash?: string;
+    vendorArtifactHash?: string;
+    /** Opt-in airgapped verification; can only tighten, never loosen, the finding's own mode. */
+    airgapped?: boolean;
+  },
 ): Promise<{ finding: FindingRecord; verified: boolean; verifier_log: string }> {
   const existing = await storage.getFinding(id);
   if (!existing) throw new Error(`finding not found: ${id}`);
@@ -5516,8 +5642,9 @@ async function verifyFindingService(
   });
   if (verifying) publish({ type: "finding:updated", finding: verifying });
 
+  const airgapped = parseAirgapped(opts.airgapped) || existing.airgapped === true;
   const stub = env.VERIFIER_SANDBOX.getByName(
-    `verifier-v2-${effectiveInstanceType}-${repoHash.slice(0, 8)}`,
+    verifierSandboxName(effectiveInstanceType, repoHash, airgapped),
   );
   let res: Response;
   try {
@@ -5538,6 +5665,7 @@ async function verifyFindingService(
         lint_cmd: existing.lintCmd ?? null,
         dst_verify_cmd: existing.dstVerifyCmd ?? null,
         instance_type: effectiveInstanceType,
+        airgapped,
       }),
     });
   } catch (err) {
@@ -5686,6 +5814,7 @@ async function handleCreateCampaign(c: AppContext) {
     max_iterations?: number;
     repo_artifact_hash?: string;
     vendor_artifact_hash?: string;
+    airgapped?: boolean;
   };
   try {
     body = await c.req.json();
@@ -5729,6 +5858,7 @@ async function handleCreateCampaign(c: AppContext) {
     user: starter,
     startedBy: starter,
     attributedTo,
+    airgapped: parseAirgapped(body.airgapped),
   });
   publish({ type: "campaign:created", campaign });
   if (body.start_now) {
@@ -5930,6 +6060,8 @@ export async function startCampaignService(
       attributedTo: campaign.attributedTo ?? campaign.startedBy ?? campaign.user,
       ...(opts.nodeOwnerKey ? { nodeOwnerKey: opts.nodeOwnerKey } : {}),
       ...(opts.nodeId ? { nodeId: opts.nodeId } : {}),
+      // The campaign record is the single source of truth for the network mode.
+      airgapped: campaign.airgapped === true,
     } satisfies CampaignStartInput),
   });
   const json = (await res.json()) as { state?: CampaignAgentState; error?: string };
@@ -6268,7 +6400,12 @@ async function handleGetFinding(c: AppContext) {
 }
 async function handleVerifyFinding(c: AppContext) {
   const id = c.req.param("id") ?? "";
-  let body: { instance_type?: string; repo_artifact_hash?: string; vendor_artifact_hash?: string } = {};
+  let body: {
+    instance_type?: string;
+    repo_artifact_hash?: string;
+    vendor_artifact_hash?: string;
+    airgapped?: boolean;
+  } = {};
   try {
     const text = await c.req.text();
     if (text.trim()) body = JSON.parse(text);
@@ -6280,6 +6417,7 @@ async function handleVerifyFinding(c: AppContext) {
       instanceType: body.instance_type,
       repoArtifactHash: body.repo_artifact_hash,
       vendorArtifactHash: body.vendor_artifact_hash,
+      airgapped: parseAirgapped(body.airgapped),
     });
     return c.json(res);
   } catch (err) {
@@ -6758,7 +6896,7 @@ app.all("/mcp", async (c) => {
       });
       return { repo: saved };
     },
-    scanRepo: async (repo) => {
+    scanRepo: async (repo, scanOpts) => {
       const [cfg, settings] = await Promise.all([
         storage.getConnectedRepo(repo),
         storage.getPortalUserSettings(0),
@@ -6770,6 +6908,7 @@ app.all("/mcp", async (c) => {
         attributedTo: identity.user,
         durationMinutes: cfg?.durationMinutes ?? settings.defaultDurationMinutes,
         notePrefix: "MCP DST scan",
+        airgapped: parseAirgapped(scanOpts?.airgapped),
       });
       if (res.status >= 400) throw new Error(String(res.body.error ?? `HTTP ${res.status}`));
       return res.body;
@@ -7161,13 +7300,22 @@ app.post("/v1/snapshots", async (c) => {
     if (!c.env.SPOCK_RUNNER) {
       return c.json({ error: "container runner is not configured" }, 503);
     }
+    const snapshotAirgapped = parseAirgapped(body.airgapped);
     const stub = c.env.SPOCK_RUNNER.getByName(
-      `snapshot-${effectiveInstanceType}-${body.wasm_hash.slice(0, 8)}`,
+      runnerPoolName(
+        `snapshot-${effectiveInstanceType}-${body.wasm_hash.slice(0, 8)}`,
+        snapshotAirgapped,
+      ),
     );
     const res = await stub.fetch("http://runner/internal/snapshots/capture", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ ...body, kind, instance_type: effectiveInstanceType }),
+      body: JSON.stringify({
+        ...body,
+        kind,
+        instance_type: effectiveInstanceType,
+        airgapped: snapshotAirgapped,
+      }),
     });
     if (!res.ok) {
       return c.json({ error: `snapshot capture failed: ${await res.text()}` }, 502);
@@ -7436,6 +7584,7 @@ app.post("/v1/test", async (c) => {
     user: identity.user,
     shardsRequested: shards.length,
     executionTier: tier1Meta ? "tier1-dynamic" : "tier2-container",
+    airgapped: parseAirgapped(body.airgapped),
   });
   publish({ type: "job:created", job: created });
 
@@ -7447,7 +7596,7 @@ app.post("/v1/test", async (c) => {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       jobId,
-      body,
+      body: { ...body, airgapped: parseAirgapped(body.airgapped) },
       shards,
       effectiveInstanceType,
       poolTag,
@@ -7633,6 +7782,7 @@ publicApp.get("/health", async (c) => {
     ok: true,
     mode: "github",
     version,
+    ...(c.env.SPOCK_CLOUD_COMMIT ? { commit: c.env.SPOCK_CLOUD_COMMIT } : {}),
     auth_required: true,
     authenticated: false,
   });
