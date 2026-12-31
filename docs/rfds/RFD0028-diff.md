@@ -161,10 +161,35 @@ typechecked, and explored identically to native `.spock` specs.
    temporal properties are evaluated on both sides. If a property with the same name passes on
    one side and fails on the other, `differs` is returned with a `property` witness.
 2. **Isomorphism (`identical`)**: When neither side is truncated, `spock_diff` first attempts an
-   $O(|V| + |E|)$ exact state-preserving bijection (when schemas match) and otherwise runs
-   1-WL color refinement with budgeted individualization-refinement backtracking on the rooted
-   directed transition systems. Every candidate bijection is independently verified before
-   returning `identical`.
+   $O(|V| + |E|)$ exact state-preserving bijection (when schemas match). Otherwise it borrows
+   forward adjacency directly from `ExploredGraph::successors`, builds a flat reverse CSR once
+   in $O(|V| + |E|)$, and runs:
+   - **Iterated interchangeable twin reduction**: collapses maximal false-twin and true-twin
+     modules into a labeled quotient graph (lifting any quotient bijection back arbitrarily
+     within matching classes).
+   - **Weakly connected component decomposition**: buckets components by sound structural
+     fingerprints and matches repeated components by isomorphism equivalence classes.
+   - **Incremental active-cell directed color refinement**: seeds colors with label, initial
+     flag, self-loop flag, out-degree, in-degree, BFS distance from initial states, and
+     iterative Tarjan SCC size, then refines on both outgoing and incoming neighbors via a
+     McKay/Hopcroft-style active-cell worklist ($O((|V| + |E|) \log |V|)$).
+   - **Iterative individualization-refinement with verified orbit pruning**: explores branches
+     on an explicit heap stack with trail rollback, discovering verified automorphisms
+     $\tau \in \mathrm{Aut}(H)$ that fix the current partial assignment range pointwise to
+     prune symmetric sibling candidates soundly and completely.
+   - **Mandatory linear-time verifier gate & checked budgets**: every claimed `Isomorphic`
+     bijection is independently verified in $O(|V| + |E|)$ time (`verify_bijection`) before
+     returning `identical`. Resource usage is bounded by `IsoBudget` (default `1_000_000`
+     states memory guard, `50_000` search nodes, `100_000_000` work units); budget exhaustion
+     yields `IsoResult::Unknown` and is explicitly distinguished in `notes` from mathematically
+     proven `NotIsomorphic`. The verifier, directed refinement invariance, twin automorphism
+     reindexing, and prefix-fixing orbit pruning soundness are formally proved in Lean 4
+     (`formal/TypedTLA/TypedTLA/GraphIso.lean`).
+
+   On truncated pairs, the optional isomorphic-prefix hint note is guarded to the $O(|V| + |E|)$
+   exact-state fast path on large graphs (falling back to a tightly budgeted renaming check
+   only for small prefixes $\le 4{,}096$ states) so truncation never burns full isomorphism
+   search.
 
    **Value-renaming consequence**: Because isomorphism allows renaming of both *fields and
    values*, an edit to a constant or guard can still yield `identical` whenever the two

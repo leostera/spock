@@ -80,11 +80,49 @@ The isomorphism bijection strictly forbids:
 - disagreeing on any shared named property (a shared property passing on one side and failing
   on the other always reports `differs`).
 
+### Isomorphism solver, orbit pruning, and budgets
+
+When both explored graphs are complete, `spock diff` proves or refutes transition-system
+isomorphism through a verified multi-stage pipeline (`spock_diff::isomorphism`):
+
+1. **Exact-state fast path (`O(|V| + |E|)`)**: when both sides share the exact same non-ghost
+   state schema, matches states directly by canonical valuation and verifies the bijection.
+2. **Interchangeable twin reduction**: iteratively collapses maximal false-twin (independent)
+   and true-twin (mutually adjacent) vertex modules into a labeled quotient graph, resolving
+   star graphs, complete bipartite graphs, and twin-heavy protocol states in linear time.
+3. **Weakly connected component decomposition**: partitions disconnected transition systems
+   into components, buckets them by sound structural fingerprints, and matches repeated
+   components via equivalence-class clustering.
+4. **Incremental active-cell directed color refinement**: initializes vertex colors from
+   isomorphism invariants (label, initial flag, self-loop flag, out-degree, in-degree, BFS
+   distance from initial states, and iterative Tarjan SCC size) and refines with a
+   McKay/Hopcroft-style active-cell worklist over both outgoing and incoming edges in
+   `O((|V| + |E|) log |V|)` time.
+5. **Iterative backtracking with verified automorphism orbit pruning**: branches on an explicit
+   heap stack (no recursion-depth stack overflow) with `O(|splits|)` trail rollback. When a
+   target candidate `w₁` fails, bounded self-automorphism probes on the target graph discover
+   automorphisms `τ ∈ Aut(H)` that are independently verified (`verify_bijection`) and checked
+   to fix the current partial assignment pointwise, pruning all sibling targets in `w₁`'s
+   verified orbit without losing completeness.
+6. **Mandatory linear-time bijection gate**: every claimed `Isomorphic` bijection (including
+   those lifted from twin quotients or component compositions) passes an independent
+   `O(|V| + |E|)` `verify_bijection` check before returning `identical`.
+
+All structural isomorphism phases share a checked `IsoBudget` (default: `1_000_000` states
+memory guard, `50_000` search nodes, `100_000_000` elementary refinement/probe work units).
+If a pathological graph exhausts the budget, `spock diff` returns `unknown` with an explicit
+`isomorphism undecided` note and never misreports the pair as non-isomorphic. The soundness
+of the bijection verifier, initial invariants, directed active-cell refinement, twin
+reindexing, and verified prefix-fixing orbit pruning is mechanized in Lean 4 in
+`formal/TypedTLA/TypedTLA/GraphIso.lean`.
+
 ### Raising `--max-states`: what it buys, what it costs
 
 `spock diff` defaults to `--max-states 100_000` per side so interactive runs and CI jobs stay
 bounded in time and memory. When a pair hits the cap and both sides have matching explored
-prefixes, `spock diff` keeps the verdict `unknown` (exit `15`) and adds a note such as:
+prefixes, `spock diff` keeps the verdict `unknown` (exit `15`) and checks the prefix via the
+`O(|V| + |E|)` exact-state fast path (or a tightly budgeted renaming check only for small
+prefixes `≤ 4_096` states) before adding a note such as:
 
 ```text
 explored prefixes (100000 states each) are isomorphic up to renaming; verdict stays unknown — raise --max-states to prove
