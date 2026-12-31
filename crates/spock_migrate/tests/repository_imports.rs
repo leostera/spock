@@ -114,3 +114,17 @@ fn a_repository_resolution_is_not_cached_as_a_complete_manifest() {
     assert!(missing.iter().any(|p| p.ends_with("spec/Lib.tla")), "{missing:?}");
     assert!(incomplete, "a repository-wide lookup cannot be a complete dependency manifest");
 }
+
+#[test]
+fn relative_entry_paths_resolve_from_the_repository_too() {
+    let repo = Repo::new("relative");
+    repo.write("lib/Lib.tla", LIB);
+    let app = repo.write("spec/App.tla", APP);
+    let cwd = std::env::current_dir().expect("current dir");
+    let depth = cwd.components().filter(|c| matches!(c, std::path::Component::Normal(_))).count();
+    let relative =
+        PathBuf::from("../".repeat(depth)).join(app.strip_prefix("/").expect("absolute temp path"));
+    let result = migrate_file(&relative, None, &MigrateOptions::default())
+        .expect("relative entry resolves repository module");
+    assert!(result.typecheck_errors.is_empty(), "{}", result.code);
+}

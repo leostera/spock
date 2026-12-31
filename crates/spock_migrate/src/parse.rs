@@ -1077,7 +1077,10 @@ fn resolve_in_repository(
     let Some(repository) = repository else {
         return Ok(None);
     };
-    let Some(parent) = local.parent() else {
+    let Ok(local_abs) = std::path::absolute(local) else {
+        return Ok(None);
+    };
+    let Some(parent) = local_abs.parent() else {
         return Ok(None);
     };
     if !parent.starts_with(repository) {
