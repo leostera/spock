@@ -599,6 +599,9 @@ struct Solver {
     signed_args: HashMap<String, HashSet<usize>>,
     /// Raw string arguments seen on the retry without string enums.
     string_args: HashMap<String, HashSet<usize>>,
+    /// Concrete command values can share a constructor argument with
+    /// structured entries and the no-value sentinel.
+    atom_args: HashMap<(String, usize), BTreeSet<String>>,
     /// Records inferred from literal expressions have no declared field domains.
     literal_structs: HashSet<String>,
     /// An unchecked TypeOK can suggest a record layout but cannot impose integer bounds.
@@ -630,6 +633,7 @@ impl Solver {
             pass: 0,
             signed_args: HashMap::new(),
             string_args: HashMap::new(),
+            atom_args: HashMap::new(),
             literal_structs: HashSet::new(),
             unchecked_record_hint: false,
             hinted_records: HashSet::new(),
@@ -2110,6 +2114,17 @@ fn infer_layout(
                 else {
                     continue;
                 };
+                let mut optional_sum = false;
+                if let Ty::Option(base) = param
+                    && matches!(**base, Ty::Struct(_))
+                    && let Some(atoms) = solver.atom_args.get(&(def.name.clone(), i))
+                    && atoms.len() == 1
+                    && let Some(atom) = atoms.first()
+                {
+                    **base =
+                        find_or_create_sum_type(base, &Ty::Atom(atom.clone()), "field", &mut env);
+                    optional_sum = true;
+                }
                 let mixed = solver.signed_args.get(&def.name).is_some_and(|args| args.contains(&i))
                     && solver.string_args.get(&def.name).is_some_and(|args| args.contains(&i));
                 if mixed && matches!(param, Ty::Int | Ty::Str) {
@@ -2119,7 +2134,10 @@ fn infer_layout(
                     .structs
                     .get_mut(record)
                     .and_then(|sd| sd.fields.iter_mut().find(|(key, _)| key == field))
-                    && ((mixed && matches!(param, Ty::Sum(_)) && matches!(slot, Ty::Int | Ty::Str))
+                    && (optional_sum
+                        || (mixed
+                            && matches!(param, Ty::Sum(_))
+                            && matches!(slot, Ty::Int | Ty::Str))
                         || matches!(param, Ty::Option(base) if **base==*slot))
                 {
                     *slot = param.clone();
@@ -5510,6 +5528,18 @@ fn infer_expr(
                                 }
                                 let rpt = solver.resolve(pt);
                                 let rat = solver.resolve(at);
+                                if !solver.string_enums
+                                    && let Ty::Atom(atom) = &rat
+                                    && defs.get(&eff_name).is_some_and(|d| {
+                                        matches!(d.body.kind, ExprKind::RecordLit(_))
+                                    })
+                                {
+                                    solver
+                                        .atom_args
+                                        .entry((eff_name.clone(), i))
+                                        .or_default()
+                                        .insert(atom.clone());
+                                }
                                 if !solver.string_enums && rat == Ty::Str {
                                     solver
                                         .string_args

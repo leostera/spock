@@ -7583,6 +7583,21 @@ impl<'a> Emitter<'a> {
                 let fq = self.env.format_ctor(sn, &ctor);
                 return format!("Some({fq} {{ val: {raw} }})");
             }
+        } else if let Some(Ty::Option(want)) = expected
+            && matches!(want.as_ref(), Ty::Struct(_))
+            && !matches!(
+                expr.kind,
+                ExprKind::If { .. } | ExprKind::Case { .. } | ExprKind::Let { .. }
+            )
+            && let Some(Ty::Option(got)) = self.guess_expr_ty(expr, scope)
+            && let Ty::Sum(sn) = got.as_ref()
+            && let Some((ctor, _)) = self.env.find_sum_variant(sn, want)
+        {
+            let fq = self.env.format_ctor(sn, &ctor);
+            let absent = missing_field_value(&Ty::Option(want.clone()));
+            return format!(
+                "(match {raw} {{ Some({fq} {{ val }}) => Some(val), None => None, _ => ({absent}) }})"
+            );
         } else if let Some(exp_ty) = expected
             && !matches!(exp_ty, Ty::Unknown(_) | Ty::Sum(_) | Ty::Option(_))
             && !matches!(expr.kind, ExprKind::If { .. } | ExprKind::Case { .. })
@@ -9156,11 +9171,10 @@ impl<'a> Emitter<'a> {
                             "(match {b} {{ Some(_opt_v) => _opt_v, None => (choose _opt_v: {tn} {{ false }}) }})"
                         );
                         bty = Some((**inner).clone());
-                    } else if let Ty::Sum(sn) = inner.as_ref()
-                        && inner.is_finite_type(self.env)
-                    {
+                    } else if matches!(inner.as_ref(), Ty::Sum(_)) {
+                        let missing = missing_field_value(inner);
                         b = format!(
-                            "(match {b} {{ Some(_opt_v) => _opt_v, None => (choose _opt_v: {sn} {{ false }}) }})"
+                            "(match {b} {{ Some(_opt_v) => _opt_v, None => ({missing}) }})"
                         );
                         bty = Some((**inner).clone());
                     }
