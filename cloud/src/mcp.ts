@@ -67,6 +67,8 @@ export interface McpHandlerDeps {
   readonly isAdmin?: boolean;
   readonly allowedRepos?: ReadonlySet<string>;
   readonly listRepos?: () => Promise<Array<Record<string, unknown>>>;
+  /** Optional live check for repos not present in the token's cached allowlist. */
+  readonly canAccessRepo?: (repo: string) => Promise<boolean>;
   readonly updateRepo?: (input: {
     repo: string;
     connected?: boolean;
@@ -886,7 +888,10 @@ export async function handleMcpRequest(request: Request, deps: McpHandlerDeps): 
         }
         const repo = typeof args.repo === "string" ? args.repo.trim() : "";
         if (!repo) return rpcOk(id, toolText({ error: "repo is required" }, true));
-        if (!repoAllowed(repo, deps.allowedRepos)) {
+        if (
+          !repoAllowed(repo, deps.allowedRepos) &&
+          !(deps.canAccessRepo ? await deps.canAccessRepo(repo) : false)
+        ) {
           return rpcOk(id, toolText({ error: `repository not accessible: ${repo}` }, true));
         }
         const out = await deps.updateRepo({

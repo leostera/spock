@@ -56,6 +56,7 @@ import {
 import {
   exchangeGithubOAuthCode,
   fetchGithubOAuthUser,
+  fetchGithubRepoCollaboratorPermission,
   fetchGithubUserMaintainedRepos,
   fetchPrFeedbackSnapshot,
   findRepoInstallationId,
@@ -692,6 +693,12 @@ async function reconcileContainerNetworkMode(
   return want;
 }
 
+/** True when Cloudflare's container runtime reports a stale/not-started container. */
+function isContainerNotStartedError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /has not been started|container is not running/i.test(msg);
+}
+
 // ---------------------------------------------------------------------------
 // Mechanical 2-Commit VerifierSandbox (ZERO secrets). Internet-enabled by
 // default so dependencies can be installed; `airgapped: true` => enableInternet: false.
@@ -741,14 +748,33 @@ export class VerifierSandbox extends DurableObject<Env> {
   private observeExit(): void {
     if (this.monitoring) return;
     const container = this.getContainer();
-    this.monitoring = container
+    const monitoring = container
       .monitor()
       .catch(() => undefined)
       .finally(() => {
-        this.monitoring = undefined;
-        this.authToken = undefined;
-        this.syncedHashes.clear();
+        if (this.monitoring === monitoring) {
+          this.monitoring = undefined;
+          this.authToken = undefined;
+          this.syncedHashes.clear();
+        }
       });
+    this.monitoring = monitoring;
+  }
+
+  /** Destroy a stale container and clear cached state so the next start is clean. */
+  private async resetContainer(): Promise<void> {
+    const container = this.getContainer();
+    await container.destroy().catch(() => undefined);
+    for (let i = 0; i < 25 && container.running; i++) {
+      await scheduler.wait(200);
+    }
+    const pendingMonitor = this.monitoring;
+    if (pendingMonitor) {
+      await Promise.race([pendingMonitor.catch(() => undefined), scheduler.wait(2000)]);
+    }
+    if (this.monitoring === pendingMonitor) this.monitoring = undefined;
+    this.authToken = undefined;
+    this.syncedHashes.clear();
   }
 
   private async ensureReady(instanceType?: string, airgapped?: boolean): Promise<Fetcher> {
@@ -780,61 +806,86 @@ export class VerifierSandbox extends DurableObject<Env> {
     requestedAirgapped: boolean | undefined,
   ): Promise<void> {
     const container = this.getContainer();
-    const airgapped = await reconcileContainerNetworkMode(
-      this.ctx.storage,
-      container,
-      requestedAirgapped,
-      () => this.syncedHashes.clear(),
-    );
     const image = container.images.verifier;
     if (!image) {
       throw new Error("container image 'verifier' is not configured in cloudflare.config.ts");
     }
     const imageKey = typeof image === "string" ? image : String(image);
-    const prevImage = await this.ctx.storage.get<string>("verifierImage").catch(() => undefined);
-    if (container.running && prevImage && prevImage !== imageKey) {
-      await container.destroy().catch(() => undefined);
-      for (let i = 0; i < 25 && container.running; i++) {
-        await scheduler.wait(200);
-      }
-      this.syncedHashes.clear();
-    }
-    if (!container.running) {
-      this.syncedHashes.clear();
-      const verifierToken = await this.rotateAuthToken();
-      await this.ctx.storage.put(CONTAINER_AIRGAPPED_KEY, airgapped);
-      container.start({
-        image,
-        instance: instanceType,
-        enableInternet: containerEnableInternet(airgapped),
-        env: {
-          PORT: String(CONTAINER_PORT),
-          RUNNER_ID: `verifier-${this.ctx.id.toString().slice(0, 12)}`,
-          SPOCK_VERIFIER_TOKEN: verifierToken,
-          ...containerNetworkEnv(airgapped),
-        },
-      });
-      await this.ctx.storage.put("verifierImage", imageKey).catch(() => undefined);
-    } else {
-      await this.getAuthToken();
-    }
-    this.observeExit();
-    await container.setInactivityTimeout(timeoutMs);
-
-    const port = container.getTcpPort(CONTAINER_PORT);
     let lastError: unknown;
-    for (let attempt = 0; attempt < 100; attempt++) {
-      try {
-        const response = await port.fetch("http://container/health", {
-          signal: AbortSignal.timeout(1000),
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const airgapped = await reconcileContainerNetworkMode(
+        this.ctx.storage,
+        container,
+        requestedAirgapped,
+        () => this.syncedHashes.clear(),
+      );
+      const prevImage = await this.ctx.storage.get<string>("verifierImage").catch(() => undefined);
+      if (container.running && prevImage && prevImage !== imageKey) {
+        await container.destroy().catch(() => undefined);
+        for (let i = 0; i < 25 && container.running; i++) {
+          await scheduler.wait(200);
+        }
+        this.syncedHashes.clear();
+      }
+      if (!container.running) {
+        this.syncedHashes.clear();
+        const verifierToken = await this.rotateAuthToken();
+        await this.ctx.storage.put(CONTAINER_AIRGAPPED_KEY, airgapped);
+        container.start({
+          image,
+          instance: instanceType,
+          enableInternet: containerEnableInternet(airgapped),
+          env: {
+            PORT: String(CONTAINER_PORT),
+            RUNNER_ID: `verifier-${this.ctx.id.toString().slice(0, 12)}`,
+            SPOCK_VERIFIER_TOKEN: verifierToken,
+            ...containerNetworkEnv(airgapped),
+          },
         });
-        await response.body?.cancel();
-        if (response.ok) return;
-        lastError = new Error(`verifier /health returned ${response.status}`);
+        await this.ctx.storage.put("verifierImage", imageKey).catch(() => undefined);
+      } else {
+        await this.getAuthToken();
+      }
+      this.observeExit();
+      try {
+        await container.setInactivityTimeout(timeoutMs);
       } catch (err) {
         lastError = err;
+        if (attempt === 0 && isContainerNotStartedError(err)) {
+          await this.resetContainer();
+          continue;
+        }
+        throw err;
       }
-      await scheduler.wait(200);
+
+      const port = container.getTcpPort(CONTAINER_PORT);
+      let healthError: unknown;
+      let staleContainer = false;
+      for (let healthAttempt = 0; healthAttempt < 100; healthAttempt++) {
+        try {
+          const response = await port.fetch("http://container/health", {
+            signal: AbortSignal.timeout(1000),
+          });
+          await response.body?.cancel();
+          if (response.ok) return;
+          healthError = new Error(`verifier /health returned ${response.status}`);
+        } catch (err) {
+          healthError = err;
+          if (isContainerNotStartedError(err)) {
+            staleContainer = true;
+            break;
+          }
+        }
+        await scheduler.wait(200);
+      }
+      lastError = healthError;
+      if (attempt === 0 && staleContainer) {
+        await this.resetContainer();
+        continue;
+      }
+      throw new Error(`VerifierSandbox container did not become ready on port ${CONTAINER_PORT}`, {
+        cause: lastError,
+      });
     }
     throw new Error(`VerifierSandbox container did not become ready on port ${CONTAINER_PORT}`, {
       cause: lastError,
@@ -911,15 +962,24 @@ export class VerifierSandbox extends DurableObject<Env> {
         instance_type?: string;
         airgapped?: unknown;
       };
-      const port = await this.ensureReady(parsed.instance_type, parseAirgapped(parsed.airgapped));
       const hashes = [parsed.repo_artifact_hash ?? ""];
       if (parsed.vendor_artifact_hash) hashes.push(parsed.vendor_artifact_hash);
-      await this.syncHashes(port, hashes);
-      return this.fetchInternal(port, url.pathname, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: rawBody,
-      });
+      const run = async (): Promise<Response> => {
+        const port = await this.ensureReady(parsed.instance_type, parseAirgapped(parsed.airgapped));
+        await this.syncHashes(port, hashes);
+        return this.fetchInternal(port, url.pathname, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: rawBody,
+        });
+      };
+      try {
+        return await run();
+      } catch (err) {
+        if (!isContainerNotStartedError(err)) throw err;
+        await this.resetContainer();
+        return await run();
+      }
     }
     return Response.json({ error: "not found" }, { status: 404 });
   }
@@ -3722,6 +3782,55 @@ async function mintPersonalToken(
   };
 }
 
+/**
+ * Effective repository allowlist for a device token: the token's minted repo
+ * snapshot plus any repo the token's user has connected since minting. This
+ * keeps MCP/REST access current when users add or connect new repositories
+ * without widening access to repos the user did not connect.
+ */
+async function resolveDeviceTokenAllowedRepos(
+  storage: SpockStorage,
+  rec: { readonly user: string; readonly allowedRepos?: readonly string[] },
+): Promise<{ list: string[]; set: Set<string> }> {
+  const list: string[] = [];
+  const seen = new Set<string>();
+  const add = (repo: string) => {
+    const trimmed = repo.trim();
+    const key = trimmed.toLowerCase();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    list.push(trimmed);
+  };
+  for (const repo of rec.allowedRepos ?? []) add(repo);
+  const connected = await storage.listConnectedRepos();
+  const login = rec.user.trim().toLowerCase();
+  for (const repo of connected) {
+    if (repo.connected && (repo.connectedBy ?? "").trim().toLowerCase() === login) {
+      add(repo.repo);
+    }
+  }
+  return { list, set: seen };
+}
+
+/** Live check for a repo the token user owns or maintains on GitHub. */
+async function deviceTokenCanAccessRepo(
+  env: Env,
+  rec: { readonly user: string },
+  repo: string,
+): Promise<boolean> {
+  const trimmed = repo.trim();
+  if (!GITHUB_REPO_RE.test(trimmed)) return false;
+  const owner = trimmed.split("/")[0]?.toLowerCase() ?? "";
+  if (owner && owner === rec.user.trim().toLowerCase()) return true;
+  try {
+    const { token } = await resolveGithubTokenForRepo(env, trimmed);
+    const permission = await fetchGithubRepoCollaboratorPermission(token, trimmed, rec.user);
+    return permission === "admin" || permission === "maintain";
+  } catch {
+    return false;
+  }
+}
+
 async function handlePublicMcpRequest(c: AppContext): Promise<Response> {
   const authHeader = c.req.header("authorization") ?? "";
   const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
@@ -3746,8 +3855,7 @@ async function handlePublicMcpRequest(c: AppContext): Promise<Response> {
       "WWW-Authenticate": `Bearer realm="spock-cloud", error="invalid_token", resource_metadata="${mcpResourceMetadataUrl(c.req.url)}"`,
     });
   }
-  const allowedList = Array.isArray(rec.allowedRepos) ? rec.allowedRepos : [];
-  const allowedSet = new Set(allowedList.map((r) => r.toLowerCase()));
+  const { list: allowedList, set: allowedSet } = await resolveDeviceTokenAllowedRepos(storage, rec);
   const publish = makePublisher(c.env, (p) => c.executionCtx.waitUntil(p));
   const ghUserId = typeof rec.githubUserId === "number" ? rec.githubUserId : 0;
   const mcpAccount =
@@ -3758,7 +3866,7 @@ async function handlePublicMcpRequest(c: AppContext): Promise<Response> {
     authMode: "device-token",
     scope: rec.scope ?? "user",
     ...(ghUserId > 0 ? { githubUserId: ghUserId } : {}),
-    ...(Array.isArray(rec.allowedRepos) ? { allowedRepos: rec.allowedRepos } : {}),
+    ...(allowedList.length > 0 ? { allowedRepos: allowedList } : {}),
     isAdmin: mcpAccount?.tier === "admin",
   };
   const mcpIsAdmin = isAdmin(mcpIdentity, c.env);
@@ -3772,6 +3880,7 @@ async function handlePublicMcpRequest(c: AppContext): Promise<Response> {
     scope: "user",
     isAdmin: mcpIsAdmin,
     allowedRepos: allowedSet,
+    canAccessRepo: (repo) => deviceTokenCanAccessRepo(c.env, rec, repo),
     listRepos: async () => {
       const [connected, settings] = await Promise.all([
         storage.listConnectedRepos(allowedSet),
@@ -3828,6 +3937,7 @@ async function handlePublicMcpRequest(c: AppContext): Promise<Response> {
         connectedBy: rec.user,
         updatedAt: Date.now(),
       });
+      allowedSet.add(saved.repo.toLowerCase());
       return { repo: saved };
     },
     scanRepo: async (repo, scanOpts) => {
@@ -7946,6 +8056,7 @@ publicApp.all("/v1/*", async (c) => {
     typeof tokenRec.githubUserId === "number"
       ? await storage.getUserAccount(tokenRec.githubUserId)
       : null;
+  const tokenAllowed = await resolveDeviceTokenAllowedRepos(storage, tokenRec);
   const callerIdentity: AuthIdentity = {
     authMode: "device-token",
     user: tokenRec.user,
@@ -7954,7 +8065,7 @@ publicApp.all("/v1/*", async (c) => {
     ...(typeof tokenRec.githubUserId === "number"
       ? { githubUserId: tokenRec.githubUserId }
       : {}),
-    ...(Array.isArray(tokenRec.allowedRepos) ? { allowedRepos: tokenRec.allowedRepos } : {}),
+    ...(tokenAllowed.list.length > 0 ? { allowedRepos: tokenAllowed.list } : {}),
     isAdmin: tokenAccount?.tier === "admin",
   };
   const callerIsAdmin = isAdmin(callerIdentity, c.env);
@@ -7967,7 +8078,7 @@ publicApp.all("/v1/*", async (c) => {
   // Everything not matched below fails closed with HTTP 403.
   const method = c.req.method.toUpperCase();
   const pathname = new URL(c.req.url).pathname;
-  const allowedRepos = new Set((tokenRec.allowedRepos ?? []).map((r) => r.toLowerCase()));
+  const allowedRepos = tokenAllowed.set;
 
   // 1. Artifact check & upload + inline check/prove
   if (

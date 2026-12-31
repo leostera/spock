@@ -7456,6 +7456,97 @@ test t {
     });
   });
 
+  it("R4-B-06b: VerifierSandbox restarts stale/not-started containers and recovers after idle exit", async () => {
+    await withWorkerModule(async (mod) => {
+      const { tables, storage } = makeStorageTables();
+      const fakeR2 = makeFakeR2();
+      const repoHash = "c".repeat(64);
+      await storage.putArtifact(repoHash, "repo-tar", "repo.tar.gz", new TextEncoder().encode("tar"));
+      const verifierStorage = new Map();
+      verifierStorage.set("containerAirgapped", false);
+      let running = true; // stale DO state: thinks container is running
+      let started = false; // but the container process is not actually started
+      let starts = 0;
+      const calls = [];
+      const monitorResolvers = [];
+      const port = {
+        async fetch(url) {
+          const u = new URL(String(url));
+          if (!started) throw new Error("The container has not been started");
+          if (u.pathname === "/health") return Response.json({ ok: true });
+          calls.push(u.pathname);
+          if (u.pathname === "/internal/artifacts/check") {
+            return Response.json({ present: [repoHash], missing: [] });
+          }
+          return Response.json({ verified: true });
+        },
+      };
+      const ctx = {
+        id: { toString: () => "verifier-do-stale" },
+        waitUntil() {},
+        storage: {
+          get: async (k) => verifierStorage.get(k),
+          put: async (k, v) => { verifierStorage.set(k, v); },
+        },
+        container: {
+          get running() { return running; },
+          images: { verifier: "verifier-img:v1" },
+          start(opts) {
+            starts += 1;
+            started = true;
+            running = true;
+            verifierStorage.set("startEnv", opts.env);
+          },
+          destroy: async () => {
+            running = false;
+            started = false;
+            for (const resolve of monitorResolvers.splice(0)) resolve();
+          },
+          setInactivityTimeout: async () => {
+            if (!started) throw new Error("The container has not been started");
+          },
+          monitor: () => new Promise((resolve) => monitorResolvers.push(resolve)),
+          getTcpPort: () => port,
+        },
+      };
+      const verifier = new mod.VerifierSandbox(ctx, { __tables: tables, SNAPSHOTS: fakeR2 });
+      const verify = () =>
+        verifier.fetch(
+          new Request("http://verifier/internal/verify", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ repo_artifact_hash: repoHash }),
+          }),
+        );
+
+      // Stale running=true while the container is actually stopped must destroy+restart once.
+      const res1 = await verify();
+      assert.equal(res1.status, 200);
+      assert.equal(starts, 1, "stale container must be restarted once");
+      assert.ok(calls.includes("/internal/verify"));
+
+      // Simulate idle exit: container stops and monitor resolves; next request must start again.
+      running = false;
+      started = false;
+      for (const resolve of monitorResolvers.splice(0)) resolve();
+      calls.length = 0;
+      const res2 = await verify();
+      assert.equal(res2.status, 200);
+      assert.equal(starts, 2, "idle-exited container must be restarted");
+      assert.ok(calls.includes("/internal/verify"));
+
+      // Stale running=true again after idle exit must also recover via destroy+start.
+      running = true;
+      started = false;
+      starts = 0;
+      calls.length = 0;
+      const res3 = await verify();
+      assert.equal(res3.status, 200);
+      assert.equal(starts, 1, "stale running flag after idle must be destroyed and restarted");
+      assert.ok(calls.includes("/internal/verify"));
+    });
+  });
+
   describe("Round-5 Control-Plane, Storage CAS, Diff Parity & Campaign regressions (R5-*)", () => {
     it("R5-A-01: verifier.ts and github_app.ts diff parsing parity (no double-strip, strict diff --git, rename/copy headers)", async () => {
       const { parseUnifiedDiff } = await import("../src/verifier.ts");

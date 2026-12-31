@@ -708,6 +708,93 @@ describe("operator/public REST and MCP admin gating for campaign starts", () => 
   });
 });
 
+describe("device token repo allowlist refresh", () => {
+  it("includes repos connected after token mint and allows connecting user-owned repos via MCP", async () => {
+    await withWorkerModule(async (mod) => {
+      const { tables, storage } = makeStorageTables();
+      const env = { __tables: tables, SPOCK_PUBLIC_PORTAL: "1" };
+      const token = "spock_mcp_allowlist_token";
+      await putDeviceToken(storage, token, {
+        user: "maintainer",
+        githubUserId: 501,
+        scope: "user",
+        allowedRepos: ["acme/repo"],
+      });
+      await storage.createFinding({
+        id: "finding-new-repo",
+        repo: "maintainer/new-repo",
+        baseSha: "b".repeat(40),
+        bugSlug: "new-repo-bug",
+        title: "New repo bug",
+        severity: "medium",
+        ecosystem: "rust",
+        visibility: "private",
+        status: "verified",
+        dedupKey: "dk-new-repo",
+        reproCmd: "cargo test",
+        reproFiles: ["tests/repro.rs"],
+        fixFiles: ["src/lib.rs"],
+        r2Prefix: "findings/finding-new-repo",
+        hasBundle: false,
+        user: "maintainer",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+
+      const mcpCall = async (name, args = {}) => {
+        const res = await mod.publicApp.fetch(
+          new Request("https://spock.cloud/mcp", {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${token}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 9,
+              method: "tools/call",
+              params: { name, arguments: args },
+            }),
+          }),
+          env,
+          fakeExecCtx,
+        );
+        const body = await res.json();
+        return { isError: body.result?.isError === true, payload: JSON.parse(body.result.content[0].text) };
+      };
+
+      // Repo minted after the token was issued is not in the frozen snapshot yet.
+      const before = await mcpCall("spock_cloud_repos_list", { query: "maintainer/new-repo" });
+      assert.equal(before.payload.count, 0);
+      const beforeFinding = await mcpCall("spock_cloud_finding_list", { repo: "maintainer/new-repo" });
+      assert.equal(beforeFinding.payload.count, 0);
+
+      // Owner can connect a new repo not present in the minted allowlist.
+      const connected = await mcpCall("spock_cloud_repo_connect", {
+        repo: "maintainer/new-repo",
+        connected: true,
+        trigger: "manual",
+      });
+      assert.equal(connected.isError, false, JSON.stringify(connected.payload));
+      assert.equal(connected.payload.repo.connected, true);
+      assert.equal(connected.payload.repo.connectedBy, "maintainer");
+
+      // Next request reflects the newly connected repo for repos_list, finding_list and repo ACLs.
+      const after = await mcpCall("spock_cloud_repos_list", { query: "maintainer/new-repo" });
+      assert.equal(after.payload.count, 1);
+      assert.equal(after.payload.repos[0].connected, true);
+      const afterFinding = await mcpCall("spock_cloud_finding_list", { repo: "maintainer/new-repo" });
+      assert.equal(afterFinding.payload.count, 1);
+      assert.equal(afterFinding.payload.findings[0].id, "finding-new-repo");
+
+      // Unrelated repos remain inaccessible (owner shortcut does not match; no GitHub token configured -> fail closed).
+      const denied = await mcpCall("spock_cloud_repo_connect", { repo: "someone/else" });
+      assert.equal(denied.isError, true);
+      assert.match(String(denied.payload.error), /repository not accessible/);
+    });
+  });
+});
+
 describe("admin gating for GitHub publishing and PR shepherd actions", () => {
   it("blocks non-admin publish/shepherd-poll on portal, public /v1 and MCP, and allows admins", async () => {
     await withWorkerModule(async (mod) => {

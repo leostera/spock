@@ -1093,6 +1093,26 @@ function normalizeLanguage(lang?: string | null): string {
  * organizations — combining `spock-for-github` App installations and direct maintained repos
  * (paginated up to 500 repos for multi-org users).
  */
+/** Return the effective permission a GitHub user has on `owner/repo` (admin/maintain/write/read/none). */
+export async function fetchGithubRepoCollaboratorPermission(
+  token: string,
+  repo: string,
+  login: string,
+  fetchImpl?: typeof fetch,
+): Promise<"admin" | "maintain" | "write" | "triage" | "read" | "none"> {
+  assertValidGithubRepo(repo);
+  const data = await ghFetch<{ permission?: string }>(
+    `https://api.github.com/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`,
+    token,
+    { fetchImpl },
+  );
+  const perm = String(data.permission ?? "none");
+  if (perm === "admin" || perm === "maintain" || perm === "write" || perm === "triage" || perm === "read") {
+    return perm;
+  }
+  return "none";
+}
+
 export async function fetchGithubUserMaintainedRepos(
   userAccessToken: string,
   fetchImpl?: typeof fetch,
