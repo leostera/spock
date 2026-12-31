@@ -23,7 +23,11 @@ fn every_model_of_every_spec_lowers() {
         for model in models(&file) {
             if let Err(e) = load(&path, &source, Some(&model)) {
                 let rendered = e.render(&path, &source);
-                if rendered.contains("leaves constant ") && rendered.contains(" unbound:") {
+                // Proof/symbolic models may leave abstract `type T;` and
+                // `const C: Ty;` declarations unbound (RFD0009).
+                let unbound = rendered.contains(" unbound:")
+                    && (rendered.contains("leaves type ") || rendered.contains("leaves constant "));
+                if unbound {
                     if let Err(abs_err) = load_abstract(&path, &source, Some(&model)) {
                         let msgs: Vec<String> =
                             abs_err.iter().map(|d| d.render(&path, &source)).collect();
