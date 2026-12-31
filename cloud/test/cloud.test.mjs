@@ -2474,6 +2474,67 @@ describe("Phase 2: CampaignAgentCore autonomous loop, AI binding, and hard budge
     assert.match(iter4Last.content, /read_file:src\/loop\.rs/);
   });
 
+  it("hard-caps repeated read_file of the same path at 3 and returns a redirect error", async () => {
+    const { CampaignAgentCore, MAX_FILE_READS_PER_CAMPAIGN } = await import("../src/campaign_agent.ts");
+    const store = makeAgentStorage();
+    let iter = 0;
+    let explored = 0;
+    const ai = {
+      async run() {
+        iter++;
+        if (iter <= 6) {
+          return {
+            choices: [{
+              message: {
+                content: "",
+                tool_calls: [{ id: `c_${iter}`, type: "function", function: { name: "read_file", arguments: JSON.stringify({ path: "src/big.rs", start_line: iter * 10, end_line: iter * 10 + 20 }) } }],
+              },
+            }],
+            usage: { prompt_tokens: 100, completion_tokens: 20 },
+          };
+        }
+        return {
+          choices: [{
+            message: {
+              content: "",
+              tool_calls: [{ id: `c_${iter}`, type: "function", function: { name: "finish_campaign", arguments: JSON.stringify({ summary: "done" }) } }],
+            },
+          }],
+          usage: { prompt_tokens: 100, completion_tokens: 20 },
+        };
+      },
+    };
+    const core = new CampaignAgentCore(
+      store,
+      ai,
+      {
+        explore: async () => { explored++; return { ok: true, content: "x = 1" }; },
+        runSpockCheck: async () => ({ ok: true, exit_code: 0, stdout: "", stderr: "", duration_ms: 1 }),
+        submitAndVerifyFinding: async () => ({ findingId: "f", verified: false, status: "rejected", verifierLogTail: "" }),
+        syncCampaignRecord: async () => undefined,
+      },
+      () => 1_700_000_000_000,
+    );
+    await core.start({
+      campaignId: "camp-readcap",
+      repo: "demo/repo",
+      baseSha: "a".repeat(40),
+      visibility: "public",
+      ecosystem: "rust",
+      repoArtifactHash: "a".repeat(64),
+      budgetUsd: 1.0,
+      durationMs: 600_000,
+    });
+    for (let i = 0; i < 6; i++) await core.step();
+    assert.equal(explored, MAX_FILE_READS_PER_CAMPAIGN);
+    const msgs = await store.get("messages");
+    const blocked = msgs.filter((m) => m.role === "tool" && m.name === "read_file" && /read_file blocked/.test(m.content));
+    assert.equal(blocked.length, 6 - MAX_FILE_READS_PER_CAMPAIGN);
+    assert.match(blocked[0].content, /use grep_repo/);
+    const logs = await core.getLogs(200, 0);
+    assert.ok(logs.some((l) => l.level === "warn" && /read_file blocked/.test(l.message)));
+  });
+
   it("does not count read-only shell inspection as a probe/modelsRun", async () => {
     const { CampaignAgentCore } = await import("../src/campaign_agent.ts");
     const store = makeAgentStorage();

@@ -323,6 +323,7 @@ export const DEFAULT_BUDGET_USD = 2.0;
 export const DEFAULT_DURATION_MS = 30 * 60 * 1000;
 export const DEFAULT_MAX_ITERATIONS = 40;
 export const MAX_TOOL_CALLS_PER_TURN = 8;
+export const MAX_FILE_READS_PER_CAMPAIGN = 3;
 const MAX_STORED_LOGS = 400;
 const MAX_HISTORY_MESSAGES = 36;
 const STEP_ALARM_DELAY_MS = 2_500;
@@ -786,6 +787,8 @@ export interface CampaignWorkingMemory {
   readonly budgetWarnedPct?: number;
   /** Exploration-only actions since the last active probe/check. */
   readonly actionsSinceProbe?: number;
+  /** Per-path read_file counts to hard-stop re-reading the same file. */
+  readonly readCounts?: Record<string, number>;
 }
 
 export function buildCampaignSystemPrompt(state: CampaignAgentState): string {
@@ -804,10 +807,11 @@ export function buildCampaignSystemPrompt(state: CampaignAgentState): string {
     ``,
     ...campaignSandboxPromptLines(state.airgapped === true),
     ``,
-    `GOAL & DEFINITION OF DONE:`,
-    `- Find real, verifiable bugs in this repository and prove them with evidence. Report ONLY via \`submit_finding\` after a probe demonstrates a divergence; never fabricate or pad findings.`,
+    `GOAL & DEFINITION OF DONE (v1 product: findings become GitHub issues/PRs on the target repo):`,
+    `- Find real, verifiable bugs and prove them with evidence. Report ONLY via \`submit_finding\` after a probe demonstrates a divergence; never fabricate or pad findings.`,
+    `- Every submitted finding must be high-signal and publishable: concrete bug with \`file:line\`, expected vs actual behavior, exact reproduction/evidence (command + observed output), and a minimal fix when you can verify it in the sandbox. Prefer one solid evidence-backed finding over volume; reject vague/speculative complaints, style/doc/lint nits, and busywork.`,
     `- Prefer breadth-then-depth: sweep several stateful modules/parsers/caches/queues before deep-diving any one. A campaign with zero findings is acceptable ONLY if you actually probed multiple modules and recorded why they held.`,
-    `- End with \`finish_campaign\` and a concise summary of modules audited, probes run, and findings submitted/verified.`,
+    `- No interactive human is watching: end with \`finish_campaign\` and a concise evidence-backed summary of modules audited, probes/commands run, findings submitted/verified, or why no finding was submitted.`,
     ``,
     `TOOLS & ENVIRONMENT:`,
     `- \`list_files\`, \`read_file\` (max 400 lines/call), and \`grep_repo\` inspect the pinned snapshot read-only. Prefer \`read_file\` with tight line ranges over shell \`sed\`/\`cat\`/\`grep\`.`,
@@ -820,7 +824,7 @@ export function buildCampaignSystemPrompt(state: CampaignAgentState): string {
     `METHOD & HARD ANTI-LOOP RULES (enforced):`,
     `1. Recon budget (iters 1-4): at most 6 \`list_files\`/\`read_file\`/\`grep_repo\` calls TOTAL. Read only core stateful modules; never read \`CHANGELOG*\`, \`LICENSE*\`, or \`docs/*\`.`,
     `2. Probe by iter 5: run at least one ACTIVE probe — a targeted test/check (prefer a fast module/crate test before a full workspace suite), \`run_spock_check\` on a real model/spec, or a scripted multi-seed/invariant/differential probe via \`run_sandbox_cmd\` (e.g. \`python3 -c\`/\`cargo test -p <crate>\`/\`pytest\`). If a probe fails to build/run, fix it and rerun immediately; do not switch back to reading.`,
-    `3. NEVER read the same file more than twice, and never read it twice in a row without running an active probe/check/test in between. NEVER repeat an identical or near-identical command (same \`sed\` range, same \`grep\`, same \`read_file\` window).`,
+    `3. NEVER read the same file more than 3 times total (and never re-read the same line range). Do not read the same file twice in a row without an active probe/check/test in between, and NEVER repeat an identical or near-identical command (same \`sed\` range, same \`grep\`, same \`read_file\` window).`,
     `4. At most 2 consecutive exploration-only calls (\`list_files\`, \`read_file\`, \`grep_repo\`, or shell \`cat\`/\`sed\`/\`grep\`/\`ls\`/\`wc\`). The next call MUST be an active probe.`,
     `5. Evidence loop: (a) write one concrete hypothesis, (b) run one probe that would falsify it, (c) record pass/fail/counterexample, (d) move on or minimize a failure. If 3 consecutive actions produce no new evidence, pivot to a different module.`,
     `6. Timebox each module to <=8 tool calls unless an active probe is yielding new evidence. Do not re-inspect the same function repeatedly; use grep for symbol locations, then one targeted read, then a probe.`,
@@ -835,8 +839,8 @@ export function buildCampaignSystemPrompt(state: CampaignAgentState): string {
     `QUALITY BAR & SUBMISSION:`,
     `- DEEP BUGS ONLY: multi-step state-machine interleavings, crash/restart/torn-state recovery, concurrency/reentrancy races, clock skew, protocol/smuggling/security flaws, cache/persistence divergence, silent data corruption. Reject lint/doc nitpicks and trivial input-validation complaints.`,
     `- When a probe reveals a genuine deep bug: minimize it to a crisp standalone native failing test. Commit 1 (\`repro_patch\`) touches ONLY test files, has ZERO Spock imports/mentions and ZERO \`.github/workflows/\` edits, and FAILS on base. Commit 2 (\`fix_patch\`) is a minimal, surgical, idiomatic fix touching ONLY non-test files disjoint from Commit 1, with ZERO Spock mentions, matching repo formatting/lint conventions.`,
-    `- Write a succinct \`report_md\` (bottom-line summary, exact interleaving/counterexample, minimal-fix rationale, exact native reproduction command). If linking Spock, ALWAYS link \`https://github.com/leostera/spock\`.`,
-    `- Call \`submit_finding\` with both patches, \`repro_cmd\`, upstream \`suite_cmd\`, and \`lint_cmd\` if available. VerifierSandbox mechanically checks Gate 1 (FAIL) -> Gate 2 (PASS) -> Gate 3 (suite PASS) -> Gate 4 (lint PASS) -> Gate 5 (optional DST PASS).`,
+    `- Write a succinct \`report_md\` with bottom-line summary, \`file:line\` root cause, expected vs actual behavior, exact interleaving/counterexample, evidence command + output, minimal-fix rationale, and exact native reproduction command. If linking Spock, ALWAYS link \`https://github.com/leostera/spock\`.`,
+    `- Call \`submit_finding\` with both patches, \`repro_cmd\`, upstream \`suite_cmd\`, and \`lint_cmd\` if available. VerifierSandbox mechanically checks Gate 1 (FAIL) -> Gate 2 (PASS) -> Gate 3 (suite PASS) -> Gate 4 (lint PASS) -> Gate 5 (optional DST PASS), then the finding can be published as an issue or PR.`,
     `- Never fabricate bugs, and NEVER call \`finish_campaign\` before running concrete active probes.`,
     ...(state.notes ? [``, `CAMPAIGN FOCUS NOTES: ${state.notes}`] : []),
   ].join("\n");
@@ -995,7 +999,7 @@ export function compactMessages(
   const summaryText = [
     `[WORKING MEMORY — ${dropped} earlier turns compacted]`,
     ...memParts,
-    `Continue actively running DST/differential probes and avoid re-reading files listed above.`,
+    `Older tool outputs were truncated; use \`grep_repo\` for specific symbols instead of re-reading whole files. Continue actively running probes/checks and avoid re-reading files listed above.`,
   ].join("\n");
 
   // Merge the working memory into head[1] (when it's a user message) and coalesce any consecutive
@@ -1307,6 +1311,7 @@ export class CampaignAgentCore {
       commandsRun: [],
       recentActions: [],
       actionsSinceProbe: 0,
+      readCounts: {},
     } satisfies CampaignWorkingMemory);
     await this.storage.put("rateLimitCount", 0);
     this.configureArchive(state);
@@ -1511,6 +1516,7 @@ export class CampaignAgentCore {
         ? { budgetWarnedPct: storedMemory.budgetWarnedPct }
         : {}),
       actionsSinceProbe: storedMemory?.actionsSinceProbe ?? 0,
+      readCounts: { ...(storedMemory?.readCounts ?? {}) },
     };
     const messages = compactMessages(
       (await this.storage.get<CampaignAgentMessage[]>("messages")) ?? [],
@@ -1820,6 +1826,7 @@ export class CampaignAgentCore {
     const filesRead = [...memory.filesRead];
     const commandsRun = [...memory.commandsRun];
     const recentActions = [...(guardrailMemory.recentActions ?? [])];
+    const readCounts: Record<string, number> = { ...(guardrailMemory.readCounts ?? {}) };
     let probesRun = memory.probesRun;
     let actionsSinceProbe = guardrailMemory.actionsSinceProbe ?? 0;
     const recordAction = (action: string, isProbe: boolean): void => {
@@ -1907,24 +1914,37 @@ export class CampaignAgentCore {
           if (readPath && !filesRead.includes(readPath)) {
             filesRead.push(readPath);
           }
-          await this.appendLog(
-            state.campaignId,
-            "tool",
-            `read_file(${readPath}:${args.start_line ?? 1}-${args.end_line ?? ""})`,
-          );
-          toolResult = await this.tools.explore({
-            repo: state.repo,
-            baseSha: state.baseSha,
-            repoArtifactHash: state.repoArtifactHash,
-            vendorArtifactHash: state.vendorArtifactHash,
-            nodeOwnerKey: state.nodeOwnerKey,
-            nodeId: state.nodeId,
-            airgapped: state.airgapped === true,
-            action: "read_file",
-            path: readPath,
-            start_line: typeof args.start_line === "number" ? args.start_line : undefined,
-            end_line: typeof args.end_line === "number" ? args.end_line : undefined,
-          });
+          const priorReads = readCounts[readPath] ?? 0;
+          if (readPath && priorReads >= MAX_FILE_READS_PER_CAMPAIGN) {
+            await this.appendLog(
+              state.campaignId,
+              "warn",
+              `read_file blocked (${readPath} already read ${priorReads}x); run a probe or grep instead.`,
+            );
+            toolResult = {
+              error: `read_file blocked: ${readPath} already read ${priorReads} times. Do not re-read files; use grep_repo to locate a specific symbol or run an active probe via run_sandbox_cmd/run_spock_check.`,
+            };
+          } else {
+            if (readPath) readCounts[readPath] = priorReads + 1;
+            await this.appendLog(
+              state.campaignId,
+              "tool",
+              `read_file(${readPath}:${args.start_line ?? 1}-${args.end_line ?? ""})`,
+            );
+            toolResult = await this.tools.explore({
+              repo: state.repo,
+              baseSha: state.baseSha,
+              repoArtifactHash: state.repoArtifactHash,
+              vendorArtifactHash: state.vendorArtifactHash,
+              nodeOwnerKey: state.nodeOwnerKey,
+              nodeId: state.nodeId,
+              airgapped: state.airgapped === true,
+              action: "read_file",
+              path: readPath,
+              start_line: typeof args.start_line === "number" ? args.start_line : undefined,
+              end_line: typeof args.end_line === "number" ? args.end_line : undefined,
+            });
+          }
         } else if (tc.name === "grep_repo") {
           recordAction(
             `grep_repo:${String(args.query ?? "").trim().toLowerCase().slice(0, 80)}:${String(args.path_prefix ?? "")}`,
@@ -2180,6 +2200,7 @@ export class CampaignAgentCore {
       commandsRun: commandsRun.slice(-24),
       recentActions: recentActions.slice(-64),
       actionsSinceProbe,
+      readCounts,
       ...(guardrailMemory.lastGuardrailIteration !== undefined
         ? { lastGuardrailIteration: guardrailMemory.lastGuardrailIteration }
         : {}),

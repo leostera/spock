@@ -319,7 +319,7 @@ describe("network policy: campaign agent prompt, tools, and executor", () => {
     assert.match(prompt, /GOAL & DEFINITION OF DONE/);
     assert.match(prompt, /Recon budget \(iters 1-4\): at most 6/);
     assert.match(prompt, /Probe by iter 5/);
-    assert.match(prompt, /NEVER read the same file more than twice/);
+    assert.match(prompt, /NEVER read the same file more than 3 times total/);
     assert.match(prompt, /NEVER repeat an identical or near-identical command/);
     assert.match(prompt, /At most 2 consecutive exploration-only calls/);
     assert.match(prompt, /Breadth first/);
@@ -333,6 +333,11 @@ describe("network policy: campaign agent prompt, tools, and executor", () => {
     assert.match(prompt, /fast module\/crate test before a full workspace suite/);
     assert.match(prompt, /ANTI-LOOP/);
     assert.match(prompt, /DEEP BUGS ONLY/);
+    assert.match(prompt, /file:line/);
+    assert.match(prompt, /expected vs actual behavior/);
+    assert.match(prompt, /evidence command \+ output/);
+    assert.match(prompt, /No interactive human is watching/);
+    assert.match(prompt, /publishable/);
   });
 
   it("classifies active probes distinctly from read-only shell exploration", () => {
