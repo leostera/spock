@@ -30,10 +30,8 @@ fn distinct_absences_cannot_mask_an_invariant_violation() {
                     .unwrap();
             assert!(r.typecheck_errors.is_empty(), "{:?}\n{}", r.typecheck_errors, r.code);
             let program = spock_types::load("sentinels.spock", &r.code, None).unwrap();
-            let report = check(
-                &program,
-                &Options { workers: 1, max_memory_bytes: Some(200000000), ..Options::exact() },
-            );
+            let report =
+                check(&program, &Options { workers: 1, max_distinct: Some(8), ..Options::exact() });
             assert!(
                 matches!(report.outcome, Outcome::InvariantViolated { .. }),
                 "{:?}\n{}",
@@ -79,10 +77,8 @@ fn an_unused_declaration_does_not_prevent_a_single_absence() {
             .unwrap();
         assert!(r.typecheck_errors.is_empty(), "{:?}", r.typecheck_errors);
         let program = spock_types::load("sentinels.spock", &r.code, None).unwrap();
-        let report = check(
-            &program,
-            &Options { workers: 1, max_memory_bytes: Some(200000000), ..Options::exact() },
-        );
+        let report =
+            check(&program, &Options { workers: 1, max_distinct: Some(8), ..Options::exact() });
         assert_eq!(report.outcome, Outcome::Ok);
         assert!(report.unchecked.is_empty());
         assert_eq!((report.distinct, report.generated), (3, 6));

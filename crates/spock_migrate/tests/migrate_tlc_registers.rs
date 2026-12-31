@@ -42,10 +42,7 @@ fn check_model(src: &str, fails: bool) {
             .unwrap();
         assert!(r.typecheck_errors.is_empty(), "{:?}\n{}", r.typecheck_errors, r.code);
         let p = spock_types::load("control.spock", &r.code, None).unwrap();
-        let report = check(
-            &p,
-            &Options { workers: 1, max_memory_bytes: Some(200000000), ..Options::exact() },
-        );
+        let report = check(&p, &Options { workers: 1, max_distinct: Some(8), ..Options::exact() });
         assert!(report.unchecked.is_empty());
         if fails {
             assert!(

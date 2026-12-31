@@ -17,10 +17,8 @@ fn outcome(model: &str, optimize: bool) -> Result<Outcome, Vec<String>> {
         return Err(r.typecheck_errors);
     }
     let program = spock_types::load("lengths.spock", &r.code, None).unwrap();
-    let report = check(
-        &program,
-        &Options { workers: 1, max_memory_bytes: Some(200000000), ..Options::exact() },
-    );
+    let report =
+        check(&program, &Options { workers: 1, max_distinct: Some(8), ..Options::exact() });
     assert!(report.unchecked.is_empty());
     Ok(report.outcome)
 }

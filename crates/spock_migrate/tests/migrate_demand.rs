@@ -27,10 +27,7 @@ fn verify_source(template: &str, rhs: &str, domain: &str, error: bool) {
             .unwrap();
         assert!(r.typecheck_errors.is_empty(), "{:?}\n{}", r.typecheck_errors, r.code);
         let p = spock_types::load("demand.spock", &r.code, None).unwrap();
-        let report = check(
-            &p,
-            &Options { workers: 1, max_memory_bytes: Some(256 * 1024 * 1024), ..Options::exact() },
-        );
+        let report = check(&p, &Options { workers: 1, max_distinct: Some(8), ..Options::exact() });
         assert!(report.unchecked.is_empty());
         if error {
             assert!(matches!(report.outcome, Outcome::Error { .. }), "{}", r.code);
@@ -94,10 +91,7 @@ Next == {next_body}
             r.code
         );
         let p = spock_types::load("assert_demand.spock", &r.code, None).unwrap();
-        let report = check(
-            &p,
-            &Options { workers: 1, max_memory_bytes: Some(256 * 1024 * 1024), ..Options::exact() },
-        );
+        let report = check(&p, &Options { workers: 1, max_distinct: Some(8), ..Options::exact() });
         assert!(report.unchecked.is_empty());
         if expect_error {
             assert!(

@@ -15,10 +15,7 @@ fn check_case(next: &str, expected: Option<(u64, u64)>) {
                 .unwrap();
         let p = spock_types::load("case.spock", &result.code, None)
             .unwrap_or_else(|e| panic!("{e:?}\n{}", result.code));
-        let report = check(
-            &p,
-            &Options { workers: 1, max_memory_bytes: Some(200000000), ..Options::exact() },
-        );
+        let report = check(&p, &Options { workers: 1, max_distinct: Some(8), ..Options::exact() });
         assert!(report.unchecked.is_empty());
         let outcome = report.outcome;
         let ok = match expected {
@@ -127,10 +124,8 @@ Prop == WF_x(Act)
                 migrate_str(&src, Some(cfg), &MigrateOptions { optimize, ..Default::default() })
                     .unwrap();
             let p = spock_types::load("case.spock", &result.code, None).unwrap();
-            let report = check(
-                &p,
-                &Options { workers: 1, max_memory_bytes: Some(200000000), ..Options::exact() },
-            );
+            let report =
+                check(&p, &Options { workers: 1, max_distinct: Some(8), ..Options::exact() });
             if matches!(expected, Expected::Error) {
                 assert!(
                     matches!(&report.outcome, Outcome::Error { message, .. } if message.contains("choose found no element"))
