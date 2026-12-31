@@ -9,8 +9,11 @@ VARIABLE i
 Init == i = 1
 Next == i' = IF i = 1 THEN 2 ELSE i
 Fields == DOMAIN [myField |-> i, Other |-> TRUE]
-Good == Fields = {"myField", "Other"}
+Good == /\ Fields = {"myField", "Other"}
+        /\ DOMAIN [Other |-> {}, myField |-> <<>>] = {"myField", "Other"}
+        /\ DOMAIN [myField |-> i, Other |-> {}] = {"myField", "Other"}
 Bad == i = 1 \/ "my_field" \in Fields
+EmptyFail == "myField" \in DOMAIN [myField |-> <<1>>[i], Other |-> {}]
 Fail == "myField" \in DOMAIN [myField |-> <<1>>[i], Other |-> FALSE]
 ===="#;
     for optimize in [true, false] {
@@ -29,5 +32,6 @@ Fail == "myField" \in DOMAIN [myField |-> <<1>>[i], Other |-> FALSE]
         assert_eq!(run("Good"), Outcome::Ok);
         assert!(matches!(run("Bad"), Outcome::InvariantViolated { trace, .. } if trace.len() == 2));
         assert!(matches!(run("Fail"), Outcome::Error { .. }));
+        assert!(matches!(run("EmptyFail"), Outcome::Error { .. }));
     }
 }

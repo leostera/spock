@@ -102,6 +102,12 @@ impl Expander<'_> {
 
     fn rewrite(&mut self, expr: &Expr, depth: usize) -> Expr {
         let expr = map_expr_children_mut(expr, &mut |child| self.walk(child, depth));
+        if let ExprKind::Prefix(PrefixOp::Domain, record) = &expr.kind
+            && let ExprKind::RecordLit(fields) = &record.kind
+            && let Some(keys) = empty_field_domain(fields, expr.span)
+        {
+            return keys;
+        }
         if self.builtin_numbers
             && !self.bound.iter().any(|(n, _)| matches!(n.as_str(), "Nat" | "Int"))
             && let ExprKind::Infix(op @ (InfixOp::In | InfixOp::NotIn), value, set) = &expr.kind
@@ -481,6 +487,27 @@ impl Expander<'_> {
             _ => unchanged(),
         }
     }
+}
+
+// DOMAIN needs field names but cannot constrain the item type of a
+// literal empty collection. Evaluate all other fields in source order
+// before projecting the original, case-sensitive keys.
+fn empty_field_domain(fields: &[(String, Expr)], span: Span) -> Option<Expr> {
+    let mut values:Vec<_>=fields.iter()
+        .filter(|(_,v)| !matches!(&v.kind, ExprKind::SetLit(items)|ExprKind::TupleLit(items) if items.is_empty()))
+        .map(|(_,v)|v.clone()).collect();
+    if values.len() == fields.len() {
+        return None;
+    }
+    let keys = fields.iter().map(|(n, _)| Expr::new(ExprKind::Str(n.clone()), span)).collect();
+    let keys = Expr::new(ExprKind::SetLit(keys), span);
+    if values.is_empty() {
+        return Some(keys);
+    }
+    values.push(keys);
+    let index = Expr::new(ExprKind::Int(values.len() as i64), span);
+    let base = Box::new(Expr::new(ExprKind::TupleLit(values), span));
+    Some(Expr::new(ExprKind::FuncApply { base, args: vec![index] }, span))
 }
 
 fn infix(op: InfixOp, a: &Expr, b: &Expr) -> Expr {
