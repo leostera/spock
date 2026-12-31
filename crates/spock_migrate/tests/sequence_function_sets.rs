@@ -128,3 +128,49 @@ Demand == <<1,1 \div x>> \in [1..1 -> 1..2]
         );
     }
 }
+
+#[test]
+fn infinite_functions_check_keys_without_forcing_their_bodies() {
+    let source = r#"---- MODULE Functions ----
+EXTENDS Integers, FiniteSets
+VARIABLE x
+Init == x = 0
+Next == x' = 1-x
+F[i \in Int] == 1 \div x
+Space == [1..2 -> Nat]
+Exact == /\ 5 \in DOMAIN F
+         /\ <<0,-1>> \in [1..2 -> Int]
+         /\ {1,2,3} \in DOMAIN [T \in SUBSET Int |-> T \union {1}]
+         /\ <<1,2>> \in Space
+         /\ <<1,-1>> \notin Space
+         /\ <<1,2,3>> \notin Space
+         /\ [k \in {"a"} |-> k] \notin Space
+         /\ [k |-> 1] \notin Space
+Bad == <<1,0-x>> \in Space
+Keys == 3 \notin DOMAIN [j \in Int |-> 1 \div x] \/ x > 0
+Fails == <<1,1 \div x,3>> \notin Space
+Demand == (1 \div x) \in DOMAIN F
+NumbersFail == <<1,1 \div x>> \in [1..2 -> Int]
+===="#;
+    verify(source, "Exact", |o| matches!(o, Outcome::Ok), 2);
+    verify(
+        source,
+        "Bad",
+        |o| matches!(o, Outcome::InvariantViolated {trace,..} if trace.len()==2),
+        2,
+    );
+    verify(
+        source,
+        "Keys",
+        |o| matches!(o, Outcome::InvariantViolated {trace,..} if trace.len()==1),
+        1,
+    );
+    for name in ["Fails", "Demand", "NumbersFail"] {
+        verify(
+            source,
+            name,
+            |o| matches!(o,Outcome::Error{message,..} if message.contains("division by zero")),
+            1,
+        );
+    }
+}

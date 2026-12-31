@@ -2622,22 +2622,31 @@ impl<'a> Emitter<'a> {
                 Some(Ty::Seq(_)) if lhs_str == "[]" => Some(0),
                 _ => None,
             }
-            && !self.is_structural_set_rhs(codomain, None, depth + 1)
+            && (matches!(codomain.kind, ExprKind::NatSet | ExprKind::IntSet)
+                && self.known_empty_set(codomain) == Some(false)
+                || !self.is_structural_set_rhs(codomain, None, depth + 1))
         {
             let tuple = fresh_local_name("_tuple", scope);
             let keys = fresh_local_name("_keys", scope);
             let values = fresh_local_name("_values", scope);
             let dom = self.emit_set_value(domain, scope);
-            let cod = self.emit_set_value(codomain, scope);
             let mut check = String::from("({ ");
             if len > 0 {
                 check.push_str(&format!("let {tuple} = {lhs_str}; "));
             }
-            check.push_str(&format!(
-                "let {keys} = {dom}; let {values} = {cod}; {keys} == (1..={len})"
-            ));
+            check.push_str(&format!("let {keys} = {dom}; "));
+            if !matches!(codomain.kind, ExprKind::NatSet | ExprKind::IntSet) {
+                let cod = self.emit_set_value(codomain, scope);
+                check.push_str(&format!("let {values} = {cod}; "));
+            }
+            check.push_str(&format!("{keys} == (1..={len})"));
             for i in 0..len {
-                check.push_str(&format!(" && ({tuple}.{i} in {values})"));
+                let test = match codomain.kind {
+                    ExprKind::NatSet => format!("{tuple}.{i} >= 0"),
+                    ExprKind::IntSet => format!("{tuple}.{i} >= 0 || {tuple}.{i} < 0"),
+                    _ => format!("{tuple}.{i} in {values}"),
+                };
+                check.push_str(&format!(" && ({test})"));
             }
             check.push_str(" })");
             return check;

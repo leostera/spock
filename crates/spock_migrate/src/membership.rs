@@ -68,7 +68,10 @@ pub(crate) fn expand_record_membership(module: &mut TlaModule, cfg: &TlcConfig) 
             defs.insert(assignment.name.clone(), def);
         }
     }
-    let mut expander = Expander { defs, bound: Vec::new(), variables: &module.variables };
+    let builtin_numbers =
+        cfg.constants.is_empty() && !["Int", "Nat"].iter().any(|n| defs.contains_key(*n));
+    let mut expander =
+        Expander { defs, bound: Vec::new(), variables: &module.variables, builtin_numbers };
     for def in &mut module.defs {
         expander.bound = def.params.iter().map(|p| (p.name.clone(), p.arity == 0)).collect();
         def.body = expander.walk(&def.body, 0);
@@ -85,6 +88,7 @@ struct Expander<'a> {
     // LET operator may still fault when expanded, even with zero args.
     bound: Vec<(String, bool)>,
     variables: &'a [String],
+    builtin_numbers: bool,
 }
 
 impl Expander<'_> {
@@ -98,6 +102,17 @@ impl Expander<'_> {
 
     fn rewrite(&mut self, expr: &Expr, depth: usize) -> Expr {
         let expr = map_expr_children_mut(expr, &mut |child| self.walk(child, depth));
+        if self.builtin_numbers
+            && !self.bound.iter().any(|(n, _)| matches!(n.as_str(), "Nat" | "Int"))
+            && let ExprKind::Infix(op @ (InfixOp::In | InfixOp::NotIn), value, set) = &expr.kind
+            && let Some(test) = self.function_space(value, set)
+        {
+            return if matches!(op, InfixOp::NotIn) {
+                Expr::new(ExprKind::Prefix(PrefixOp::Not, Box::new(test)), expr.span)
+            } else {
+                test
+            };
+        }
         // Literal domains let plain string fields stay strings. Computed
         // domains use the same exact named sets as ordinary membership.
         if depth > 0
@@ -146,6 +161,69 @@ impl Expander<'_> {
             }
             None => expr,
         }
+    }
+
+    // An infinite function or function space cannot be built to test
+    // membership. Unfold only the exact named value used in this test.
+    fn function_space(&self, value: &Expr, set: &Expr) -> Option<Expr> {
+        let resolve = |name: &str| {
+            let d = self.defs.get(name)?;
+            (d.params.is_empty() && !self.bound.iter().any(|(n, _)| n == name)).then_some(&d.body)
+        };
+        if let ExprKind::Prefix(PrefixOp::Domain, f) = &set.kind {
+            let function = match &f.kind {
+                ExprKind::Ident(name) => resolve(name)?,
+                _ => f.as_ref(),
+            };
+            let ExprKind::FuncLit { bounds, .. } = &function.kind else { return None };
+            let [bound] = bounds.as_slice() else { return None };
+            let [BoundPat::Ident(_)] = bound.pats.as_slice() else { return None };
+            return match &bound.domain.kind {
+                ExprKind::IntSet | ExprKind::NatSet => {
+                    Some(infix(InfixOp::In, value, &bound.domain))
+                }
+                ExprKind::Prefix(PrefixOp::Powerset, base)
+                    if matches!(base.kind, ExprKind::IntSet | ExprKind::NatSet) =>
+                {
+                    Some(infix(InfixOp::SubsetEq, value, base))
+                }
+                _ => None,
+            };
+        }
+        let family = match &set.kind {
+            ExprKind::Ident(name) => resolve(name)?,
+            _ => set,
+        };
+        let ExprKind::FuncSet { domain, codomain } = &family.kind else { return None };
+        if !matches!(codomain.kind, ExprKind::NatSet | ExprKind::IntSet) {
+            return None;
+        }
+        let required = literal_range_len(domain)? as usize;
+        // Distinct keys cannot outnumber the literals in a constructor.
+        // Check only total constructors so no demanded value is lost.
+        let upper = match &value.kind {
+            ExprKind::RecordLit(fields)
+                if fields.iter().all(|(_, v)| {
+                    matches!(v.kind, ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bool(_))
+                }) =>
+            {
+                Some(fields.len())
+            }
+            ExprKind::FuncLit { bounds, body }
+                if let [bound] = bounds.as_slice()
+                    && let [BoundPat::Ident(i)] = bound.pats.as_slice()
+                    && let ExprKind::SetLit(keys) = &bound.domain.kind
+                    && keys.iter().all(|k| matches!(k.kind, ExprKind::Str(_)))
+                    && matches!(&body.kind, ExprKind::Ident(n) if n == i) =>
+            {
+                Some(keys.len())
+            }
+            _ => None,
+        };
+        if upper.is_some_and(|n| n < required) {
+            return Some(Expr::new(ExprKind::Bool(false), value.span));
+        }
+        matches!(set.kind, ExprKind::Ident(_)).then(|| infix(InfixOp::In, value, family))
     }
 
     // Avoid replacing eager record construction by short-circuiting field
