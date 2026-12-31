@@ -75,6 +75,13 @@ enum Bind {
     },
 }
 
+/// Prepared map target for key-presence probes without materializing `m.keys()`.
+#[derive(Clone, Copy)]
+enum MapProbe {
+    Slot { src: Src, field: u32 },
+    Register(Reg),
+}
+
 /// A projection whose inputs are already in registers. Only reads of immutable
 /// values qualify, never the slots of a successor under construction.
 #[derive(Clone, Copy, PartialEq)]
@@ -2867,6 +2874,29 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         self.code.layout.fields[i as usize].keys.map(|_| (src, i))
     }
 
+    /// Prepares a map expression once for repeated key-presence probes (slotted field via
+    /// `HasSlot`, or evaluated register via `HasKey`), preserving exact evaluation order.
+    fn prepare_map_probe(&mut self, map: &Expr, scope: &mut Scope) -> R<MapProbe> {
+        if let Some((src, field)) = self.map_field_of(map, scope) {
+            Ok(MapProbe::Slot { src, field })
+        } else {
+            Ok(MapProbe::Register(self.expr(map, scope)?))
+        }
+    }
+
+    /// Probes whether `key` is present in a prepared [`MapProbe`].
+    fn emit_map_has_key(&mut self, probe: MapProbe, key: Reg) -> Reg {
+        match probe {
+            MapProbe::Slot { src, field } => {
+                let dst = self.reg();
+                self.read(src, field);
+                self.emit(Inst::HasSlot { dst, src, field, key });
+                dst
+            }
+            MapProbe::Register(map) => self.op2(Op2::HasKey, map, key),
+        }
+    }
+
     // Expressions.
 
     /// What a `let` or an argument binds: a state or a state field stays unbuilt if it is one.
@@ -3736,20 +3766,9 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             let dst = self.fresh(Word::bool(true));
             let end = self.label();
             if let ExprKind::Builtin(Builtin::Keys, key_args) = &b.kind {
-                let map_slot = self.map_field_of(&key_args[0], scope);
-                let map_reg =
-                    if map_slot.is_none() { Some(self.expr(&key_args[0], scope)?) } else { None };
+                let probe = self.prepare_map_probe(&key_args[0], scope)?;
                 for item_r in item_regs {
-                    let hit = if let Some((src, field)) = map_slot {
-                        let r = self.reg();
-                        self.read(src, field);
-                        self.emit(Inst::HasSlot { dst: r, src, field, key: item_r });
-                        r
-                    } else if let Some(m) = map_reg {
-                        self.op2(Op2::HasKey, m, item_r)
-                    } else {
-                        unreachable!()
-                    };
+                    let hit = self.emit_map_has_key(probe, item_r);
                     let ok = self.label();
                     self.emit(Inst::Test { cond: hit, when: true, to: ok });
                     self.emit(Inst::Const { dst, w: Word::bool(false) });
@@ -4000,9 +4019,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         // `a <= m.keys()` -> `all x in a { m.contains_key(x) }`.
         if let ExprKind::Builtin(Builtin::Keys, key_args) = &b.kind {
             let a_reg = self.expr(a, scope)?;
-            let map_slot = self.map_field_of(&key_args[0], scope);
-            let map_reg =
-                if map_slot.is_none() { Some(self.expr(&key_args[0], scope)?) } else { None };
+            let probe = self.prepare_map_probe(&key_args[0], scope)?;
             let dst = self.fresh(Word::bool(true));
             let fail = self.label();
             let done = self.label();
@@ -4015,16 +4032,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             let elem = self.reg();
             self.place(top);
             self.emit(Inst::IterNext { it, dst: elem, done: ldone });
-            let hit = if let Some((src, field)) = map_slot {
-                let r = self.reg();
-                self.read(src, field);
-                self.emit(Inst::HasSlot { dst: r, src, field, key: elem });
-                r
-            } else if let Some(m) = map_reg {
-                self.op2(Op2::HasKey, m, elem)
-            } else {
-                unreachable!()
-            };
+            let hit = self.emit_map_has_key(probe, elem);
             self.emit(Inst::Test { cond: hit, when: false, to: fail });
             self.emit(Inst::Jump { to: top });
             self.place(ldone);
@@ -5259,14 +5267,8 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 Ok(dst)
             }
             ExprKind::Builtin(Builtin::Keys, args) => {
-                if let Some((src, field)) = self.map_field_of(&args[0], scope) {
-                    let dst = self.reg();
-                    self.read(src, field);
-                    self.emit(Inst::HasSlot { dst, src, field, key: x_reg });
-                    return Ok(dst);
-                }
-                let map_reg = self.expr(&args[0], scope)?;
-                Ok(self.op2(Op2::HasKey, map_reg, x_reg))
+                let probe = self.prepare_map_probe(&args[0], scope)?;
+                Ok(self.emit_map_has_key(probe, x_reg))
             }
             ExprKind::Call(f, args)
                 if !self.in_const
