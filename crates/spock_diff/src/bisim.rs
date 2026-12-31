@@ -184,7 +184,10 @@ pub fn check_bisimulation(
                 (Some(l), true) => {
                     HmlFormula::And(vec![HmlFormula::Label(l), HmlFormula::Deadlock])
                 }
-                (Some(l), false) => HmlFormula::Label(l),
+                (Some(l), false) => HmlFormula::And(vec![
+                    HmlFormula::Label(l),
+                    HmlFormula::Not(Box::new(HmlFormula::Deadlock)),
+                ]),
                 (None, true) => HmlFormula::Deadlock,
                 (None, false) => HmlFormula::Not(Box::new(HmlFormula::Deadlock)),
             };
@@ -196,14 +199,14 @@ pub fn check_bisimulation(
 
     // Track splitting history so we can synthesize a compact HML formula if needed.
     // Each round refines every block by the set of successor block IDs reachable in 1 step.
-    let mut round_history: Vec<(Vec<u32>, Vec<BTreeSet<u32>>)> = Vec::new();
+    let mut round_history: Vec<Vec<u32>> = Vec::new();
     let mut num_blocks = block_formulas.len();
 
     // Limit rounds to prevent pathological blowup while remaining exact for finite graphs.
     for _round in 0..=total {
         let mut sig_map: FxHashMap<(u32, Vec<u32>), u32> = FxHashMap::default();
         let mut next_block = vec![0u32; total];
-        let mut block_succ_sets: Vec<BTreeSet<u32>> = Vec::new();
+        let mut new_num: usize = 0;
         let mut succ_buf: Vec<u32> = Vec::new();
 
         for u in 0..total {
@@ -214,18 +217,17 @@ pub fn check_bisimulation(
 
             let key = (block_of[u], succ_buf.clone());
             let bid = *sig_map.entry(key).or_insert_with(|| {
-                let id = block_succ_sets.len() as u32;
-                block_succ_sets.push(succ_buf.iter().copied().collect());
+                let id = new_num as u32;
+                new_num += 1;
                 id
             });
             next_block[u] = bid;
         }
 
-        let new_num = block_succ_sets.len();
         if new_num == num_blocks {
             break;
         }
-        round_history.push((block_of, block_succ_sets));
+        round_history.push(block_of);
         block_of = next_block;
         num_blocks = new_num;
     }
@@ -239,6 +241,9 @@ pub fn check_bisimulation(
         if verify_bisimulation(a, b, labels.as_ref().map(|l| (l.a_labels, l.b_labels)), &block_of) {
             return BisimResult::Bisimilar;
         }
+        return BisimResult::Unknown(
+            "internal bisimulation certificate verification failed".to_owned(),
+        );
     }
 
     // Not bisimilar! Synthesize an independently verified HML distinguishing formula.
@@ -321,7 +326,7 @@ fn synthesize_hml_witness(
     render_label: &dyn Fn(u32) -> String,
     succs: &[Vec<u32>],
     init_block_formulas: &[HmlFormula],
-    round_history: &[(Vec<u32>, Vec<BTreeSet<u32>>)],
+    round_history: &[Vec<u32>],
     final_blocks: &[u32],
 ) -> Option<HmlWitness> {
     let na = a.state_count();
@@ -382,7 +387,7 @@ fn distinguish_pair(
     v: usize,
     succs: &[Vec<u32>],
     init_block_formulas: &[HmlFormula],
-    round_history: &[(Vec<u32>, Vec<BTreeSet<u32>>)],
+    round_history: &[Vec<u32>],
     final_blocks: &[u32],
     depth_guard: usize,
 ) -> Option<HmlFormula> {
@@ -391,7 +396,7 @@ fn distinguish_pair(
     }
 
     // Round 0 blocks (initial label + deadlock partition).
-    let init_blocks = round_history.first().map(|(b, _)| b.as_slice()).unwrap_or(final_blocks);
+    let init_blocks = round_history.first().map(Vec::as_slice).unwrap_or(final_blocks);
     if init_blocks[u] != init_blocks[v] {
         return Some(init_block_formulas[init_blocks[u] as usize].clone());
     }
@@ -400,7 +405,7 @@ fn distinguish_pair(
     let mut split_round = None;
     for r in 0..round_history.len() {
         let next_b = if r + 1 < round_history.len() {
-            round_history[r + 1].0.as_slice()
+            round_history[r + 1].as_slice()
         } else {
             final_blocks
         };
@@ -410,7 +415,7 @@ fn distinguish_pair(
         }
     }
     let r = split_round?;
-    let prev_b = &round_history[r].0;
+    let prev_b = &round_history[r];
 
     // `u` and `v` had different sets of successor blocks in `prev_b`.
     let u_succ_blocks: FxHashSet<u32> = succs[u].iter().map(|&w| prev_b[w as usize]).collect();
@@ -586,8 +591,12 @@ pub fn check_completed_simulation(
     }
 
     // Independently verify the fixpoint simulation relation!
-    let verified = verify_simulation(src, dst, src_labels, dst_labels, allow_stutter, &rel);
-    Some(verified)
+    // Never assert non-simulation (`Some(false)`) if internal verification fails.
+    if verify_simulation(src, dst, src_labels, dst_labels, allow_stutter, &rel) {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 fn verify_simulation(
