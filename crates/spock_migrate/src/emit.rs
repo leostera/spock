@@ -636,9 +636,11 @@ fn emit_layout(
     // can mix several such domains and arbitrary strings. Re-infer the whole module
     // with TLA+ strings so types, constants and membership checks agree.
     // A field can also mix a string literal with a model value, even if
-    // no string domain was large enough to become an enum. Retry only once.
+    // no string domain was large enough to become an enum. A copied tag
+    // can require a structural record with a string field. Retry only once.
     let mixed_fields = !env.structs.is_empty()
-        && (!env.atom_types.is_empty()
+        && (!env.tagged_enums.is_empty()
+            || !env.atom_types.is_empty()
             || env.vars.values().any(|ty| matches!(ty, Ty::Str | Ty::Struct(_))));
     let mixed_state = !env.atom_types.is_empty()
         && env.vars.values().any(|ty| {

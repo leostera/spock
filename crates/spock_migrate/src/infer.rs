@@ -3566,6 +3566,36 @@ fn wider_record_shape(fields: &[(String, Ty)], env: &TypeEnv) -> Option<Ty> {
     env.structs.values().find(|s| s.fields == wide).map(|s| Ty::Struct(s.name.clone()))
 }
 
+// A tag copied from another record need not select the shape being
+// constructed. Preserve the tag as an ordinary string and dispatch on
+// field names so that a missing field remains missing.
+fn copies_record_tag(te: &TaggedEnumDef, defs: &HashMap<String, &OpDef>) -> bool {
+    fn copies(expr: &Expr, te: &TaggedEnumDef) -> bool {
+        if let ExprKind::RecordLit(fields) = &expr.kind
+            && fields.iter().any(|(name, value)| {
+                name == &te.tag_field
+                    && matches!(&value.kind, ExprKind::FieldAccess(_, field) if field == name)
+            })
+            && te.variants.iter().any(|v| {
+                v.fields.len() + 1 == fields.len()
+                    && v.fields.iter().all(|(key, _)| fields.iter().any(|(name, _)| key == name))
+            })
+        {
+            return true;
+        }
+        let mut found = false;
+        crate::emit::visit_expr_children(expr, &mut |child| found = found || copies(child, te));
+        found
+    }
+    // A field set must uniquely identify the arm even without the tag.
+    let shapes: BTreeSet<_> = te
+        .variants
+        .iter()
+        .map(|v| v.fields.iter().map(|(key, _)| key).collect::<BTreeSet<_>>())
+        .collect();
+    shapes.len() == te.variants.len() && defs.values().any(|d| copies(&d.body, te))
+}
+
 /// Interpret a TLA+ set expression (as used on the RHS of `\in` or `\subseteq` in `TypeOK`) as
 /// the Spock type of its elements!
 fn type_from_set_expr(
@@ -3679,6 +3709,20 @@ fn type_from_hint(
             if arms.len() >= 2 && arms.iter().all(|e| matches!(e.kind, ExprKind::RecordSet(_))) {
                 let name = to_pascal(hint_name);
                 if let Some(te) = try_build_tagged_enum(&name, &arms, defs, env, solver) {
+                    if !solver.string_enums && copies_record_tag(&te, defs) {
+                        let parts = arms
+                            .iter()
+                            .map(|arm| type_from_set_expr(arm, hint_name, defs, env, solver))
+                            .collect::<Vec<_>>();
+                        if parts.iter().all(|ty| matches!(ty, Ty::Struct(name) if
+                            env.structs.get(name).is_some_and(|sd|
+                                sd.fields.iter().any(|(field, ty)| field == &te.tag_field && *ty == Ty::Str)
+                            )
+                        ))
+                        {
+                            return find_or_create_sum_from_parts(parts, hint_name, env);
+                        }
+                    }
                     let tname = te.name.clone();
                     env.tagged_enums.insert(tname.clone(), te);
                     return Ty::TaggedEnum(tname);
