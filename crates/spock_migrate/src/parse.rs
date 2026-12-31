@@ -183,11 +183,18 @@ fn check_arithmetic_imports(module: Node<'_>, src: &str) -> Result<(), String> {
 /// Parse all TLA+ modules contained in a single `.tla` file (supporting multi-module files
 /// such as `BufferedRandomAccessFile.tla` which embeds `RandomAccessFile` and `Common`).
 pub fn parse_tla_all(source: &str) -> Result<Vec<TlaModule>, String> {
+    parse_modules(source, false).map(|(modules, _)| modules)
+}
+
+fn parse_modules(
+    source: &str,
+    keep_scopes: bool,
+) -> Result<(Vec<TlaModule>, Option<selectors::scoped::Index>), String> {
     let mut parser = Parser::new();
     parser
         .set_language(&tree_sitter_tlaplus::LANGUAGE.into())
         .map_err(|e| format!("failed to load tree-sitter-tlaplus: {e}"))?;
-    let tree = parser.parse(source, None).ok_or_else(|| "tree-sitter parse failed".to_string())?;
+    let tree = selectors::scoped::tree(&mut parser, source)?;
     let root = tree.root_node();
     check_syntax(root, source)?;
     for module in root.named_children(&mut root.walk()).filter(|n| n.kind() == "module") {
@@ -224,7 +231,15 @@ pub fn parse_tla_all(source: &str) -> Result<Vec<TlaModule>, String> {
     }
     let mut mods = Vec::new();
     collect_modules(root, source, &mut mods)?;
-    if mods.is_empty() { Err("no TLA+ module found in source".to_string()) } else { Ok(mods) }
+    if mods.is_empty() {
+        return Err("no TLA+ module found in source".to_string());
+    }
+    let scopes = (keep_scopes
+        && mods.len() == 1
+        && mods[0].variables.is_empty()
+        && (source.contains("::") || source.contains("!++")))
+    .then(|| selectors::scoped::index(source, root));
+    Ok((mods, scopes))
 }
 
 pub fn parse_tla(source: &str) -> Result<TlaModule, String> {
@@ -247,6 +262,7 @@ pub fn load_module_graph(entry_path: &Path) -> Result<Vec<TlaModule>, String> {
 /// only if the name is unique there; ambiguity is an error, never a guess.
 #[derive(Default)]
 struct ModuleLoader {
+    selections: HashMap<String, selectors::scoped::Index>,
     modules: HashMap<String, TlaModule>,
     let_imports: HashMap<String, Vec<String>>,
     /// Directory each loaded module was read from, for relative imports.
@@ -260,7 +276,8 @@ pub(crate) fn load_resolved_module_with_observer(
     cfg: &mut crate::cfg::TlcConfig,
     observer: &mut Option<&mut dyn MigrateObserver>,
 ) -> Result<TlaModule, String> {
-    let (modules, root) = ModuleLoader::from_path_with_observer(path, observer)?;
+    let (mut modules, root) = ModuleLoader::from_path_with_observer(path, observer)?;
+    selectors::scoped::expand(&mut modules, &root, cfg);
     modules.expanded(&root, cfg)
 }
 
@@ -271,6 +288,7 @@ pub(crate) fn resolve_source(
     let mut modules = ModuleLoader::default();
     let root = modules.register(source, None)?;
     modules.discover(&root, None)?;
+    selectors::scoped::expand(&mut modules, &root, cfg);
     // Preserve direct function lowering for standalone expressions, in
     // particular recursive functions over Nat that cannot be materialized.
     if modules.let_imports.is_empty() && modules.get(&root)?.instances.is_empty() {
@@ -340,8 +358,11 @@ impl ModuleLoader {
     }
 
     fn register(&mut self, src: &str, expected: Option<&str>) -> Result<String, String> {
-        let modules = parse_tla_all(src)?;
+        let (modules, index) = parse_modules(src, true)?;
         let root = modules.first().ok_or("no root module")?.name.clone();
+        if let Some(index) = index {
+            self.selections.insert(root.clone(), index);
+        }
         if let Some(expected) = expected
             && root != expected
         {

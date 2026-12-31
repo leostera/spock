@@ -8,6 +8,7 @@ use crate::action::subst_expr;
 use crate::ast::*;
 use std::collections::HashMap;
 use tree_sitter::Node;
+pub(super) mod scoped;
 
 pub(super) fn expand(
     root: Node<'_>,
@@ -50,7 +51,13 @@ fn step(node: Node<'_>, src: &Lowering<'_>) -> Option<Step> {
         "identifier_ref" => Some(Step::Named(text_of(n, src).into(), vec![])),
         "bound_op" => {
             let ExprKind::Apply { callee, args } = lower_expr(n, src).kind else { return None };
-            let ExprKind::Ident(name) = callee.kind else { return None };
+            let name = match callee.kind {
+                ExprKind::Ident(name) => name,
+                _ if n.child_by_field_name("name").is_some_and(|id| text_of(id, src) == "++") => {
+                    "++".to_owned()
+                }
+                _ => return None,
+            };
             Some(Step::Named(name, args))
         }
         "operator_args" => {
@@ -87,6 +94,24 @@ fn resolve(
     ops: &HashMap<&str, &OpDef>,
 ) -> Option<Expr> {
     let node = root.descendant_for_byte_range(e.span.start, e.span.end)?;
+    let parts = steps(node, src)?;
+    let (Step::Named(head, actuals), path) = parts.split_first()? else { return None };
+    let def = *ops.get(head.as_str())?;
+    if path.is_empty()
+        || def.span.end > e.span.start
+        || path.iter().any(|s| matches!(s, Step::Named(n, _) if n == "++"))
+    {
+        return None;
+    }
+    // A bad path must not fall through to the legacy action-selector
+    // convention that treats any single expression as its own !1.
+    Some(
+        select(def, actuals, path)
+            .unwrap_or_else(|| Expr::new(ExprKind::Unsupported(text_of(node, src).into()), e.span)),
+    )
+}
+
+fn steps(node: Node<'_>, src: &Lowering<'_>) -> Option<Vec<Step>> {
     let mut parts = Vec::new();
     for ch in node.named_children(&mut node.walk()) {
         if ch.kind() == "subexpr_prefix" {
@@ -97,17 +122,7 @@ fn resolve(
             parts.push(step(ch, src)?);
         }
     }
-    let (Step::Named(head, actuals), path) = parts.split_first()? else { return None };
-    let def = *ops.get(head.as_str())?;
-    if path.is_empty() || def.span.end > e.span.start {
-        return None;
-    }
-    // A bad path must not fall through to the legacy action-selector
-    // convention that treats any single expression as its own !1.
-    Some(
-        select(def, actuals, path)
-            .unwrap_or_else(|| Expr::new(ExprKind::Unsupported(text_of(node, src).into()), e.span)),
-    )
+    Some(parts)
 }
 
 fn select(def: &OpDef, actuals: &[Expr], path: &[Step]) -> Option<Expr> {
