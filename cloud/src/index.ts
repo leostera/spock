@@ -86,6 +86,8 @@ import {
   sanitizeCampaignSummaryForUser,
 } from "./campaign_agent.ts";
 import {
+  archiveDateFromMs,
+  archiveFindingPublicationToR2,
   type CampaignLogsBucket,
   campaignArchiveIdentity,
   campaignArchiveKeys,
@@ -1279,6 +1281,10 @@ export class CampaignAgent extends DurableObject<Env> {
             ...(f.artifactRepo ? { artifactRepo: f.artifactRepo } : {}),
             verifierLogTail: log.slice(-2000),
           };
+        },
+        getFindingArchiveDetail: async (findingId) => {
+          const f = await storage.getFinding(findingId);
+          return f ? (f as unknown as Record<string, unknown>) : null;
         },
         syncCampaignRecord: async (state) => {
           const elapsedMs = Math.max(
@@ -5739,8 +5745,19 @@ async function publishFindingService(
           : "pr_opened",
   });
   if (updated) publish({ type: "finding:updated", finding: updated });
+  const finalFinding = updated ?? currentFinding;
+  if (finalFinding.campaignId) {
+    const campaign = await storage.getCampaign(finalFinding.campaignId).catch(() => null);
+    if (campaign) {
+      await archiveFindingPublicationToR2(
+        campaignLogsArchiveBucket(env),
+        campaign,
+        finalFinding as unknown as Record<string, unknown>,
+      );
+    }
+  }
   return {
-    finding: updated ?? currentFinding,
+    finding: finalFinding,
     published: result,
     eligibility,
     issue_eligibility: issueEligibility,
@@ -6419,6 +6436,8 @@ export async function startCampaignService(
       maxIterations: opts.maxIterations ?? defaults.maxIterations,
       initialDelayMs,
       ...(campaign.notes ? { notes: campaign.notes } : {}),
+      jobId: campaign.id,
+      archiveDate: archiveDateFromMs(campaign.createdAt),
       user: campaign.user,
       startedBy: campaign.startedBy ?? campaign.user,
       attributedTo: campaign.attributedTo ?? campaign.startedBy ?? campaign.user,
@@ -6577,6 +6596,7 @@ function archiveIdentityForCampaign(campaign: CampaignRecord) {
     startedBy: campaign.startedBy,
     attributedTo: campaign.attributedTo,
     repo: campaign.repo,
+    date: archiveDateFromMs(campaign.createdAt),
   });
 }
 

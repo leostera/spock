@@ -18,7 +18,9 @@ import {
   CampaignLogArchiver,
   type CampaignArchiveState,
   type CampaignLogsBucket,
+  inferModelProvider,
 } from "./campaign_log_archive.ts";
+import { sha256Hex } from "./protocol.ts";
 import type { CampaignStatus, FindingSeverity, ReasoningEffort } from "./storage.ts";
 
 /**
@@ -148,6 +150,11 @@ export interface CampaignAgentMessage {
 
 export interface CampaignAgentState {
   readonly campaignId: string;
+  readonly jobId?: string;
+  readonly archiveDate?: string;
+  readonly promptVersion?: string;
+  readonly promptHash?: string;
+  readonly modelProvider?: string;
   readonly repo: string;
   readonly baseSha: string;
   readonly visibility: "public" | "private";
@@ -196,6 +203,8 @@ export interface CampaignAgentState {
 
 export interface CampaignStartInput {
   readonly campaignId: string;
+  readonly jobId?: string;
+  readonly archiveDate?: string;
   readonly repo: string;
   readonly baseSha: string;
   readonly visibility: "public" | "private";
@@ -290,6 +299,7 @@ export interface CampaignToolExecutor {
     artifactRepo?: string;
     verifierLogTail: string;
   }>;
+  getFindingArchiveDetail?(findingId: string): Promise<Record<string, unknown> | null>;
   syncCampaignRecord(state: CampaignAgentState): Promise<void>;
   publishLog?(campaignId: string, entry: CampaignLogEntry): void;
   getInferenceCooldown?(): Promise<number>;
@@ -304,6 +314,7 @@ export interface CampaignAlarmStorage {
   deleteAlarm(): Promise<void>;
 }
 
+export const CAMPAIGN_PROMPT_VERSION = "2026-12-31";
 export const DEFAULT_CAMPAIGN_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 export const DEFAULT_CAMPAIGN_GATEWAY = "default";
 export const DEFAULT_REASONING_EFFORT: ReasoningEffort = "medium";
@@ -1221,8 +1232,10 @@ export class CampaignAgentCore {
       );
     }
     const now = this.now();
-    const state: CampaignAgentState = {
+    let state: CampaignAgentState = {
       campaignId: input.campaignId,
+      jobId: input.jobId ?? input.campaignId,
+      archiveDate: input.archiveDate ?? new Date(now).toISOString().slice(0, 10),
       repo: input.repo,
       baseSha: input.baseSha,
       visibility: input.visibility,
@@ -1271,8 +1284,16 @@ export class CampaignAgentCore {
       findingsVerified: 0,
     };
 
+    const systemPrompt = buildCampaignSystemPrompt(state);
+    const promptHash = await sha256Hex(new TextEncoder().encode(systemPrompt));
+    state = {
+      ...state,
+      modelProvider: inferModelProvider(state.model),
+      promptVersion: CAMPAIGN_PROMPT_VERSION,
+      promptHash,
+    };
     const initialMessages: CampaignAgentMessage[] = [
-      { role: "system", content: buildCampaignSystemPrompt(state) },
+      { role: "system", content: systemPrompt },
       {
         role: "user",
         content: `Begin auditing ${state.repo}@${state.baseSha.slice(0, 12)} (${state.ecosystem}). Start by calling list_files to inspect the repository layout.`,
@@ -1652,6 +1673,14 @@ export class CampaignAgentCore {
         if (attempt <= RATE_LIMIT_MAX_CONSECUTIVE) {
           const backoffMs = computeRateLimitBackoffMs(attempt, msg, state.campaignId);
           const untilMs = this.now() + backoffMs;
+          await this.archive.recordRetry({
+            iteration: state.iteration + 1,
+            phase: "ai_call",
+            attempt,
+            backoff_ms: backoffMs,
+            until_ms: untilMs,
+            error: msg,
+          });
           await this.tools.recordInferenceCooldown?.(untilMs, msg).catch(() => undefined);
           const deadline = state.startedAt + state.durationMs + (state.pausedDurationMs ?? 0);
           if (untilMs >= deadline) {
@@ -1964,6 +1993,13 @@ export class CampaignAgentCore {
             "tool",
             `run_spock_check(model=${String(args.model ?? "default")})`,
           );
+          await this.archive.putArtifact({
+            name: `iter-${state.iteration}-${tc.id}.spock`,
+            kind: "specs",
+            content: String(args.spec_source ?? ""),
+            contentType: "text/plain",
+            toolCallId: tc.id,
+          });
           const checkOut = await this.tools.runSpockCheck({
             specSource: String(args.spec_source ?? ""),
             model: typeof args.model === "string" ? args.model : undefined,
@@ -1992,6 +2028,13 @@ export class CampaignAgentCore {
           if (!this.tools.runSpockProve) {
             toolResult = { ok: false, error: "spock prove executor is not configured" };
           } else {
+            await this.archive.putArtifact({
+              name: `iter-${state.iteration}-${tc.id}.spock`,
+              kind: "specs",
+              content: String(args.spec_source ?? ""),
+              contentType: "text/plain",
+              toolCallId: tc.id,
+            });
             const proveOut = await this.tools.runSpockProve({
               specSource: String(args.spec_source ?? ""),
               model: typeof args.model === "string" ? args.model : undefined,
@@ -2017,6 +2060,12 @@ export class CampaignAgentCore {
             "finding",
             `Submitting candidate '${slug}' for mechanical 3-gate verification…`,
           );
+          const findingTitle = String(args.title ?? slug);
+          const findingSeverity = (["critical", "high", "medium", "low"].includes(
+            String(args.severity),
+          )
+            ? String(args.severity)
+            : "medium") as FindingSeverity;
           const sub = await this.tools.submitAndVerifyFinding({
             campaignId: state.campaignId,
             repo: state.repo,
@@ -2026,10 +2075,8 @@ export class CampaignAgentCore {
             repoArtifactHash: state.repoArtifactHash,
             vendorArtifactHash: state.vendorArtifactHash,
             bugSlug: slug,
-            title: String(args.title ?? slug),
-            severity: (["critical", "high", "medium", "low"].includes(String(args.severity))
-              ? String(args.severity)
-              : "medium") as FindingSeverity,
+            title: findingTitle,
+            severity: findingSeverity,
             reproCmd: String(args.repro_cmd ?? ""),
             suiteCmd: typeof args.suite_cmd === "string" ? args.suite_cmd : undefined,
             lintCmd: typeof args.lint_cmd === "string" ? args.lint_cmd : undefined,
@@ -2060,6 +2107,32 @@ export class CampaignAgentCore {
               ? `VERIFIED finding ${sub.findingId} (${slug})${sub.artifactRepo ? ` -> spock-findings/${sub.artifactRepo}` : ""}`
               : `Rejected candidate ${sub.findingId} (${slug}): ${sub.rejectionReason ?? sub.status}`,
           );
+          const findingDetail = await this.tools
+            .getFindingArchiveDetail?.(sub.findingId)
+            .catch(() => null);
+          await this.archive.recordFinding({
+            findingId: sub.findingId,
+            slug,
+            title: findingTitle,
+            severity: findingSeverity,
+            status: sub.status,
+            verified: sub.verified,
+            rejectionReason: sub.rejectionReason,
+            artifactRepo: sub.artifactRepo,
+            verifierLogTail: sub.verifierLogTail,
+            reproCmd: String(args.repro_cmd ?? ""),
+            suiteCmd: typeof args.suite_cmd === "string" ? args.suite_cmd : undefined,
+            lintCmd: typeof args.lint_cmd === "string" ? args.lint_cmd : undefined,
+            dstVerifyCmd:
+              typeof args.dst_verify_cmd === "string" ? args.dst_verify_cmd : undefined,
+            reproPatch: String(args.repro_patch ?? ""),
+            fixPatch: String(args.fix_patch ?? ""),
+            reportMd: String(args.report_md ?? ""),
+            spockSeed: typeof args.spock_seed === "number" ? args.spock_seed : undefined,
+            spockReplayCmd:
+              typeof args.spock_replay_cmd === "string" ? args.spock_replay_cmd : undefined,
+            detail: findingDetail,
+          });
           toolResult = sub;
         } else if (tc.name === "finish_campaign") {
           finishedSummary = String(args.summary ?? "Campaign finished.");

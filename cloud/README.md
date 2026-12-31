@@ -41,42 +41,61 @@ pauses, or delays a campaign. If the binding is absent (local/dev), archival
 is a no-op; if only `SNAPSHOTS` is bound, the archive falls back to it under the
 `campaigns/` prefix.
 
-Key layout (stable per campaign):
+Key layout (listable by repo/date/campaign):
 
 ```text
-campaigns/<user>/<owner>/<repo>/<campaign-id>/events/<seq>.json        incremental append-only events
-campaigns/<user>/<owner>/<repo>/<campaign-id>/iterations/iter-000001.json  per-iteration transcript summary
-campaigns/<user>/<owner>/<repo>/<campaign-id>/blobs/<seq>-<tool>.json   full large tool outputs
-campaigns/<user>/<owner>/<repo>/<campaign-id>/logs.json                 full structured log entries
-campaigns/<user>/<owner>/<repo>/<campaign-id>/log.jsonl                 final consolidated transcript (one JSON event per line)
-campaigns/<user>/<owner>/<repo>/<campaign-id>/manifest.json             final session manifest
+campaigns/<owner>/<repo>/<YYYY-MM-DD>/<campaign-id>/events/<seq>.json          incremental append-only events
+campaigns/<owner>/<repo>/<YYYY-MM-DD>/<campaign-id>/iterations/iter-000001.json  per-iteration transcript summary
+campaigns/<owner>/<repo>/<YYYY-MM-DD>/<campaign-id>/blobs/<seq>-<tool>.json     full large tool outputs
+campaigns/<owner>/<repo>/<YYYY-MM-DD>/<campaign-id>/artifacts/<kind>/<name>     patches, reports, specs, tool outputs, verifier logs
+campaigns/<owner>/<repo>/<YYYY-MM-DD>/<campaign-id>/artifacts/index.json        artifact manifest (key/size/sha256/content-type/kind)
+campaigns/<owner>/<repo>/<YYYY-MM-DD>/<campaign-id>/findings/<finding-id>.json  finding record + evidence + verification
+campaigns/<owner>/<repo>/<YYYY-MM-DD>/<campaign-id>/findings/index.json
+campaigns/<owner>/<repo>/<YYYY-MM-DD>/<campaign-id>/fixes/<finding-id>.json     fix patch + branch/commit/PR/issue/shepherd state
+campaigns/<owner>/<repo>/<YYYY-MM-DD>/<campaign-id>/fixes/index.json
+campaigns/<owner>/<repo>/<YYYY-MM-DD>/<campaign-id>/logs.json                   full structured log entries
+campaigns/<owner>/<repo>/<YYYY-MM-DD>/<campaign-id>/log.jsonl                   final consolidated transcript (one JSON event per line)
+campaigns/<owner>/<repo>/<YYYY-MM-DD>/<campaign-id>/summary.json                per-campaign mining metrics
+campaigns/<owner>/<repo>/<YYYY-MM-DD>/<campaign-id>/manifest.json               final run record/manifest
+index/campaigns/<campaign-id>.json                                              global index entry pointing at R2 keys
+index/campaigns.jsonl                                                           append-only global corpus index (rewritten atomically)
 ```
 
-Events include the initial system/user prompt (`session_start`), each
-assistant message (content, reasoning/thinking when the model returns it, full
-tool-call inputs, token usage), each tool result (with per-result truncation at
-24,000 characters and a marker pointing at the full `blobs/` object when
-larger), structured log lines, errors, and status/budget transitions. The final
-manifest records campaign id, user, repo, base commit, model, start/end
-timestamps, iteration count, token usage/spend, outcome/status, summary, and
-finding ids. Archived objects are written incrementally (per event/iteration)
-so a crash or cap still leaves a recoverable session log; `log.jsonl`,
-`logs.json`, and `manifest.json` are consolidated when the campaign reaches a
-terminal status.
+Event schema (`log.jsonl` and `events/*.json`): one JSON event per line with
+`seq`, `ts`, `iteration`, `type` (`session_start`, `assistant`, `tool_result`,
+`log`, `status`, `error`, `retry`), `campaign_id`/`campaignId`, `jobId`, `repo`,
+and `commit`. Events include the initial system/user prompt, each assistant
+message (content, reasoning/thinking when the model returns it, full tool-call
+inputs, token usage), each tool result (per-result truncation at 24,000 chars
+with a marker and `full_output_key` for the complete blob), structured log
+lines, retries, errors, and status/budget transitions. Final manifests record
+campaign id, user, repo/commit, model + provider, prompt version/hash,
+start/end timestamps, wall-clock, iterations, token in/out, estimated cost,
+outcome/stop reason, finding ids, findings/fixes/verifier results, and the
+artifact list with links to every archived object.
+
+Archived objects are written incrementally (per event/iteration/tool result,
+artifact, finding) so a crash or cap still leaves a recoverable record;
+`log.jsonl`, `logs.json`, `summary.json`, `manifest.json`, indexes, and the
+global index are consolidated when the campaign reaches a terminal status.
+Later GitHub publishing updates `fixes/<finding-id>.json` with PR/issue URLs,
+branch/commit, triage, and review follow-ups when the finding belongs to a
+campaign.
 
 Retrieval:
 
 - MCP `spock_cloud_campaign_logs` reads the R2 archive (falling back to live DO
   logs when no archive exists yet). Pass `include_archive: true` for the
   manifest/object listing/download URL template, and `archive_object` to fetch
-  a specific object inline.
+  a specific object inline (`manifest.json`, `summary.json`, `log.jsonl`,
+  `logs.json`, `events/...`, `iterations/...`, `artifacts/...`, `findings/...`,
+  `fixes/...`, `blobs/...`).
 - REST `GET /v1/campaigns/:id/logs` (and `/api/campaigns/:id/logs`) keeps the
   existing `{ logs }` response and adds `source` (`r2`/`live`) and `manifest`;
   `?include_archive=1` adds the archive manifest/object list.
 - REST `GET /v1/campaigns/:id/logs/archive` lists archived objects;
   `GET /v1/campaigns/:id/logs/download?object=<relative_key>` downloads an
-  archived object (`log.jsonl`, `manifest.json`, `logs.json`, `events/...`,
-  `iterations/...`, `blobs/...`). The portal admin routes
+  archived object. Portal admin routes
   `/api/campaigns/:id/logs/{archive,download}` are also available.
 - All campaign log reads are ownership-gated: operator/admin callers can read
   any campaign; user-scoped callers can read only campaigns for repositories in
@@ -85,7 +104,28 @@ Retrieval:
 Retention: campaign logs are kept durably with no automatic expiry by default.
 No R2 lifecycle/expiration rule is configured on `spock-campaign-logs`; the
 existing artifact GC cron only sweeps `artifacts/*` in the `SNAPSHOTS` bucket,
-never `campaigns/*`.
+never `campaigns/*` or `index/*`.
+
+Corpus export:
+
+```sh
+cd cloud
+node scripts/export-campaign-logs.mjs --out ./campaign-corpus
+node scripts/export-campaign-logs.mjs --repo owner/repo --date 2026-12-31 --manifests-only
+node scripts/export-campaign-logs.mjs --index-only
+```
+
+The script uses the authenticated `cf` CLI (`cf r2 objects list/get`), mirrors
+the R2 key layout under the output directory, and writes `corpus.jsonl` (one
+manifest per campaign) for offline prompt/model/cost analysis. You can also use
+`cf r2 objects list --bucket-name spock-campaign-logs --prefix campaigns/` and
+`cf r2 objects get --bucket-name spock-campaign-logs <key> --text` directly.
+
+Backfill: existing campaigns archived before this feature have logs only in
+their Durable Object storage (capped to the last 400 entries; there is no D1
+`campaign_logs` table in this codebase), so they are not automatically
+backfilled. New campaigns are archived from session start; a future optional
+backfill could replay still-live DO logs into the same key layout.
 
 ## Connecting agents to MCP (`/mcp`)
 

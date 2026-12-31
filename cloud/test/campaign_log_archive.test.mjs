@@ -231,6 +231,7 @@ async function startArchivedCampaign(core, overrides = {}) {
     maxIterations: 5,
     user: overrides.user ?? "alice",
     startedBy: overrides.user ?? "alice",
+    ...(overrides.archiveDate ? { archiveDate: overrides.archiveDate } : {}),
   });
 }
 
@@ -243,12 +244,13 @@ describe("Campaign log R2 archive", () => {
       campaignId: state.campaignId,
       user: "alice",
       repo: "acme/app",
+      date: state.archiveDate,
     });
     const keys = campaignArchiveKeys(identity);
     assert.equal(
       keys.prefix,
-      "campaigns/alice/acme/app/camp-archive-1",
-      "stable key prefix is campaigns/<user>/<owner>/<repo>/<campaign-id>",
+      `campaigns/acme/app/${state.archiveDate}/camp-archive-1`,
+      "stable key prefix is campaigns/<owner>/<repo>/<YYYY-MM-DD>/<campaign-id>",
     );
 
     // Incremental start: session_start event exists before any iteration/final manifest.
@@ -340,6 +342,35 @@ describe("Campaign log R2 archive", () => {
     assert.equal(manifest.keys.manifest, keys.manifest);
     assert.equal(manifest.event_count, logLines.length);
     assert.equal(manifest.log_entry_count, logEntries.length);
+    assert.equal(manifest.model_provider, "cloudflare-workers-ai");
+    assert.equal(manifest.prompt_version, state.promptVersion);
+    assert.ok(manifest.prompt_hash && manifest.prompt_hash.length >= 16);
+    assert.equal(manifest.date, state.archiveDate);
+    assert.equal(manifest.campaignId, "camp-archive-1");
+    assert.equal(manifest.job_id, "camp-archive-1");
+    assert.ok(fakeR2.store.has(keys.summary));
+    assert.ok(fakeR2.store.has(keys.artifacts_index));
+    assert.ok(fakeR2.store.has(keys.findings_index));
+    assert.ok(fakeR2.store.has(keys.fixes_index));
+    assert.ok(fakeR2.store.has(keys.index_entry));
+    assert.ok(fakeR2.store.has(keys.global_index));
+    const summary = JSON.parse(await fakeR2.get(keys.summary).then((o) => o.text()));
+    assert.equal(summary.outcome, "completed");
+    assert.equal(summary.estimated_cost_usd, manifest.estimated_cost_usd);
+    assert.equal(summary.prompt_hash, manifest.prompt_hash);
+    const artifacts = JSON.parse(await fakeR2.get(keys.artifacts_index).then((o) => o.text()));
+    assert.ok(Array.isArray(artifacts));
+    assert.ok(artifacts.some((a) => a.kind === "tool-output" && a.sha256 && a.size > 0));
+    assert.equal(manifest.artifacts.length, artifacts.length);
+    const globalIndex = await fakeR2.get(keys.global_index).then((o) => o.text());
+    assert.match(globalIndex, /camp-archive-1/);
+    assert.match(globalIndex, /manifest_key/);
+    for (const event of logLines) {
+      assert.equal(event.campaignId, "camp-archive-1");
+      assert.equal(event.jobId, "camp-archive-1");
+      assert.equal(event.repo, "acme/app");
+      assert.equal(event.commit, "a".repeat(40));
+    }
   });
 
   it("captures finding ids in the manifest and handles R2 failures without crashing the campaign", async () => {
@@ -446,7 +477,12 @@ describe("Campaign log R2 archive", () => {
     const done = await ok.core.step();
     assert.equal(done.status, "completed");
     const keys = campaignArchiveKeys(
-      campaignArchiveIdentity({ campaignId: "camp-finding-1", user: "alice", repo: "acme/app" }),
+      campaignArchiveIdentity({
+        campaignId: "camp-finding-1",
+        user: "alice",
+        repo: "acme/app",
+        date: done.archiveDate,
+      }),
     );
     const manifest = JSON.parse(await okR2.get(keys.manifest).then((o) => o.text()));
     assert.equal(manifest.status, "completed");
@@ -454,15 +490,34 @@ describe("Campaign log R2 archive", () => {
     assert.equal(manifest.findings_submitted, 1);
     assert.equal(manifest.findings_verified, 1);
     assert.deepEqual(manifest.finding_ids, ["finding-xyz"]);
+    assert.equal(manifest.findings.length, 1);
+    assert.equal(manifest.findings[0].finding_id, "finding-xyz");
+    assert.equal(manifest.fixes.length, 1);
+    assert.equal(manifest.verifier_results[0].verified, true);
+    assert.ok(okR2.store.has(manifest.findings[0].finding_key));
+    assert.ok(okR2.store.has(manifest.fixes[0].fix_key));
+    const findingObj = JSON.parse(
+      await okR2.get(manifest.findings[0].finding_key).then((o) => o.text()),
+    );
+    assert.equal(findingObj.title, "Parser overflow");
+    assert.equal(findingObj.evidence.report_md, "# Bug");
+    assert.ok(okR2.store.has(findingObj.patches.repro_patch_key));
+    assert.ok(okR2.store.has(findingObj.patches.fix_patch_key));
+    assert.ok(okR2.store.has(findingObj.patches.report_key));
+    assert.ok(manifest.artifacts.some((a) => a.kind === "patches"));
+    assert.ok(manifest.artifacts.some((a) => a.kind === "reports"));
+    assert.ok(manifest.artifacts.some((a) => a.kind === "verifier-logs"));
   });
 
   it("retrieves archived logs via REST and MCP, lists objects/downloads, and enforces ownership", async () => {
     const fakeR2 = makeFakeR2();
+    const archiveDate = new Date().toISOString().slice(0, 10);
     const { core } = makeArchiveCore(fakeR2);
     await startArchivedCampaign(core, {
       campaignId: "camp-retrieve-1",
       user: "alice",
       repo: "acme/app",
+      archiveDate,
     });
     await core.step();
     const final = await core.step();
@@ -581,12 +636,17 @@ describe("Campaign log R2 archive", () => {
     );
     assert.equal(archiveRes.status, 200);
     const archiveJson = await archiveRes.json();
-    assert.equal(archiveJson.archive.prefix, "campaigns/alice/acme/app/camp-retrieve-1");
+    assert.equal(
+      archiveJson.archive.prefix,
+      `campaigns/acme/app/${archiveDate}/camp-retrieve-1`,
+    );
     const relKeys = archiveJson.archive.objects.map((o) => o.relative_key);
     assert.ok(relKeys.includes("manifest.json"));
+    assert.ok(relKeys.includes("summary.json"));
     assert.ok(relKeys.includes("log.jsonl"));
     assert.ok(relKeys.some((k) => k.startsWith("iterations/")));
     assert.ok(relKeys.some((k) => k.startsWith("events/")));
+    assert.ok(relKeys.some((k) => k.startsWith("artifacts/")));
     assert.match(archiveJson.archive.download_url_template, /logs\/download\?object=/);
 
     // REST: authenticated download of log.jsonl and manifest.json.
@@ -739,7 +799,12 @@ describe("Campaign log R2 archive", () => {
     assert.ok(allowedJson.logs.length > 0);
     assert.equal(
       resolveCampaignArchiveObjectKey(
-        campaignArchiveIdentity({ campaignId: "camp-retrieve-1", user: "alice", repo: "acme/app" }),
+        campaignArchiveIdentity({
+          campaignId: "camp-retrieve-1",
+          user: "alice",
+          repo: "acme/app",
+          date: archiveDate,
+        }),
         "../escape",
       ),
       null,
