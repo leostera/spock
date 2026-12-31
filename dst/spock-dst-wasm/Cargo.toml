@@ -2,7 +2,7 @@
 
 [package]
 name = "spock-dst-wasm"
-version = "0.18.0"
+version = "0.21.0"
 edition = "2024"
 description = "Universal deterministic WASI sandbox host with VFS, virtual net, snapshots, and host crypto for spock test (mode = dst)"
 

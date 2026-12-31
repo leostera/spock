@@ -1500,7 +1500,7 @@ dependencies = [
 
 [[package]]
 name = "spock-dst-wasm"
-version = "0.18.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "bytes",

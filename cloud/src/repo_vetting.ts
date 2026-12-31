@@ -1,3 +1,6 @@
+import cloudPkg from "../package.json" with { type: "json" };
+const CLOUD_UA_VERSION = cloudPkg.version.split(".").slice(0, 2).join(".");
+
 // Pre-clone supply-chain vetting, repo convention discovery, static security belt-and-suspenders
 // checks, and standardized Spock Cloud GitHub PR/Issue attribution & formatting.
 //
@@ -193,7 +196,7 @@ async function fetchGithubJson<T>(
 ): Promise<{ status: number; data: T | null }> {
   const headers: Record<string, string> = {
     accept: "application/vnd.github+json",
-    "user-agent": "spock-cloud-vetter/0.18",
+    "user-agent": `spock-cloud-vetter/${CLOUD_UA_VERSION}`,
   };
   if (githubToken) headers.authorization = `Bearer ${githubToken}`;
   const res = await fetchImpl(url, {
@@ -224,7 +227,7 @@ async function fetchGithubRawText(
   const url = `https://api.github.com/repos/${repo}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`;
   const headers: Record<string, string> = {
     accept: "application/vnd.github.raw+json",
-    "user-agent": "spock-cloud-vetter/0.18",
+    "user-agent": `spock-cloud-vetter/${CLOUD_UA_VERSION}`,
   };
   if (githubToken) headers.authorization = `Bearer ${githubToken}`;
   let res: Response;

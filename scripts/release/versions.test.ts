@@ -13,6 +13,7 @@ const paths = [
   "docs/install.md", "docs/bug_hunting.md", "docs/migration.md", "formal/TypedTLA/README.md", "paper/README.md",
   "crates/spock_trace/README.md", "crates/tear_spock/README.md", "examples/README.md", "specs/README.md", "plugins/README.md",
   "npm/spock-cli/package.json", "plugins/npm/vitest-spock/package.json", "plugins/npm/tear-spock/package.json",
+  "cloud/package.json", "cloud/package-lock.json", "dst/spock-dst-wasm/Cargo.toml", "dst/spock-dst-wasm/Cargo.lock",
   "npm/spock-cli/README.md", "plugins/npm/vitest-spock/README.md", "plugins/npm/tear-spock/README.md",
   "sites/spock.leostera.dev/src/landing.ts", "sites/spock.leostera.dev/src/book/chapters/ch8.ts", ...SITE_PROMOTION_PATHS,
   ...["npm/e2e/consumer", "examples/reset-cause", "examples/write-options"].flatMap(dir => [`${dir}/package.json`, `${dir}/package-lock.json`]),
@@ -53,6 +54,26 @@ function normalizeCoreFixture(root: string): void {
     write(root, path, JSON.stringify(pkg, null, 2) + "\n");
   }
   write(root, "CITATION.cff", read(root, "CITATION.cff").replace(/^version: "[^"]+"/m, 'version: "0.13.0"'));
+  const cloudPkg = JSON.parse(read(root, "cloud/package.json"));
+  cloudPkg.version = "0.13.0";
+  write(root, "cloud/package.json", JSON.stringify(cloudPkg, null, 2) + "\n");
+  write(
+    root,
+    "cloud/package-lock.json",
+    read(root, "cloud/package-lock.json")
+      .replace(/(^  "name": "spock-cloud",\r?\n  "version": ")[^"]+(")/m, "$10.13.0$2")
+      .replace(/(^      "name": "spock-cloud",\r?\n      "version": ")[^"]+(")/m, "$10.13.0$2"),
+  );
+  write(
+    root,
+    "dst/spock-dst-wasm/Cargo.toml",
+    read(root, "dst/spock-dst-wasm/Cargo.toml").replace(/(^name = "spock-dst-wasm"\r?\nversion = ")[^"]+(")/m, "$10.13.0$2"),
+  );
+  write(
+    root,
+    "dst/spock-dst-wasm/Cargo.lock",
+    read(root, "dst/spock-dst-wasm/Cargo.lock").replace(/(^name = "spock-dst-wasm"\r?\nversion = ")[^"]+(")/m, "$10.13.0$2"),
+  );
   // Live docs and site carry whatever release is current; the fixture's are pinned to 0.14.0.
   for (const field of DOC_FIELDS) {
     write(root, field.path, read(root, field.path).replace(field.pattern,
@@ -98,6 +119,8 @@ describe("coordinated release version plans", () => {
     expect(snapshot(root)).toEqual(before);
     expect(edits.map(edit => edit.path).sort()).toEqual([
       "Cargo.toml", "Cargo.lock", "CITATION.cff",
+      "cloud/package.json", "cloud/package-lock.json",
+      "dst/spock-dst-wasm/Cargo.toml", "dst/spock-dst-wasm/Cargo.lock",
       "npm/spock-cli/package.json", "plugins/npm/vitest-spock/package.json", "plugins/npm/tear-spock/package.json",
     ].sort());
     expect(edits.every(edit => !edit.path.startsWith("/") && edit.before !== edit.after)).toBe(true);
@@ -118,6 +141,12 @@ describe("coordinated release version plans", () => {
     expect(lock.package.filter(pkg => pkg.source !== undefined)).toEqual(original.package.filter(pkg => pkg.source !== undefined));
     expect(read(root, "CITATION.cff")).toContain('version: "0.14.0"');
     expect(read(root, "CITATION.cff")).toContain('date-released: "2026-12-08"');
+    expect(JSON.parse(read(root, "cloud/package.json")).version).toBe("0.14.0");
+    const cloudLock = JSON.parse(read(root, "cloud/package-lock.json"));
+    expect(cloudLock.version).toBe("0.14.0");
+    expect(cloudLock.packages[""].version).toBe("0.14.0");
+    expect(read(root, "dst/spock-dst-wasm/Cargo.toml")).toContain("name = \"spock-dst-wasm\"\nversion = \"0.14.0\"");
+    expect(read(root, "dst/spock-dst-wasm/Cargo.lock")).toContain("name = \"spock-dst-wasm\"\nversion = \"0.14.0\"");
     checkVersions(root, "0.14.0");
     expect(planVersionEdits(root, "0.14.0", "2026-12-08")).toEqual([]);
   });

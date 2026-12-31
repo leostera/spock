@@ -5894,7 +5894,8 @@ describe("Round-2 Control Plane & Storage regressions (R2-BE-* & R2-CLI-*)", () 
     // R3-BRG-03 / 04 / 13: cloud/cloudflare.config.ts
     const cfConfig = readFileSync(join(cloudRoot, "cloudflare.config.ts"), "utf8");
     assert.match(cfConfig, /"\/mcp\/\*"/, "runWorkerFirst must include /mcp/*");
-    assert.match(cfConfig, /SPOCK_CLOUD_VERSION:\s*bindings\.text\("0\.18\.0"\)/);
+    assert.match(cfConfig, /import\s+pkg\s+from\s+"\.\/package\.json"\s+with\s+\{\s*type:\s*"json"\s*\}/);
+    assert.match(cfConfig, /SPOCK_CLOUD_VERSION:\s*bindings\.text\(pkg\.version\)/);
     assert.match(cfConfig, /SPOCK_RUNNER_CONTAINER_NAME/);
     assert.match(cfConfig, /SPOCK_VERIFIER_CONTAINER_NAME/);
     assert.match(cfConfig, /WORKER_NAME === "spock-cloud" \? "spock-runner" : `\$\{WORKER_NAME\}-runner`/);
@@ -5918,9 +5919,19 @@ describe("Round-2 Control Plane & Storage regressions (R2-BE-* & R2-CLI-*)", () 
     assert.match(exportsSection, /CampaignAgent:\s*exports\.durableObject\(\{\s*storage:\s*"sqlite"\s*\}\)/);
     assert.match(exportsSection, /EventHub:\s*exports\.durableObject\(\{\s*storage:\s*"sqlite"\s*\}\)/);
 
-    // R3-BRG-13: cloud/package.json version 0.18.0
+    // R3-BRG-13: cloud/package.json, package-lock.json, and dst/spock-dst-wasm stay in lockstep with workspace Cargo.toml
+    const repoRoot = resolve(cloudRoot, "..");
+    const rootCargo = readFileSync(join(repoRoot, "Cargo.toml"), "utf8");
+    const wsVersionMatch = /\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"/m.exec(rootCargo);
+    assert.ok(wsVersionMatch, "expected [workspace.package] version in Cargo.toml");
+    const workspaceVersion = wsVersionMatch[1];
     const pkg = JSON.parse(readFileSync(join(cloudRoot, "package.json"), "utf8"));
-    assert.equal(pkg.version, "0.18.0");
+    assert.equal(pkg.version, workspaceVersion);
+    const pkgLock = JSON.parse(readFileSync(join(cloudRoot, "package-lock.json"), "utf8"));
+    assert.equal(pkgLock.version, workspaceVersion);
+    assert.equal(pkgLock.packages[""].version, workspaceVersion);
+    const dstCargo = readFileSync(join(repoRoot, "dst", "spock-dst-wasm", "Cargo.toml"), "utf8");
+    assert.match(dstCargo, new RegExp(`^name = "spock-dst-wasm"\r?\nversion = "${workspaceVersion.replace(/\./g, "\\.")}"$`, "m"));
   });
 
   it("R3-BRG-08, R3-BRG-09, R3-BRG-14: worker entry_bins Tier-1 bypass guard, auto_symmetry/max_memory validation & forwarding, unsafe seed integer rejection", async () => {

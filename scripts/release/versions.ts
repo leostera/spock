@@ -185,6 +185,42 @@ function planPackages(root: string, current: string, next: string): FilePlan[] {
   });
 }
 
+function planCloud(root: string, current: string, next: string): FilePlan[] {
+  const pkgFile = new FilePlan(root, "cloud/package.json");
+  const pkg = object(JSON.parse(pkgFile.before), pkgFile.path);
+  requireThat(pkg.name === "spock-cloud" && pkg.version === current, `${pkgFile.path}: cloud package identity/version differs`);
+  changeField(pkgFile, /(^\s*"version"\s*:\s*")([^"]+)(")/gm, current, next);
+
+  const lockFile = new FilePlan(root, "cloud/package-lock.json");
+  const lock = object(JSON.parse(lockFile.before), lockFile.path);
+  const lockPackages = object(lock.packages, "cloud/package-lock.json packages");
+  const lockRoot = object(lockPackages[""], "cloud/package-lock.json root package");
+  requireThat(
+    lock.name === "spock-cloud" && lock.version === current && lockRoot.name === "spock-cloud" && lockRoot.version === current,
+    `${lockFile.path}: cloud lockfile root identity/version differs`,
+  );
+  changeField(lockFile, /(^  "name": "spock-cloud",\r?\n  "version": ")([^"]+)(")/gm, current, next);
+  changeField(lockFile, /(^      "name": "spock-cloud",\r?\n      "version": ")([^"]+)(")/gm, current, next);
+
+  const dstCargo = new FilePlan(root, "dst/spock-dst-wasm/Cargo.toml");
+  const dstDoc = toml(dstCargo.before, dstCargo.path);
+  const dstPkg = object(dstDoc.package, dstCargo.path);
+  requireThat(dstPkg.name === "spock-dst-wasm" && dstPkg.version === current, `${dstCargo.path}: dst package identity/version differs`);
+  changeField(dstCargo, /(^name = "spock-dst-wasm"\r?\nversion = ")([^"]+)(")/gm, current, next);
+
+  const dstLock = new FilePlan(root, "dst/spock-dst-wasm/Cargo.lock");
+  const dstLockPackages = toml(dstLock.before, dstLock.path).package;
+  requireThat(Array.isArray(dstLockPackages), `${dstLock.path}: missing packages`);
+  const dstLocal = dstLockPackages.map(raw => object(raw, "dst lock package")).filter(entry => entry.source === undefined);
+  requireThat(
+    dstLocal.length === 1 && dstLocal[0]!.name === "spock-dst-wasm" && dstLocal[0]!.version === current,
+    `${dstLock.path}: wrong source-less spock-dst-wasm version`,
+  );
+  changeField(dstLock, /(^name = "spock-dst-wasm"\r?\nversion = ")([^"]+)(")/gm, current, next);
+
+  return [pkgFile, lockFile, dstCargo, dstLock];
+}
+
 function planCitation(root: string, current: string, next: string, date: string): FilePlan {
   const file = new FilePlan(root, "CITATION.cff");
   changeField(file, /(^version:\s*")([^"]+)(")/gm, current, next);
@@ -296,6 +332,7 @@ export function planVersionEdits(root: string, next: string, date: string): Vers
   checkVersions(root, current);
   return [
     ...planCargo(root, current, next), ...planPackages(root, current, next),
+    ...planCloud(root, current, next),
     planCitation(root, current, next, date), ...planStableDocs(root, current, next),
   ].filter(file => file.before !== file.after).map(({ path, before, after }) => ({ path, before, after }))
     .sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);

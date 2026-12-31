@@ -8,6 +8,10 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
+import cloudPkg from "../package.json" with { type: "json" };
+
+const DEFAULT_SPOCK_CLOUD_VERSION = cloudPkg.version;
+const CLOUD_UA_VERSION = DEFAULT_SPOCK_CLOUD_VERSION.split(".").slice(0, 2).join(".");
 import { KeystoneReadCache } from "keystonedb/client";
 import {
   Keystone,
@@ -1900,7 +1904,7 @@ function buildHealthPayload(
   return {
     ok: true,
     service: "spock-cloud",
-    version: env.SPOCK_CLOUD_VERSION ?? "0.17.0",
+    version: env.SPOCK_CLOUD_VERSION ?? DEFAULT_SPOCK_CLOUD_VERSION,
     protocol_version: 1,
     storage: "keystonedb",
     runtimes: DEFAULT_RUNTIMES,
@@ -3347,7 +3351,7 @@ export async function triggerRepoScanService(
     fetch(`https://api.github.com/repos/${opts.repo}/commits/${encodeURIComponent(branch)}`, {
       headers: {
         accept: "application/vnd.github+json",
-        "user-agent": "spock-for-github/0.18",
+        "user-agent": `spock-for-github/${CLOUD_UA_VERSION}`,
         "x-github-api-version": "2022-11-28",
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
@@ -3456,7 +3460,7 @@ export async function triggerRepoScanService(
         headers: {
           accept: "application/vnd.github+json",
           ...(workingToken ? { authorization: `Bearer ${workingToken}` } : {}),
-          "user-agent": "spock-for-github/0.18",
+          "user-agent": `spock-for-github/${CLOUD_UA_VERSION}`,
           "x-github-api-version": "2022-11-28",
         },
         signal: AbortSignal.timeout(10_000),
@@ -3604,7 +3608,7 @@ async function handlePublicMcpRequest(c: AppContext): Promise<Response> {
 
   return handleMcpRequest(c.req.raw, {
     storage,
-    version: c.env.SPOCK_CLOUD_VERSION ?? "0.17.0",
+    version: c.env.SPOCK_CLOUD_VERSION ?? DEFAULT_SPOCK_CLOUD_VERSION,
     runtimes: DEFAULT_RUNTIMES,
     user: rec.user,
     scope: "user",
@@ -4872,7 +4876,7 @@ async function handleOverview(c: AppContext) {
     ]);
   return c.json({
     service: "spock-cloud",
-    version: c.env.SPOCK_CLOUD_VERSION ?? "0.17.0",
+    version: c.env.SPOCK_CLOUD_VERSION ?? DEFAULT_SPOCK_CLOUD_VERSION,
     user: identity.user,
     auth_mode: identity.authMode,
     runtimes: DEFAULT_RUNTIMES,
@@ -5417,7 +5421,7 @@ export async function stagePublicGithubRepo(
       headers: {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${authToken}`,
-        "user-agent": "spock-cloud-verifier/0.18",
+        "user-agent": `spock-cloud-verifier/${CLOUD_UA_VERSION}`,
         "x-github-api-version": "2022-11-28",
       },
       signal: AbortSignal.timeout(30_000),
@@ -5427,7 +5431,7 @@ export async function stagePublicGithubRepo(
     const url = `https://codeload.github.com/${repo}/tar.gz/${baseSha}`;
     resp = await fetch(url, {
       redirect: "follow",
-      headers: { "user-agent": "spock-cloud-verifier/0.18" },
+      headers: { "user-agent": `spock-cloud-verifier/${CLOUD_UA_VERSION}` },
       signal: AbortSignal.timeout(30_000),
     });
   }
@@ -6707,7 +6711,7 @@ app.all("/mcp", async (c) => {
   const publish = c.get("publish");
   return handleMcpRequest(c.req.raw, {
     storage,
-    version: c.env.SPOCK_CLOUD_VERSION ?? "0.17.0",
+    version: c.env.SPOCK_CLOUD_VERSION ?? DEFAULT_SPOCK_CLOUD_VERSION,
     runtimes: DEFAULT_RUNTIMES,
     user: identity.user,
     scope: "operator",
@@ -7602,7 +7606,7 @@ publicApp.use("*", securityHeadersMiddleware);
 publicApp.use("*", csrfProtectionMiddleware);
 publicApp.onError(handleAppError);
 publicApp.get("/health", async (c) => {
-  const version = c.env.SPOCK_CLOUD_VERSION ?? "0.17.0";
+  const version = c.env.SPOCK_CLOUD_VERSION ?? DEFAULT_SPOCK_CLOUD_VERSION;
   const authHeader = c.req.header("authorization");
   if (authHeader) {
     const rawToken = extractBearerToken(authHeader);

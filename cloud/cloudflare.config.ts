@@ -6,6 +6,7 @@
 // - Custom domain via `SPOCK_DOMAIN` env var (workersDev: false, previewUrls: false)
 import { bindings, defineConfig, defineContainer, exports, triggers } from "cf/config";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+import pkg from "./package.json" with { type: "json" };
 
 declare const process: { readonly env: Record<string, string | undefined> };
 
@@ -88,7 +89,7 @@ export default defineConfig(({ mode }) => {
       },
       env: {
         ASSETS: bindings.assets(),
-        SPOCK_CLOUD_VERSION: bindings.text("0.18.0"),
+        SPOCK_CLOUD_VERSION: bindings.text(pkg.version),
         ...(PORTAL_ONLY ? { SPOCK_PUBLIC_PORTAL: bindings.text("1") } : {}),
         AI: bindings.ai(),
         LOADER: bindings.workerLoader(),

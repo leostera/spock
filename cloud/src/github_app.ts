@@ -4,6 +4,8 @@
 // Pure WebCrypto (zero Node-only crypto deps) — runs natively in Cloudflare Workers & Node 22+.
 
 import { constantTimeEqual } from "./protocol.ts";
+import cloudPkg from "../package.json" with { type: "json" };
+const CLOUD_UA_VERSION = cloudPkg.version.split(".").slice(0, 2).join(".");
 import { SPOCK_CLOUD_COAUTHOR_TRAILER, SPOCK_GITHUB_APP_ID } from "./repo_vetting.ts";
 import type { PortalMaintainedRepo } from "./storage.ts";
 
@@ -265,7 +267,7 @@ async function ghFetchWithMeta<T>(
     headers: {
       accept: opts?.accept ?? "application/vnd.github+json",
       authorization: `Bearer ${token}`,
-      "user-agent": "spock-for-github/0.18",
+      "user-agent": `spock-for-github/${CLOUD_UA_VERSION}`,
       "x-github-api-version": "2022-11-28",
       ...(opts?.body !== undefined ? { "content-type": "application/json" } : {}),
     },
@@ -330,7 +332,7 @@ export async function findRepoInstallationId(
     headers: {
       accept: "application/vnd.github+json",
       authorization: `Bearer ${jwt}`,
-      "user-agent": "spock-for-github/0.18",
+      "user-agent": `spock-for-github/${CLOUD_UA_VERSION}`,
       "x-github-api-version": "2022-11-28",
     },
     signal: AbortSignal.timeout(15_000),
@@ -669,7 +671,7 @@ async function fetchRepoFileAtRef(
       headers: {
         accept: "application/vnd.github.raw+json",
         authorization: `Bearer ${token}`,
-        "user-agent": "spock-for-github/0.18",
+        "user-agent": `spock-for-github/${CLOUD_UA_VERSION}`,
       },
       signal: AbortSignal.timeout(15_000),
     },
@@ -1040,7 +1042,7 @@ export async function exchangeGithubOAuthCode(
     headers: {
       accept: "application/json",
       "content-type": "application/json",
-      "user-agent": "spock-for-github/0.18",
+      "user-agent": `spock-for-github/${CLOUD_UA_VERSION}`,
     },
     body: JSON.stringify({
       client_id: clientId,
