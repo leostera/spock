@@ -109,6 +109,24 @@ latency on a tiny model, or compare state counts from a BDD with explicitly enum
 The `fleet-repair-14` case is a useful contrast: repairing 14 independent sites in any order yields
 16,384 reachable subsets but a compact symbolic representation. It asks the same `AG EF` question.
 
+## Built-set disjointness (`Op2::Disjoint`)
+
+[`crates/spock_engine/bench/disjoint.rs`](../crates/spock_engine/bench/disjoint.rs) measures
+`(A & B).is_empty()` on two already-built sets across 12 scenarios (40×40 row sets, overlaps,
+uneven sizes, `Set<Int>`, and a lazy operand still streamed without materialization). Each
+state checks `self.a` against 50 sets in `self.bs` for 5,000 transitions; every run must find
+the expected 5,001 distinct states and `Ok` outcome on both the machine-code and VM backends.
+
+```sh
+cargo gc run --release -p spock_engine --example disjoint -- 5000 3
+```
+
+Saved results: [`crates/spock_engine/bench/disjoint-2026-12-31.json`](../crates/spock_engine/bench/disjoint-2026-12-31.json)
+(Apple M1 Ultra, 128 GB, macOS 26.5, 2026-12-31). The early-exit merge behind
+`Op2::Disjoint` is proved equal to membership testing in
+[`formal/TypedTLA/TypedTLA/LazySets.lean`](../formal/TypedTLA/TypedTLA/LazySets.lean)
+(`disjointMerge_eq_all_not_mem`).
+
 ## Trait-aware engine optimizations (`75de712` vs `23e3ff2`)
 
 [`traits/run.py`](traits/run.py) compares the pre-optimization baseline (`75de712`) against

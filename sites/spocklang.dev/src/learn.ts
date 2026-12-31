@@ -99,7 +99,7 @@ export function learnPage(): string {
         <a class="cmp-index-card" href="/diff.md">
           <span class="cmp-index-kicker">CLI · Semantic Diff</span>
           <h2>Semantic diff</h2>
-          <p>Compare two specs structurally and behaviourally with <code>spock diff</code> — pair mode, git mode, and <code>--max-states</code> caps.</p>
+          <p>Compare two specs structurally and behaviourally with <code>spock diff</code> — pair mode, git mode, <code>--workers N</code>, isomorphism/bisimulation proofs, and the TLA+/Quint migration cache (<code>--no-cache</code>, <code>SPOCK_TIMINGS=1</code>).</p>
           <span class="cmp-index-cta">Read diff.md →</span>
         </a>
       </div>`,

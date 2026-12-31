@@ -133,7 +133,7 @@
   }
 }
 
-/* Exact wordmark + logo mark from spock.leostera.dev */
+/* Exact wordmark + logo mark from spocklang.dev */
 .spock-wordmark {
   display: inline-flex;
   align-items: center;
@@ -169,7 +169,7 @@
   color: var(--spock-term-dim);
 }
 
-/* Spock syntax highlighting (aligned with spock.leostera.dev) */
+/* Spock syntax highlighting (aligned with spocklang.dev) */
 .spock-paint {
   color: var(--spock-code-ink);
   tab-size: 4;

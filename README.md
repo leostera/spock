@@ -246,8 +246,13 @@ kernels. A liveness violation triggers CPU replay to produce a concrete trace.
 - **Linter & migration:** `spock lint` catches modeling bugs and state-space bloat (also wired
   into `spock lsp` and `spock mcp`); `spock migrate` translates TLA+ (`.tla` + `.cfg`) and
   Quint (`.qnt`) specs into typed `.spock`.
+- **Semantic diff:** `spock diff` compares two specs structurally and behaviourally in pair
+  mode or git mode, with proven isomorphism, bisimulation, refinement, and witnessed
+  divergence verdicts. Use `--workers N` for parallel side exploration, and see
+  [diff.md](https://spocklang.dev/diff.md) for `--no-cache`, `SPOCK_TIMINGS=1`, and the
+  content-addressed TLA+/Quint migration cache.
 - **Local daemon & MCP:** `spock daemon` keeps a warm Cranelift JIT cache, file-watching
-  pre-warmer, and host OOM watchdog; `spock mcp` exposes 16 verification tools over stdio.
+  pre-warmer, and host OOM watchdog; `spock mcp` exposes 23 verification tools over stdio.
 - [Ecosystem plugins](plugins/README.md) provide publishable trace-conformance packages
   under `./plugins/<pkg-registry>/<pkg-name>/` for Jest, Go, pytest, Ruby, Elixir,
   Erlang, Gleam, Kotlin, C# and Swift.

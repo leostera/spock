@@ -42,8 +42,9 @@ Proof progress reports phases, elapsed time and real obligation counts on stderr
 states explored; quiet/JSON suppress it. An induction CTI may be unreachable, not a bug.
 These suite changes, `Nat`, `exists` and rooted imports are new in 0.14.0.
 `spock skill` prints this file. `spock check --help`, `spock prove --help`,
-`spock test --help`, `spock trace --help`, `spock lint --help`, `spock migrate --help`,
-`spock daemon --help`, `spock mcp --help` and `spock fmt --help` list every option.
+`spock test --help`, `spock trace --help`, `spock lint --help`, `spock diff --help`,
+`spock migrate --help`, `spock daemon --help`, `spock mcp --help` and `spock fmt --help` list
+every option.
 For setup instructions and basic commands, see [install.md](https://spocklang.dev/install.md); for
 the exhaustive syntax reference, see [syntax.md](https://spocklang.dev/syntax.md).
 [Moving from 0.13.0 to 0.14.0](https://spocklang.dev/migration.md) explains the syntax, import and
@@ -492,12 +493,13 @@ post-state; never use model predictions as observations.
 | `spock trace FILE TRACE` | checks a run log (file or `-` for stdin) emitted by your test suite against a model |
 | `spock trace gen FILE` | generates concrete valid NDJSON traces (`--strategy coverage\|random\|bfs`), or enumerates bounded reachability/projection witnesses (`--goal FN`, `--project FN`, `--max-depth N`, `--limit N`, `--inputs-only`) |
 | `spock lint [PATHS...]` | finds modeling bugs and state-space bloat, with concrete fixes and verification hints |
+| `spock diff [A B]` | compares specs structurally and behaviourally (pair mode or git mode) with `--workers N`, `--max-states N`, `--structural`, and `--no-cache` |
 | `spock migrate FILE.tla [FILE.cfg]` | migrates a TLA+ (`.tla` + `.cfg`) or Quint (`.qnt`) spec into typed `.spock` |
 | `spock fmt [PATHS...]` | formats files/directories recursively; defaults to `./spec`, including helper libraries |
 | `spock fmt --check [PATHS...]` | does not write; exits 1 if any selected source needs formatting |
 | `spock fmt -` | formats stdin to stdout, without loading imports or checking models |
 | `spock daemon start\|status\|watch\|stop` | manages the local Spock daemon (warm Cranelift JIT cache, file-watching pre-warmer, OOM watchdog) |
-| `spock mcp [--root DIR]` | serves 22 MCP tools (check, prove, lint, fmt, trace, interactive model REPL `session_{state,step,rewind,eval}`, `test_run`, `migrate`) and 3 resources (`spock://skill`, `spock://daemon/status`, `spock://violations`) over stdio |
+| `spock mcp [--root DIR]` | serves 23 MCP tools (check, prove, lint, fmt, trace, diff, interactive model REPL `session_{state,step,rewind,eval}`, `test_run`, `migrate`) and 3 resources (`spock://skill`, `spock://daemon/status`, `spock://violations`) over stdio |
 | `spock x ir\|types\|dump-smt\|memory` | hidden developer utilities (lowered IR, TypeScript trace types, SMT-LIB2 dumps, host RAM stats) |
 | `--filter SUBSTR` | check/prove/lint: select models whose `FILE MODEL` contains SUBSTR |
 | `--workers N` | one total suite search/solver budget; default `$SPOCK_WORKERS`, otherwise available cores |
@@ -526,6 +528,9 @@ coverage gates, and 150/error. It never grades the model's `expect`.
   violations on CPU for shortest traces and falling back to CPU when a model is ineligible.
 - A check of the same model with the same options by the same build answers from the cache,
   and says so on stderr. Use `--no-cache` when timing.
+- `spock diff` caches migrated TLA+/Quint output in the content-addressed `spock_cache`
+  store (`<cache-root>/migrate/v2`). Use `--no-cache` or `SPOCK_NO_CACHE=1` to bypass it,
+  and `SPOCK_TIMINGS=1` for per-phase timings on stderr.
 - `--json` prints `version`, `spec`, `model`, `outcome`, `distinct`, `generated`, `depth`,
   `seconds`, `unchecked` and `trace`, plus CLI `expected`, `expectation_matched` and
   `passed`. Suite success may include an expected counterexample; inspect `outcome`, not
@@ -832,6 +837,8 @@ For complete migration walkthroughs (including `spock migrate`), see
 - [Migrating from TLA+](https://spocklang.dev/migrate_from_tla.md) and
   [Migrating from Quint](https://spocklang.dev/migrate_from_quint.md) walk through porting specs and
   running `spock migrate`.
+- [Semantic diff](https://spocklang.dev/diff.md) covers `spock diff` pair/git modes, verdicts,
+  `--workers`, and the migration cache.
 - [Daemon upkeep](https://spocklang.dev/daemon.md) covers running, watching, and troubleshooting
   `spock daemon`.
 - [Spec-driven bug hunting](https://spocklang.dev/bug_hunting.md) covers mapping contracts, driving

@@ -76,6 +76,7 @@ To check real implementations against your specs, add a dev-only test-runner int
 | `spock trace` | Validate implementation NDJSON traces (`spock trace SPEC TRACE`) or generate concrete valid traces (`spock trace gen SPEC`) |
 | `spock fmt` | Format `.spock` files (`--check` for CI, `-` for stdin); defaults to `./spec` |
 | `spock lint` | Find modeling bugs and state-space bloat with concrete fixes and verification hints |
+| `spock diff` | Compare two specs structurally and behaviourally (pair or git mode), with `--workers N`, `--max-states N`, `--structural`, and `--no-cache` |
 | `spock migrate` | Convert between TLA+ (`.tla` + `.cfg`), Quint (`.qnt`), and `.spock` |
 | `spock daemon` | Manage the local JSON-RPC daemon (warm JIT cache, file-watching pre-warmer, OOM watchdog) |
 | `spock mcp` | Serve the Model Context Protocol over stdio (tools, interactive model REPL, and resources) |
@@ -93,6 +94,7 @@ spock prove spec/protocol.spock --model any_n --triage-depth 6
 spock check spec/protocol.spock --model any_n --symbolic --depth 8
 spock test spec/
 spock trace spec/counter.spock run.jsonl --model safe
+spock diff old.spock new.spock --workers 4
 ```
 
 ### Expectations and output flags

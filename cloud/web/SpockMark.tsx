@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 
 // Articulated Spock hand mark (Vulcan salute -> fist -> crisp lock-in thumbs up, v5)
-// matching spock.leostera.dev. Falls back to static /spock.svg under prefers-reduced-motion.
+// matching spocklang.dev. Falls back to static /spock.svg under prefers-reduced-motion.
 export function SpockMark({
   mode,
   size = 28,

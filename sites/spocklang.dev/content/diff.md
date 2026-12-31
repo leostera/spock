@@ -199,6 +199,11 @@ solvers:
   solver up to **`10_000_000` explored quotient pairs** (guarded by a `1 GiB` checked workspace
   budget). Both positive support certificates and strictly decreasing negative rank certificates
   are independently verified; any budget or verifier failure degrades cleanly to `unknown`.
+  The specification-level soundness of the Paige–Tarjan refinement invariants, split-tree HML
+  soundness, strong-bisimulation quotient invariance (strict and stuttering), and the
+  positive/negative certificate verifiers is mechanized in Lean 4 in
+  `formal/TypedTLA/TypedTLA/BisimSim.lean` (the Lean development proves the verifier
+  specifications, not the Rust implementations).
 
 ## MCP tool (`spock_diff`)
 

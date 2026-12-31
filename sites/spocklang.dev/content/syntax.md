@@ -2,7 +2,7 @@
 
 > **`spock skill`** prints the full coding-agent guide (`skills/spock/SKILL.md`). This document is the exhaustive `.spock` language and syntax reference for Spock **0.21.0**.
 >
-> Related guides: [Install](install.md) · [Migrating from TLA+](migrate_from_tla.md) · [Migrating from Quint](migrate_from_quint.md) · [Version Migration](migration.md)
+> Related guides: [Install](install.md) · [Migrating from TLA+](migrate_from_tla.md) · [Migrating from Quint](migrate_from_quint.md) · [Version Migration](migration.md) · [Semantic Diff](diff.md)
 
 ## Table of Contents
 
@@ -762,10 +762,10 @@ Checks for modeling bugs and state-space bloat across 9 diagnostic codes:
 spock mcp [--root DIR] [--socket PATH] [--allow-any-path]
 ```
 
-Serves **22 tools** and **3 resources** over stdio:
+Serves **23 tools** and **3 resources** over stdio:
 - **Resources:** `spock://skill`, `spock://daemon/status`, `spock://violations`.
 - **Tools:**
-  - Checking, proving & maintenance: `spock_check`, `spock_prove`, `spock_lint`, `spock_fmt`, `spock_migrate`, `spock_violations`
+  - Checking, proving & maintenance: `spock_check`, `spock_prove`, `spock_lint`, `spock_fmt`, `spock_diff`, `spock_migrate`, `spock_violations`
   - Daemon & watch: `spock_daemon_status`, `spock_watch`
   - Traces & tests: `spock_trace_check`, `spock_trace_gen`, `spock_test_list`, `spock_test_run`
   - Interactive model REPL sessions: `spock_session_open`, `spock_session_list`, `spock_session_steps`, `spock_session_choose`, `spock_session_push`, `spock_session_state`, `spock_session_step`, `spock_session_rewind`, `spock_session_eval`, `spock_session_finish`

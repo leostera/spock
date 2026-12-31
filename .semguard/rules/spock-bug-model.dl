@@ -1,6 +1,6 @@
 % A spec in `examples/` shows the bug its checks catch: a model with `expect = ...`.
 %
-% crates/spock/SKILL.md, Work in this order, 5: "Make sure the check can fail." An
+% skills/spock/SKILL.md, Work in this order, 5: "Make sure the check can fail." An
 % invariant that no model breaks may check nothing. Break the design on purpose in a model
 % that inherits the fixed one (`..fixed; expect = invariant(State::safe);`), so `spock check`
 % fails if the check stops catching it.

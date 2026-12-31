@@ -5,7 +5,8 @@
 > [migrate_from_tla.md](migrate_from_tla.md) (migrating from TLA+) ·
 > [migrate_from_quint.md](migrate_from_quint.md) (migrating from Quint) ·
 > [daemon.md](daemon.md) (daemon upkeep) ·
-> [bug_hunting.md](bug_hunting.md) (spec-driven bug hunting).
+> [bug_hunting.md](bug_hunting.md) (spec-driven bug hunting) ·
+> [diff.md](diff.md) (comparing specs with `spock diff`).
 
 # Moving from 0.16.0 to 0.17.0
 
