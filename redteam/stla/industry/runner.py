@@ -99,7 +99,7 @@ def populate(case, root, work):
         target.write_bytes(data)
 
 
-def execute(case, root, exe, stage, seconds, code=None, *, sandbox=True, workers=1, spock_gib=4):
+def execute(case, root, exe, stage, seconds, code=None, *, sandbox=True, workers=1, spock_gib=4, no_gpu=False):
     if type(workers) is not int or workers < 1:
         raise ValueError("workers must be a positive integer")
     with tempfile.TemporaryDirectory() as tmp:
@@ -111,6 +111,8 @@ def execute(case, root, exe, stage, seconds, code=None, *, sandbox=True, workers
             # classify reads that JSONL stream and ignores notes.
             args = ["check", "--json", "--no-cache", "--no-config", "--ignore-expect",
                     "--exact", "--workers", str(workers), "probe.spock"]
+            if no_gpu:
+                args.insert(-1, "--no-gpu")
         else:
             populate(case, root, work)
             module = Path(case["module"]).name

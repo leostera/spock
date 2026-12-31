@@ -58,7 +58,7 @@ def main():
                         and result.get("witness_review") in ("configuration", "diagnostics")
                         and symmetry_control(case, root, exe, timeout, reference, log, model,
                                              captured=oracles.read(k + ".unreduced.log").decode(),
-                                             expected=rc)):
+                                             expected=rc, spock_gib=8 if opts.extended else 4)):
                     status = UNREDUCED[rc]
                 if oracle["status"] in REPLAYED and confirmed(
                     result, REPLAYED[oracle["status"]], oracles.read(k + ".replay.log").decode(), rc, log, **model,

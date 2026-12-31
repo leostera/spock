@@ -1,13 +1,13 @@
-"""Verify a constant-invariant advisory with positive and negative state predicates."""
+"""Independent controls for warnings and reduced counterexamples."""
 
 from hashlib import sha256
 from pathlib import Path
 import re
 import tempfile
 
-from compare import UNREDUCED, WARNING, _configured, _field_name, _unique, classify
+from compare import UNREDUCED, WARNING, _configured, _field_name, _unique, classify, load_check
 from runner import execute, relative
-from witness_constants import configuration_text
+from witness_constants import configuration_text, finite_binding, named_literal
 from witness_values import enum_labels
 
 ADVISORY = re.compile(
@@ -139,19 +139,96 @@ def _unreduced(config):
     return result
 
 
+def _finite_symmetry_model(model):
+    """Identify only a permutation of the complete literal actor domain.
+
+    The wrapper assigns a uniform integer to each actor. Authenticate the
+    finite assignments and the precise domain before stripping either
+    directive for a second migration.
+    """
+    if not model.get("extension"):
+        return None
+    pattern = re.compile(r"^SYMMETRY(?:[ \t]+|\n[ \t]+)([A-Za-z_]\w*)[ \t]*\n", re.M)
+    names = pattern.findall(model["config"])
+    if len(names) != 1 or pattern.findall(configuration_text(model["config"])) != names:
+        return None
+    config = pattern.sub("", model["config"])
+    cfg = configuration_text(config)
+    plain = dict(model, config=config)
+    mapping = re.compile(r"^    symmetry = \[([A-Z_]\w*)\];\n(?=^}\s*\Z)", re.M)
+    domains = mapping.findall(model["code"])
+    if len(domains) != 1:
+        return None
+    plain["code"] = mapping.sub("", model["code"])
+    binding = finite_binding(cfg, model["source"], plain["code"], model["extension"],
+                             uniform=True)
+    if not binding or domains != [binding.domain] or len(binding.atoms) < 2:
+        return None
+    targets = re.findall(rf"\b{binding.domain}\s*<-\s*([A-Za-z]\w*)", cfg)
+    symmetry = named_literal(model["source"], names[0])
+    if len(targets) != 1 or symmetry != f"Permutations({targets[0]})":
+        return None
+    return plain
+
+
+def _exact_deadlock(reference, check, model):
+    result = classify(11, reference, 11, check, **model)
+    return (result["status"] == "witness-match"
+            and all(result[k] == result["ref_" + k] for k in ("distinct", "generated", "depth")))
+
+
+def _finite_symmetry_control(case, root, spock, seconds, reference, check, model,
+                             stla, dest, captured, spock_gib):
+    plain = _finite_symmetry_model(model)
+    if not plain or not _exact_deadlock(reference, check, plain):
+        return False
+    with tempfile.TemporaryDirectory() as tmp:
+        staging = Path(tmp)
+        derived = _stage(case, root, staging, model["source"], plain["config"])
+        rc, _, notes, code = execute(
+            derived, staging, spock, "migrate", seconds, sandbox=stla is not None,
+        )
+        if rc or code != plain["code"] or notes != plain["migration"]:
+            return False
+        if stla is not None:
+            rc, _, captured, _ = execute(derived, staging, stla, "reference", seconds)
+            if rc != 11:
+                return False
+        # The reduced witness must also match the concrete sTLA+ trace,
+        # without requiring the reduced and unreduced graph sizes to agree.
+        if classify(11, captured, 11, check, **plain)["status"] != "witness-match":
+            return False
+        rc, _, full, _ = execute(
+            derived, staging, spock, "check", seconds, code,
+            sandbox=stla is not None, spock_gib=spock_gib, no_gpu=True,
+        )
+    if rc != 11 or not _exact_deadlock(captured, full, plain):
+        return False
+    if load_check(check)["trace"] != load_check(full)["trace"]:
+        return False
+    if dest is not None:
+        (dest / "unreduced.cfg").write_text(plain["config"])
+        (dest / "unreduced.log").write_text(captured)
+        (dest / "unreduced-check.log").write_text(full)
+    return True
+
+
 def symmetry_control(case, root, spock, seconds, reference, check, model, *,
-                     stla=None, dest=None, captured=None, expected=11):
+                     stla=None, dest=None, captured=None, expected=11, spock_gib=4):
     """Require the same typed safety failure with and without state-space reduction.
 
     The caller has already checked both original exit codes. Re-import the
-    unreduced configuration and demand byte-identical Spock code. An entire
-    second sTLA+ search must agree, including the unreduced graph summary.
+    unreduced configuration and demand identical Spock code except for an
+    authenticated finite-domain symmetry directive. An entire second sTLA+
+    search must agree, including the unreduced graph summary.
     """
+    if (stla is None) == (captured is None) or expected not in UNREDUCED:
+        return False
     config = _unreduced(model["config"])
-    if config is None or (stla is None) == (captured is None):
-        return False
-    if expected not in UNREDUCED:
-        return False
+    if config is None:
+        return expected == 11 and _finite_symmetry_control(
+            case, root, spock, seconds, reference, check, model, stla, dest, captured, spock_gib,
+        )
     # Removing the directive may remove a single notice that explains why
     # Spock already explored the full graph. Require every other byte of the
     # migration log to agree, including all enum and variant metadata.

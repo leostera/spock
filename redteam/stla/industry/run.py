@@ -72,7 +72,7 @@ def run_one(case, root, opts, folder, reverse):
                     and result.get("witness_review") in ("configuration", "diagnostics")
                     and symmetry_control(case, root, opts.spock, opts.seconds, logs["reference"],
                                          logs["check"], model, stla=opts.stla, dest=folder,
-                                         expected=rc)):
+                                         expected=rc, spock_gib=opts.spock_gib)):
                 result.update(status=UNREDUCED[rc], eligible=False)
             predicate = projection(result, logs["check"], logs["reference"], **model)
             if predicate is not None:
