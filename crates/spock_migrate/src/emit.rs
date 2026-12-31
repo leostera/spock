@@ -9558,6 +9558,15 @@ impl<'a> Emitter<'a> {
                         .iter()
                         .filter_map(|v| v.fields.iter().find(|(k, _)| k == field).map(|(_, t)| t))
                         .collect();
+                    // A concrete response can omit a field read only in
+                    // another action branch. Preserve the demanded error,
+                    // including construction of the response itself.
+                    if field_tys.is_empty()
+                        && let Some(ty) = expected
+                    {
+                        let absent = missing_field_value(ty);
+                        return format!("({{ let _record = {b}; {absent} }})");
+                    }
                     let best_fty = field_tys
                         .iter()
                         .copied()
@@ -11691,7 +11700,7 @@ impl<'a> Emitter<'a> {
                     && let Some(te) = self.env.tagged_enums.get(&tn)
                     && field == &te.tag_field
                 {
-                    let b_str = self.emit_expr(base, scope, None);
+                    let b_str = group_condition(self.emit_expr(base, scope, None));
                     let mut arms: Vec<String> = te
                         .variants
                         .iter()
