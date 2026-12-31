@@ -514,7 +514,7 @@ fn diff_programs_with_iso_budget_timed(
         };
 
     let t_cmp = Instant::now();
-    let report = move || -> DiffReport {
+    let report = (move || -> DiffReport {
         if let Some(reason) = &ga.truncation_reason {
             notes.push(format!("side a truncated: {reason}"));
         }
@@ -865,9 +865,9 @@ fn diff_programs_with_iso_budget_timed(
             properties,
             notes,
         }
-    };
+    })();
     timing.compare_duration = t_cmp.elapsed();
-    report()
+    report
 }
 
 /// Diffs two inspected sides across all paired models.

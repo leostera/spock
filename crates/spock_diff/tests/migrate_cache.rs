@@ -62,6 +62,11 @@ fn tla_cold_miss_to_warm_hit_is_byte_identical_including_typecheck_diagnostics()
     assert_eq!(cold.timings.side_b_loads[0].cache_status, MigrationCacheStatus::NotApplicable);
     assert_eq!(cold.reports.len(), 1);
     assert_eq!(cold.reports[0].verdict, Verdict::Identical);
+    let pair_timing = &cold.timings.pairs[0];
+    assert!(pair_timing.lower_duration > std::time::Duration::ZERO);
+    assert!(pair_timing.explore_a_duration > std::time::Duration::ZERO);
+    assert!(pair_timing.explore_b_duration > std::time::Duration::ZERO);
+    assert!(pair_timing.compare_duration > std::time::Duration::ZERO);
 
     let warm = diff_pair_paths_with_timings(&tla_path, Some(&cfg_path), &spock_path, None, &opts);
     assert_eq!(warm.timings.side_a_loads[0].cache_status, MigrationCacheStatus::Hit);

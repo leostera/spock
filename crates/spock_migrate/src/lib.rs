@@ -54,8 +54,8 @@ pub fn migrate_file(
     migrate_file_inner(tla_path, cfg_path, opts, None)
 }
 
-/// Same as [`migrate_file`], reporting every file read, missing-path probe, and directory scan to
-/// `observer` so callers can track exact migration dependencies.
+/// Same as [`migrate_file`], reporting every file read and missing-path probe to `observer` so
+/// callers can track exact migration dependencies.
 pub fn migrate_file_with_observer(
     tla_path: &Path,
     cfg_path: Option<&Path>,
