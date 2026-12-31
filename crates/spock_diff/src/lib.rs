@@ -20,7 +20,10 @@ pub use structural::{ActionChange, ActionsDiff, AddedRemovedDiff, NameChangeDiff
 pub use witness::{PropertyStatus, PropertyVerdict, Witness};
 
 use crate::{
-    bisim::{BisimLabels, BisimResult, check_bisimulation, check_completed_simulation},
+    bisim::{
+        BisimLabels, BisimOutcome, BisimResult, NonBisimAnalysis, analyze_bisimulation,
+        check_bisimulation, check_completed_simulation,
+    },
     canonical::{CommonFields, project_labels},
     isomorphism::{
         IsoBudget, IsoResult, check_isomorphism_with_budget, try_exact_state_isomorphism,
@@ -458,7 +461,7 @@ pub fn diff_programs_with_iso_budget(
     };
 
     let both_complete = !ga.truncated && !gb.truncated;
-    let mut cached_bisim_witness: Option<Witness> = None;
+    let mut deferred_bisim: Option<Box<NonBisimAnalysis>> = None;
     let mut iso_undecided = false;
 
     // 1. Proven isomorphism -> Identical.
@@ -494,18 +497,8 @@ pub fn diff_programs_with_iso_budget(
 
         // 2. Proven observable bisimulation / completed simulation (when common fields exist).
         if let Some(proj) = &projected {
-            let render_label =
-                |id: u32| proj.render_predicate(id, &common, prog_a, &ga, prog_b, &gb);
-            match check_bisimulation(
-                &ga,
-                &gb,
-                Some(BisimLabels {
-                    a_labels: &proj.a_labels,
-                    b_labels: &proj.b_labels,
-                    render_label: &render_label,
-                }),
-            ) {
-                BisimResult::Bisimilar => {
+            match analyze_bisimulation(&ga, &gb, Some((&proj.a_labels, &proj.b_labels))) {
+                BisimOutcome::Bisimilar => {
                     notes.push(format!(
                         "proven observable bisimulation over common field(s): {}",
                         common.names.join(", ")
@@ -521,15 +514,10 @@ pub fn diff_programs_with_iso_budget(
                         notes,
                     };
                 }
-                BisimResult::NotBisimilar { distinguishing } => {
-                    if let Some(hml) = distinguishing {
-                        cached_bisim_witness = Some(Witness::Property {
-                            formula: hml.formula,
-                            side: hml.side.to_owned(),
-                        });
-                    }
+                BisimOutcome::NotBisimilar(analysis) => {
+                    deferred_bisim = Some(analysis);
                 }
-                BisimResult::Unknown(reason) => {
+                BisimOutcome::Unknown(reason) => {
                     notes.push(format!("bisimulation undecided: {reason}"));
                 }
             }
@@ -636,8 +624,18 @@ pub fn diff_programs_with_iso_budget(
         };
     }
 
-    // 5. Verified distinguishing HML formula (labeled or unlabeled deadlock-sensitive).
-    if let Some(hml_witness) = cached_bisim_witness {
+    // 5. Verified distinguishing HML formula (lazily reconstructed only after trace search fails).
+    if let (Some(analysis), Some(proj)) = (deferred_bisim, &projected) {
+        let render_label = |id: u32| proj.render_predicate(id, &common, prog_a, &ga, prog_b, &gb);
+        if let Some(hml) = analysis.synthesize_hml_witness(
+            &ga,
+            &gb,
+            Some(BisimLabels {
+                a_labels: &proj.a_labels,
+                b_labels: &proj.b_labels,
+                render_label: &render_label,
+            }),
+        ) {
         notes.push("distinguished by verified Hennessy-Milner modal formula".into());
         return DiffReport {
             a: info_a,
@@ -645,10 +643,11 @@ pub fn diff_programs_with_iso_budget(
             verdict: Verdict::Differs,
             structural,
             behaviour: Some(behaviour),
-            witness: Some(hml_witness),
+            witness: Some(Witness::Property { formula: hml.formula, side: hml.side.to_owned() }),
             properties,
             notes,
         };
+    }
     }
     if both_complete
         && projected.is_none()
