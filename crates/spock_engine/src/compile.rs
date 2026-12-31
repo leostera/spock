@@ -3329,8 +3329,12 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 let out = self.label();
                 let exists = *exists;
                 // A domain is evaluated in full before the quantifier starts.
-                // A failing body also observes the canonical order of a set.
-                let ordered = self.hoist.can_fail(body);
+                // A failing body or dependent domain also observes canonical set order.
+                let ordered = self.hoist.can_fail(body)
+                    || binders
+                        .iter()
+                        .skip(1)
+                        .any(|(_, d)| matches!(d, Domain::Set(s) if self.hoist.can_fail(s)));
                 let mut test = |c: &mut Self, scope: &mut Scope| {
                     let b = c.expr(body, scope)?;
                     let skip = c.label();
@@ -4731,7 +4735,6 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 if !self.setof_bounded(binders) {
                     return Ok(None);
                 }
-                let filter_pure = filter.as_ref().is_none_or(|f| !self.hoist.can_fail(f));
                 let value_pure = !self.hoist.can_fail(value);
                 if filter.is_none() && value_pure && binders.len() == 1 {
                     match &binders[0].1 {
@@ -4747,8 +4750,8 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                     }
                 }
                 let dst = self.fresh(Word::bool(!negated));
-                let done = self.label();
-                if filter_pure && value_pure {
+                if self.setof_infallible(binders, filter.as_deref(), value) {
+                    let done = self.label();
                     self.nest_unordered(binders, &[], scope, &mut |c, scope| {
                         let skip = c.label();
                         if let Some(f) = filter {
@@ -4952,6 +4955,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
     fn try_cartesian_membership(
         &mut self,
         x_reg: Reg,
+        set_span: Span,
         binders: &[(LocalId, Domain)],
         filter: Option<&Expr>,
         value: &Expr,
@@ -4997,26 +5001,114 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 return Ok(None);
             }
         }
-        // Preserve `MAX_ELEMENTS` build-limit errors when statically known domain sizes
-        // exceed `MAX_ELEMENTS` on multi-binder comprehensions (unless matching the legacy
-        // unfiltered `Tuple` over `Domain::Set` fast path).
+        // Preserve `MAX_ELEMENTS` build-limit errors on multi-binder comprehensions (unless
+        // matching the exact legacy unfiltered in-order `Tuple` over independent `Domain::Set`s).
+        let binders_independent = binders.iter().enumerate().all(|(idx, (_, dom))| {
+            let prev = &binders[..idx];
+            let Domain::Set(ds) = dom else { return true };
+            let mut dep = false;
+            ds.visit(&mut |n| {
+                if let ExprKind::Local(l) = n.kind
+                    && prev.iter().any(|(pl, _)| *pl == l)
+                {
+                    dep = true;
+                }
+            });
+            !dep
+        });
         let is_legacy_tuple = filter.is_none()
             && matches!(value.kind, ExprKind::Tuple(_))
             && elems.len() == binders.len()
-            && binders.iter().all(|(_, d)| matches!(d, Domain::Set(_)));
-        if binders.len() > 1 && !is_legacy_tuple {
-            let mut known_prod = 1u64;
-            for (_, dom) in binders {
-                if let Some(n) = self.known_domain_max_len(dom) {
-                    known_prod = known_prod.saturating_mul(n);
-                    if known_prod > MAX_ELEMENTS as u64 {
-                        return Ok(None);
+            && elems
+                .iter()
+                .zip(binders)
+                .all(|(e, (l, _))| matches!(e.kind, ExprKind::Local(el) if el == *l))
+            && binders_independent
+            && binders
+                .iter()
+                .all(|(_, dom)| matches!(dom, Domain::Set(ds) if !self.hoist.can_fail(ds)));
+        let need_runtime_limit_check =
+            binders.len() > 1 && !is_legacy_tuple && !self.setof_bounded(binders);
+        if need_runtime_limit_check
+            && (filter.is_some()
+                || !binders_independent
+                || binders.iter().any(|(_, dom)| match dom {
+                    Domain::Type(_) => false,
+                    Domain::Set(ds) => {
+                        !matches!(
+                            ds.kind,
+                            ExprKind::Builtin(Builtin::RangeSet | Builtin::RangeSetExcl, _)
+                        ) && self.is_lazy_set_expr(ds)
                     }
-                }
-            }
+                }))
+        {
+            return Ok(None);
         }
         let dst = self.fresh(Word::bool(false));
         let done = self.label();
+        let mut pre_evals: Vec<Option<(Reg, SetDom)>> = Vec::new();
+        if need_runtime_limit_check {
+            // Exact runtime cardinality check for unfiltered independent Cartesian products:
+            // `value` injects every binder into a distinct field, so `|S| == prod |D_i|`.
+            // Check zero factors first (so `0 * 50000` returns `false` with no error), then
+            // multiply step-by-step with `prod <= MAX_ELEMENTS` (each product <= 2^48 + 2^24,
+            // never overflowing `SMALL_MAX`).
+            let mut lens = Vec::with_capacity(binders.len());
+            pre_evals.reserve(binders.len());
+            for (_, dom) in binders {
+                match dom {
+                    Domain::Type(ty) => {
+                        let n = match self.known_type_card(*ty, 0) {
+                            Some(c) => c,
+                            None => {
+                                let w = self.type_values(*ty)?;
+                                crate::rt::set_len(self.heap.store, w) as u64
+                            }
+                        };
+                        let clamped = n.min(MAX_ELEMENTS as u64 + 1) as i32;
+                        lens.push(self.konst(Word::int(clamped)));
+                        pre_evals.push(None);
+                    }
+                    Domain::Set(ds) => {
+                        if let Some(n) = self.known_range_count(ds) {
+                            let clamped = n.min(MAX_ELEMENTS as u64 + 1) as i32;
+                            lens.push(self.konst(Word::int(clamped)));
+                            pre_evals.push(None);
+                        } else {
+                            let d_reg = self.expr(ds, scope)?;
+                            let d_dom = self.set_dom_of(ds.ty);
+                            let len = self.op1_hint(Op1::Len, d_reg, d_dom);
+                            lens.push(len);
+                            pre_evals.push(Some((d_reg, d_dom)));
+                        }
+                    }
+                }
+            }
+            let zero = self.konst(Word::int(0));
+            for &len in &lens {
+                let is_zero = self.op2(Op2::Eq, len, zero);
+                self.emit(Inst::Test { cond: is_zero, when: true, to: done });
+            }
+            let limit = self.konst(Word::int(MAX_ELEMENTS as i32));
+            let mut prod = lens[0];
+            let init_over = self.op2(Op2::Gt, prod, limit);
+            let init_ok = self.label();
+            self.emit(Inst::Test { cond: init_over, when: false, to: init_ok });
+            let outer_span = std::mem::replace(&mut self.span, set_span);
+            self.fail("this set has more elements than spock builds");
+            self.span = outer_span;
+            self.place(init_ok);
+            for &len in &lens[1..] {
+                prod = self.op2(Op2::Mul, prod, len);
+                let over = self.op2(Op2::Gt, prod, limit);
+                let ok = self.label();
+                self.emit(Inst::Test { cond: over, when: false, to: ok });
+                let outer_span = std::mem::replace(&mut self.span, set_span);
+                self.fail("this set has more elements than spock builds");
+                self.span = outer_span;
+                self.place(ok);
+            }
+        }
         if let Some(tag_w) = ctor_tag {
             let ctor = self.op1(Op1::CtorOf, x_reg);
             let expected = self.konst(tag_w);
@@ -5032,7 +5124,11 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             } else {
                 self.emit(Inst::Field { dst: comp, src: x_reg, index: f_idx });
             }
-            let mem = self.membership_domain(comp, dom, &mut inner_scope)?;
+            let mem = if let Some((d_reg, d_dom)) = pre_evals.get(b_idx).and_then(|p| *p) {
+                self.op2_hint(Op2::In, comp, d_reg, d_dom)
+            } else {
+                self.membership_domain(comp, dom, &mut inner_scope)?
+            };
             self.emit(Inst::Test { cond: mem, when: false, to: done });
             inner_scope.set(*local, Bind::Reg(comp));
         }
@@ -5093,9 +5189,14 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 }
                 // Cartesian product membership: `x in { Tuple/Struct/Ctor(...) for ... if P }`
                 // checks each component directly in O(k) instead of building the product.
-                if let Some(dst) =
-                    self.try_cartesian_membership(x_reg, binders, filter.as_deref(), value, scope)?
-                {
+                if let Some(dst) = self.try_cartesian_membership(
+                    x_reg,
+                    s.span,
+                    binders,
+                    filter.as_deref(),
+                    value,
+                    scope,
+                )? {
                     return Ok(dst);
                 }
                 // Membership consumes the completed set. Short circuit only
@@ -7119,9 +7220,13 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             hit
         };
         let _ = outer_locals;
+        // Only stream non-final binders out of canonical order when every remaining domain
+        // in `rest` is infallible; otherwise canonical order observes the first failing domain.
+        let rest_infallible =
+            rest.iter().all(|(_, d)| !matches!(d, Domain::Set(s) if self.hoist.can_fail(s)));
         // Stream `seq.elements()` and `S.union_all()` directly in unordered, duplicate-invariant
         // consumers (`all`/`exists`, pure `SetOf`, `x in { ... }`), eliminating set materialization.
-        if let Domain::Set(set) = domain {
+        if rest_infallible && let Domain::Set(set) = domain {
             if let ExprKind::Builtin(Builtin::Elements, args) = &set.kind {
                 let seq_reg = self.expr(&args[0], scope)?;
                 let it = self.code.iters;
@@ -7213,7 +7318,8 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 return Ok(());
             }
         }
-        if let Domain::Set(set) = domain
+        if rest_infallible
+            && let Domain::Set(set) = domain
             && !self.is_closed_const_root(set)
         {
             if let ExprKind::SetOf { binders: inner_binders, filter, value } = &set.kind
