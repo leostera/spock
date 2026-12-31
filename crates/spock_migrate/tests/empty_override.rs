@@ -105,3 +105,46 @@ Other == Cases
     assert!(env.empty_quantifier_domains.is_empty());
     assert!(env.diagnostics.iter().any(|d| d.message.contains("const Cases")));
 }
+
+#[test]
+fn configured_action_ranges_only_over_the_replacement() {
+    use spock_engine::{Options, Outcome, check};
+    use spock_migrate::{MigrateOptions, migrate_str};
+    let source = r#"---- MODULE ReplacedAction ----
+EXTENDS Naturals
+VARIABLE n
+Huge(s) == [s -> Nat]
+Choices(s) == Huge(s)
+Disabled(s) == {}
+Step(s) == {1}
+Init == n = 0
+Next == \/ \E d \in Choices({0}) : n' = d
+        \/ UNCHANGED n
+Still == n = 0
+===="#;
+    for optimize in [true, false] {
+        for replacement in ["Disabled", "Step"] {
+            let cfg = format!(
+                "INIT Init\nNEXT Next\nCONSTANT Choices <- {replacement}\nINVARIANT Still\n"
+            );
+            let out =
+                migrate_str(source, Some(&cfg), &MigrateOptions { optimize, ..Default::default() })
+                    .unwrap();
+            assert!(out.diagnostics.is_empty(), "{:?}\n{}", out.diagnostics, out.code);
+            assert!(out.typecheck_errors.is_empty(), "{:?}\n{}", out.typecheck_errors, out.code);
+            let p = spock_types::load("replaced.spock", &out.code, None).unwrap();
+            let report = check(&p, &Options { workers: 1, ..Options::exact() });
+            assert!(report.unchecked.is_empty());
+            if replacement == "Disabled" {
+                assert_eq!(report.outcome, Outcome::Ok, "{}", out.code);
+                assert_eq!((report.distinct, report.generated), (1, 2));
+            } else {
+                assert!(
+                    matches!(report.outcome, Outcome::InvariantViolated { ref trace, .. } if trace.len() == 2),
+                    "{report:?}\n{}",
+                    out.code
+                );
+            }
+        }
+    }
+}

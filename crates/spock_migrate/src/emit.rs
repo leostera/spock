@@ -1531,13 +1531,14 @@ impl<'a> Emitter<'a> {
             let mut ids = HashSet::new();
             collect_referenced_ops(&def.body, &defs_owned, &mut ids);
             for id in ids {
-                if self.defs.contains_key(id.as_str()) {
-                    enqueue(&id, &mut queue, &mut reachable);
-                }
+                // Match emit_apply: a parameterized replacement owns the
+                // call and its dependencies. The old body is not executed.
                 if let Some(ov) = self.env.cfg_overrides.get(&id)
                     && self.defs.get(ov.as_str()).is_some_and(|d| !d.params.is_empty())
                 {
                     enqueue(ov, &mut queue, &mut reachable);
+                } else if self.defs.contains_key(id.as_str()) {
+                    enqueue(&id, &mut queue, &mut reachable);
                 }
             }
         }
@@ -5549,6 +5550,27 @@ impl<'a> Emitter<'a> {
         extra_conjs: &[Expr],
         scope: &Scope,
     ) -> String {
+        // A disabled family of actions has no successors. In particular,
+        // a replacement like NoChanges(N) == {} demands neither its
+        // argument nor the body of the existential. Preserve outer guards.
+        if let [bound] = bounds {
+            let domain = &bound.domain;
+            let literal_empty_call = if let ExprKind::Apply { callee, args } = &domain.kind
+                && let ExprKind::Ident(name) = &callee.kind
+                && !scope.locals.contains_key(name)
+                && let effective = self.env.cfg_overrides.get(name).unwrap_or(name)
+                && !self.env.cfg_overrides.contains_key(effective)
+                && let Some(def) = self.defs.get(effective.as_str())
+                && def.params.len() == args.len()
+            {
+                matches!(&def.body.kind, ExprKind::SetLit(xs) if xs.is_empty())
+            } else {
+                false
+            };
+            if literal_empty_call || self.empty_binder(bounds) {
+                return "require false; self".to_string();
+            }
+        }
         let mut inner = scope.clone();
 
         // Check for tagged-set splitting on `\E m \in msgs : m.type = "1a" /\ ...`!

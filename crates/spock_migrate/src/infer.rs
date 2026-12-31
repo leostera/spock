@@ -1920,10 +1920,16 @@ fn infer_layout(
         for assumption in &module.assumes {
             crate::action::free_idents(&assumption.expr, &mut names);
         }
+        let mut replaced = HashSet::new();
         for assignment in &cfg.constants {
             names.insert(assignment.name.clone());
             if let AssignKind::Override(target) = &assignment.kind {
                 names.insert(target.clone());
+                if assignment.module.is_none()
+                    && defs_by_name.get(target).is_some_and(|d| !d.params.is_empty())
+                {
+                    replaced.insert(&assignment.name);
+                }
             }
         }
         for root in [
@@ -1945,12 +1951,18 @@ fn infer_layout(
         // cannot make its own polymorphic signature relevant.
         let mut pending: Vec<_> = names.iter().cloned().collect();
         while let Some(name) = pending.pop() {
+            // The target and its dependencies are already roots. Avoid
+            // reporting inference holes in the body it replaced.
+            if replaced.contains(&name) {
+                continue;
+            }
             if let Some(def) = defs_by_name.get(&name) {
                 let mut deps = HashSet::new();
                 crate::action::free_idents(&def.body, &mut deps);
                 pending.extend(deps.into_iter().filter(|dep| names.insert(dep.clone())));
             }
         }
+        names.retain(|name| !replaced.contains(name));
         names
     });
     // A named set that the model never uses cannot enforce a field bound.
