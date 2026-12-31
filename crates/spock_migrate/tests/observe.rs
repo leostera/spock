@@ -183,3 +183,44 @@ fn quint_observer_records_root_imports_and_missing_imports() {
         obs.missing
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn quint_observer_records_skipped_symlink_alias() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new("qnt-symlink-alias");
+    let real_path = tmp.path().join("real.qnt");
+    let alias_path = tmp.path().join("alias.qnt");
+    fs::write(&real_path, "module real_mod {\n  pure val LIMIT = 4\n}\n").expect("write real.qnt");
+    symlink(&real_path, &alias_path).expect("symlink alias.qnt -> real.qnt");
+
+    let main_path = tmp.path().join("main.qnt");
+    fs::write(
+        &main_path,
+        "module main {\n\
+           import alt_mod.* from \"./alias\"\n\
+           import real_mod.* from \"./real\"\n\
+           var x: int\n\
+           action init = { x' = 0 }\n\
+           action step = { x' = if (x < LIMIT) x + 1 else 0 }\n\
+         }\n",
+    )
+    .expect("write main.qnt");
+
+    let mut obs = TestObserver::default();
+    let res = migrate_file_with_observer(&main_path, None, &MigrateOptions::default(), &mut obs)
+        .expect("migrate main.qnt");
+    assert!(!res.code.is_empty());
+    assert!(!obs.incomplete);
+
+    let read_paths: Vec<&Path> = obs.reads.iter().map(|(p, _)| p.as_path()).collect();
+    assert!(
+        read_paths.iter().any(|p| p.ends_with("real.qnt")),
+        "missing real.qnt read: {read_paths:?}"
+    );
+    assert!(
+        read_paths.iter().any(|p| p.ends_with("alias.qnt")),
+        "skipped symlink alias.qnt must still be observed: {read_paths:?}"
+    );
+}

@@ -56,10 +56,6 @@ pub(crate) fn resolve_file_with_observer(
     }
 
     let mut modules: HashMap<String, QModule> = HashMap::new();
-    let mut visited_files: HashSet<PathBuf> = HashSet::new();
-    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    visited_files.insert(canonical);
-
     let order: Vec<String> = entry_file.modules.iter().map(|m| m.name.clone()).collect();
     let base_dir = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
 
@@ -69,6 +65,18 @@ pub(crate) fn resolve_file_with_observer(
         modules.insert(m.name.clone(), m);
     }
 
+    let mut visited_files: HashMap<PathBuf, VisitedFile> = HashMap::new();
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    visited_files.insert(
+        canonical,
+        VisitedFile {
+            parent_canon: canonical_parent(path, &base_dir),
+            has_relative_imports: !pending_files.is_empty(),
+            parse_failed: false,
+            content: Some(src),
+        },
+    );
+
     let mut missing_diags = Vec::new();
     while let Some((dir, rel)) = pending_files.pop() {
         let mut candidate = dir.join(&rel);
@@ -76,25 +84,70 @@ pub(crate) fn resolve_file_with_observer(
             candidate.set_extension("qnt");
         }
         let canon = candidate.canonicalize().unwrap_or_else(|_| candidate.clone());
-        if visited_files.contains(&canon) {
+        if let Some(prev) = visited_files.get(&canon) {
+            if let Some(obs) = observer.as_deref_mut() {
+                if prev.parse_failed {
+                    obs.on_incomplete_observation();
+                } else if prev.has_relative_imports {
+                    let cand_parent = canonical_parent(&candidate, &dir);
+                    if cand_parent.is_none() || cand_parent != prev.parent_canon {
+                        obs.on_incomplete_observation();
+                    }
+                }
+                match std::fs::read_to_string(&candidate) {
+                    Ok(dep_src) => {
+                        if prev.content.as_deref() != Some(dep_src.as_str()) {
+                            obs.on_incomplete_observation();
+                        }
+                        obs.on_file_read(&candidate, &dep_src);
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                        ) =>
+                    {
+                        if prev.content.is_some() {
+                            obs.on_incomplete_observation();
+                        }
+                        obs.on_missing_probe(&candidate);
+                    }
+                    Err(_) => obs.on_incomplete_observation(),
+                }
+            }
             continue;
         }
-        visited_files.insert(canon);
         match std::fs::read_to_string(&candidate) {
             Ok(dep_src) => {
                 if let Some(obs) = observer.as_deref_mut() {
                     obs.on_file_read(&candidate, &dep_src);
                 }
+                let mut has_relative_imports = false;
+                let mut parse_failed = false;
                 match parse_quint(&dep_src) {
                     Ok(dep_file) => {
                         let dep_dir = candidate.parent().unwrap_or(&dir).to_path_buf();
+                        let before = pending_files.len();
                         for m in dep_file.modules {
                             collect_from_paths(&m, &dep_dir, &mut pending_files);
                             modules.entry(m.name.clone()).or_insert(m);
                         }
+                        has_relative_imports = pending_files.len() > before;
                     }
-                    Err(e) => missing_diags.push(format!("failed to parse `{rel}`: {e}")),
+                    Err(e) => {
+                        parse_failed = true;
+                        missing_diags.push(format!("failed to parse `{rel}`: {e}"));
+                    }
                 }
+                visited_files.insert(
+                    canon,
+                    VisitedFile {
+                        parent_canon: canonical_parent(&candidate, &dir),
+                        has_relative_imports,
+                        parse_failed,
+                        content: Some(dep_src),
+                    },
+                );
             }
             Err(e) => {
                 if matches!(
@@ -107,6 +160,15 @@ pub(crate) fn resolve_file_with_observer(
                 } else if let Some(obs) = observer.as_deref_mut() {
                     obs.on_incomplete_observation();
                 }
+                visited_files.insert(
+                    canon,
+                    VisitedFile {
+                        parent_canon: canonical_parent(&candidate, &dir),
+                        has_relative_imports: false,
+                        parse_failed: false,
+                        content: None,
+                    },
+                );
                 missing_diags.push(format!("could not load imported file `{rel}`"));
             }
         }
@@ -115,6 +177,25 @@ pub(crate) fn resolve_file_with_observer(
     let mut resolved = resolve_from_map(&modules, &order, target_module, Some(&base_dir))?;
     resolved.diagnostics.extend(missing_diags);
     Ok(resolved)
+}
+
+struct VisitedFile {
+    parent_canon: Option<PathBuf>,
+    has_relative_imports: bool,
+    parse_failed: bool,
+    content: Option<String>,
+}
+
+fn canonical_parent(path: &Path, fallback_dir: &Path) -> Option<PathBuf> {
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => fallback_dir,
+    };
+    if dir.as_os_str().is_empty() {
+        Path::new(".").canonicalize().ok()
+    } else {
+        dir.canonicalize().ok()
+    }
 }
 
 fn collect_from_paths(m: &QModule, dir: &Path, out: &mut Vec<(PathBuf, String)>) {

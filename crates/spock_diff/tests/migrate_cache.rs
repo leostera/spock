@@ -654,3 +654,68 @@ fn concurrent_migrations_into_shared_cache_do_not_corrupt_store() {
         assert_eq!(warm.reports[0].verdict, Verdict::Identical);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn quint_repointing_symlink_alias_invalidates_cache() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cache_dir = tmp.path().join("cache");
+    let real = tmp.path().join("real.qnt");
+    let alt = tmp.path().join("alt.qnt");
+    let alias = tmp.path().join("alias.qnt");
+    let main = tmp.path().join("main.qnt");
+    let spock_path = tmp.path().join("counter.spock");
+
+    fs::write(&real, "module real_mod {\n  pure val LIMIT = 4\n}\n").expect("write real.qnt");
+    fs::write(&alt, "module alt_mod {\n  pure val LIMIT = 2\n}\n").expect("write alt.qnt");
+    symlink(&real, &alias).expect("symlink alias.qnt -> real.qnt");
+
+    // `resolve_file` pops pending imports LIFO, so `./real` is loaded first and canonical-path
+    // deduplication skips `./alias` while it points to `real.qnt`.
+    fs::write(
+        &main,
+        "module main {\n\
+           import alt_mod.* from \"./alias\"\n\
+           import real_mod.* from \"./real\"\n\
+           var x: int\n\
+           action init = { x' = 0 }\n\
+           action step = { x' = if (x < LIMIT) x + 1 else 0 }\n\
+         }\n",
+    )
+    .expect("write main.qnt");
+    fs::write(&spock_path, COUNTER_SPOCK_MAX4).expect("write counter.spock");
+
+    let opts = opts_with_cache(&cache_dir);
+
+    // 1. Cold miss -> resolves `real_mod` (LIMIT = 4, 5 states, Identical).
+    let cold = diff_pair_paths_with_timings(&main, None, &spock_path, None, &opts);
+    assert_eq!(cold.timings.side_a_loads[0].cache_status, MigrationCacheStatus::Miss);
+    assert_eq!(cold.reports[0].verdict, Verdict::Identical, "notes: {:?}", cold.reports[0].notes);
+
+    // 2. Warm hit -> byte-identical while symlink still points to `real.qnt`.
+    let warm = diff_pair_paths_with_timings(&main, None, &spock_path, None, &opts);
+    assert_eq!(warm.timings.side_a_loads[0].cache_status, MigrationCacheStatus::Hit);
+    assert_eq!(warm.reports, cold.reports);
+
+    // 3. Re-point `alias.qnt -> alt.qnt` (LIMIT = 2): MUST invalidate cache and observe Differs!
+    fs::remove_file(&alias).expect("remove old alias symlink");
+    symlink(&alt, &alias).expect("re-point alias.qnt -> alt.qnt");
+
+    let repointed = diff_pair_paths_with_timings(&main, None, &spock_path, None, &opts);
+    assert_eq!(
+        repointed.timings.side_a_loads[0].cache_status,
+        MigrationCacheStatus::Miss,
+        "re-pointing a skipped symlink alias must invalidate the migration cache"
+    );
+    assert_eq!(repointed.reports[0].verdict, Verdict::Differs);
+    let beh = repointed.reports[0].behaviour.as_ref().expect("behaviour");
+    assert_eq!(beh.a.states, 3);
+    assert_eq!(beh.b.states, 5);
+
+    // 4. Subsequent run hits the refreshed cache entry.
+    let warm_after = diff_pair_paths_with_timings(&main, None, &spock_path, None, &opts);
+    assert_eq!(warm_after.timings.side_a_loads[0].cache_status, MigrationCacheStatus::Hit);
+    assert_eq!(warm_after.reports, repointed.reports);
+}
