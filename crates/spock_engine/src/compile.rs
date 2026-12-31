@@ -17,7 +17,7 @@ use spock_ir::{
 use crate::{
     Backend,
     code::*,
-    hoist::{Hoist, is_costly},
+    hoist::{Hoist, is_costly, known_int_with},
     layout::Layout,
     order::int_of,
     rt::{Error, Heap, MAX_ELEMENTS},
@@ -728,10 +728,6 @@ struct Compiler<'p, 'h, 's> {
     /// The loops of the action being compiled that enclose the code being compiled, outside
     /// in: the iterator and exit label of each. A local the loop at level `n` binds has depth `n`.
     loops: Vec<LoopFrame>,
-    /// Lowest index in `self.loops` that an invariant `require` may break out of.
-    /// Raised to `self.loops.len()` across multi-way branches, non-tail `Bind`, `enabled()`,
-    /// split loops, and raised to `min(depth, loops.len())` after any fallible straight-line step.
-    break_floor: usize,
     hoist: Hoist<'p>,
     /// Each action's body with what can leave its loops moved out of them.
     bodies: Bodies,
@@ -805,7 +801,6 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             pool: HashMap::new(),
             reads: None,
             loops: Vec::new(),
-            break_floor: 0,
             hoist: Hoist::new(p),
             bodies: Bodies::default(),
             span: p.model.span,
@@ -1039,7 +1034,6 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         let pending = std::mem::take(&mut self.pending);
         let pool = std::mem::take(&mut self.pool);
         let loops = std::mem::take(&mut self.loops);
-        let break_floor = std::mem::replace(&mut self.break_floor, 0);
         let reads = self.reads.take();
         let splits = std::mem::replace(&mut self.splits, false);
         let inlined = std::mem::replace(&mut self.inlined, 0);
@@ -1062,7 +1056,6 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         self.pending = pending;
         self.pool = pool;
         self.loops = loops;
-        self.break_floor = break_floor;
         self.reads = reads;
         self.splits = splits;
         self.inlined = inlined;
@@ -1275,7 +1268,6 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         let saved_cur_memo = self.cur_memo.take();
         let saved_reads = self.reads.take();
         let saved_splits = std::mem::replace(&mut self.splits, false);
-        let saved_break_floor = std::mem::replace(&mut self.break_floor, 0);
         while let Some((f, val_reg, flag_reg, thunk_lbl)) = self.vm_memo_pending.pop() {
             let func = &self.p.fns[f.index()];
             self.span = func.span;
@@ -1291,7 +1283,6 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                     self.cur_memo = saved_cur_memo;
                     self.reads = saved_reads;
                     self.splits = saved_splits;
-                    self.break_floor = saved_break_floor;
                     return Err(e);
                 }
             };
@@ -1304,7 +1295,6 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         self.cur_memo = saved_cur_memo;
         self.reads = saved_reads;
         self.splits = saved_splits;
-        self.break_floor = saved_break_floor;
         Ok(())
     }
 
@@ -1376,7 +1366,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         }
         let args = params.iter().copied().map(Bind::Reg).collect();
         self.actions.push(Frame { action: id, args, names: true });
-        self.action_body(id, &mut scope, Yield::Emit)?;
+        self.action_body(id, &mut scope, Yield::Emit, 0)?;
         self.actions.pop();
         self.emit(Inst::Ret);
         self.end_cur_memo(memo)?;
@@ -1394,7 +1384,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         let mut scope = Scope::new(a.locals.len());
         scope.set_at(LocalId(0), Bind::State(Src::Cur), 0);
         self.actions.push(Frame { action: owner, args: Vec::new(), names: true });
-        self.step(body, &mut scope, Yield::Emit)?;
+        self.step(body, &mut scope, Yield::Emit, 0)?;
         self.actions.pop();
         self.emit(Inst::Ret);
         self.end_cur_memo(memo)?;
@@ -1576,11 +1566,15 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
     /// in a loop, to the code the recursion would emit. A `require` is an `if` whose `else`
     /// stops, and the chain goes on in its `then`; after an `else if`, in its `else`. The
     /// labels after the `if`s are placed at the chain's end, the last `if`'s first.
-    fn step(&mut self, s: &Step, scope: &mut Scope, y: Yield) -> R<()> {
-        let saved_break_floor = self.break_floor;
+    ///
+    /// `floor` is the lowest index in `self.loops` that an invariant `require` may break out
+    /// of: raised to `self.loops.len()` across multi-way branches, non-tail `Bind`, `enabled()`,
+    /// and split loops, and raised to `min(depth, loops.len())` after any fallible straight-line
+    /// step.
+    fn step(&mut self, s: &Step, scope: &mut Scope, y: Yield, mut floor: usize) -> R<()> {
         let mut labels = Vec::new();
         let mut s = s;
-        let res: R<()> = loop {
+        loop {
             // Pre-commit `enabled()` slicing: under `Yield::Flag` (enabledness / fairness /
             // guard coverage), once we reach a step proved total (cannot stop) and error-free,
             // it is guaranteed to yield a successor without executing its post-commit body.
@@ -1593,7 +1587,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 self.emit(Inst::Const { dst: reg, w: Word::TRUE });
                 self.emit(Inst::StackReset { src: mark });
                 self.emit(Inst::Jump { to: done });
-                break Ok(());
+                break;
             }
             match s {
                 Step::Let { local, value, then } => {
@@ -1601,25 +1595,15 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                     let bind = if self.state_of(value, scope).is_some()
                         || self.state_field_of(value, scope).is_some()
                     {
-                        match self.bind_value(value, scope) {
-                            Ok(b) => b,
-                            Err(e) => break Err(e),
-                        }
+                        self.bind_value(value, scope)?
                     } else {
                         match self.cache_level(value, depth) {
-                            Some(level) => match self.cached(value, scope, level) {
-                                Ok(r) => Bind::Reg(r),
-                                Err(e) => break Err(e),
-                            },
-                            None => match self.bind_value(value, scope) {
-                                Ok(b) => b,
-                                Err(e) => break Err(e),
-                            },
+                            Some(level) => Bind::Reg(self.cached(value, scope, level)?),
+                            None => self.bind_value(value, scope)?,
                         }
                     };
                     if self.hoist.can_fail(value) {
-                        self.break_floor =
-                            self.break_floor.max((depth as usize).min(self.loops.len()));
+                        floor = floor.max((depth as usize).min(self.loops.len()));
                     }
                     scope.set_at(*local, bind, depth);
                     s = then;
@@ -1627,23 +1611,17 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 Step::If { cond, then, otherwise } => {
                     let cond_depth = scope.depth(cond);
                     let c = match self.cache_level(cond, cond_depth) {
-                        Some(level) => match self.cached(cond, scope, level) {
-                            Ok(r) => r,
-                            Err(e) => break Err(e),
-                        },
-                        None => match self.expr(cond, scope) {
-                            Ok(r) => r,
-                            Err(e) => break Err(e),
-                        },
+                        Some(level) => self.cached(cond, scope, level)?,
+                        None => self.expr(cond, scope)?,
                     };
                     if matches!(**otherwise, Step::Stop) {
                         let depth = cond_depth as usize;
                         if !self.splits
                             && self.arms.is_none()
                             && depth < self.loops.len()
-                            && self.break_floor < self.loops.len()
+                            && floor < self.loops.len()
                         {
-                            let target = self.loops[depth.max(self.break_floor)].done;
+                            let target = self.loops[depth.max(floor)].done;
                             self.emit(Inst::Test { cond: c, when: false, to: target });
                         } else {
                             let (other, end) = (self.label(), self.label());
@@ -1651,17 +1629,15 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                             labels.extend([end, other]);
                         }
                         if self.hoist.can_fail(cond) {
-                            self.break_floor = self.break_floor.max(depth.min(self.loops.len()));
+                            floor = floor.max(depth.min(self.loops.len()));
                         }
                         s = then;
                     } else {
                         let (other, end) = (self.label(), self.label());
                         self.emit(Inst::Test { cond: c, when: false, to: other });
-                        self.break_floor = self.loops.len();
+                        floor = self.loops.len();
                         self.hit(cond.span, crate::report::ArmKind::If, 0, 2);
-                        if let Err(e) = self.step(then, scope, y) {
-                            break Err(e);
-                        }
+                        self.step(then, scope, y, floor)?;
                         self.emit(Inst::Jump { to: end });
                         self.place(other);
                         self.hit(cond.span, crate::report::ArmKind::If, 1, 2);
@@ -1670,12 +1646,11 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                     }
                 }
                 _ => {
-                    break self.step_one(s, scope, y);
+                    self.step_one(s, scope, y, floor)?;
+                    break;
                 }
             }
-        };
-        self.break_floor = saved_break_floor;
-        res?;
+        }
         for label in labels.into_iter().rev() {
             self.place(label);
         }
@@ -1683,7 +1658,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
     }
 
     /// `s`, but for a `let` or an `if`, which [`Compiler::step`] takes.
-    fn step_one(&mut self, s: &Step, scope: &mut Scope, y: Yield) -> R<()> {
+    fn step_one(&mut self, s: &Step, scope: &mut Scope, y: Yield, floor: usize) -> R<()> {
         match s {
             Step::Let { .. } | Step::If { .. } => unreachable!("`step` takes lets and ifs"),
             Step::Yield(e) => self.yield_state(e, scope, y),
@@ -1700,13 +1675,11 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                     Some((it, nested)),
                     defer_map,
                     |c, scope, bind, it, done| {
-                        let saved_break_floor = c.break_floor;
                         c.loops.push(LoopFrame { it, done });
-                        c.break_floor = c.loops.len();
+                        let inner_floor = c.loops.len();
                         scope.set_at(*local, bind, c.loops.len() as u32);
-                        let res = c.step(then, scope, y);
+                        let res = c.step(then, scope, y, inner_floor);
                         c.loops.pop();
-                        c.break_floor = saved_break_floor;
                         res
                     },
                 )
@@ -1724,6 +1697,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                         then,
                         scope,
                         y,
+                        floor,
                     )?
                 {
                     let () = compiled;
@@ -1734,15 +1708,11 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                     && matches!(domain, Domain::Set(s) if matches!(s.kind, ExprKind::Builtin(Builtin::Maps, _)))
                     && only_stored_in_slotted_fields(then, *local, &self.code.layout);
                 self.each_bind(domain, scope, None, defer_map, |c, scope, bind, it, done| {
-                    let saved_break_floor = c.break_floor;
-                    if domain_fails {
-                        c.break_floor = c.loops.len();
-                    }
+                    let inner_floor = if domain_fails { c.loops.len() } else { floor };
                     c.loops.push(LoopFrame { it, done });
                     scope.set_at(*local, bind, c.loops.len() as u32);
-                    let res = c.step(then, scope, y);
+                    let res = c.step(then, scope, y, inner_floor);
                     c.loops.pop();
-                    c.break_floor = saved_break_floor;
                     res
                 })
             }
@@ -1751,15 +1721,12 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                     let Bind::Reg(elem) = bind else {
                         unreachable!("non-deferred each binds a register");
                     };
-                    let saved_break_floor = c.break_floor;
                     c.loops.push(LoopFrame { it, done });
-                    c.break_floor = c.loops.len();
                     scope.set_at(*local, Bind::Reg(elem), c.loops.len() as u32);
                     // The loop body is compiled once and allocates one Emitted.site.
                     // Replay uses this site for the arm, not the enclosing action ID.
                     let res = c.yield_state(outcome, scope, y);
                     c.loops.pop();
-                    c.break_floor = saved_break_floor;
                     res
                 })
             }
@@ -1768,48 +1735,30 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 // immutable reads before the first jump of an earlier branch,
                 // even if its guard failed. Never carry them past this choice.
                 let outer = scope.projections.len();
-                let saved_break_floor = self.break_floor;
-                if branches.len() > 1 {
-                    self.break_floor = self.loops.len();
-                }
-                let mut res = Ok(());
+                let branch_floor = if branches.len() > 1 { self.loops.len() } else { floor };
                 for b in branches {
                     let start = self.code.insts.len();
-                    if let Err(e) = self.step(b, scope, y) {
-                        res = Err(e);
-                        break;
-                    }
+                    self.step(b, scope, y, branch_floor)?;
                     if matches!(y, Yield::Emit) && !self.splits && self.arms.is_none() {
                         scope.remember_prefix(&self.code.insts[start..]);
                     }
                 }
-                self.break_floor = saved_break_floor;
                 scope.projections.truncate(outer);
-                res
+                Ok(())
             }
             Step::Match { scrutinee, arms } => {
                 let v = self.expr(scrutinee, scope)?;
                 let end = self.label();
                 let of = arms.len() as u32;
-                let saved_break_floor = self.break_floor;
-                self.break_floor = self.loops.len();
-                let mut res = Ok(());
+                let arm_floor = self.loops.len();
                 for (i, (pattern, arm)) in arms.iter().enumerate() {
                     let next = self.label();
-                    if let Err(e) = self.pattern(pattern, v, scrutinee.ty, scope, next) {
-                        res = Err(e);
-                        break;
-                    }
+                    self.pattern(pattern, v, scrutinee.ty, scope, next)?;
                     self.hit(scrutinee.span, crate::report::ArmKind::Match, i as u32, of);
-                    if let Err(e) = self.step(arm, scope, y) {
-                        res = Err(e);
-                        break;
-                    }
+                    self.step(arm, scope, y, arm_floor)?;
                     self.emit(Inst::Jump { to: end });
                     self.place(next);
                 }
-                self.break_floor = saved_break_floor;
-                res?;
                 let saved = std::mem::replace(&mut self.span, scrutinee.span);
                 self.fail("no arm of the match matched");
                 self.span = saved;
@@ -1817,7 +1766,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
                 Ok(())
             }
             Step::Bind { local, action, args, then } => {
-                self.bind_action(*local, *action, args, then, scope, y)
+                self.bind_action(*local, *action, args, then, scope, y, floor)
             }
         }
     }
@@ -1835,6 +1784,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         then: &Step,
         scope: &mut Scope,
         y: Yield,
+        floor: usize,
     ) -> R<Option<()>> {
         fn expr_uses_local(e: &Expr, target: LocalId) -> bool {
             let mut found = false;
@@ -1936,15 +1886,11 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             Some(lo) => self.op2(Op2::Union, lo, sub),
             None => sub,
         };
-        let saved_break_floor = self.break_floor;
-        if self.hoist.can_fail(set_expr) {
-            self.break_floor = self.loops.len();
-        }
+        let inner_floor = if self.hoist.can_fail(set_expr) { self.loops.len() } else { floor };
         self.loops.push(LoopFrame { it, done });
         scope.set_at(local, Bind::Reg(elem), self.loops.len() as u32);
-        let res = self.step(cur, scope, y);
+        let res = self.step(cur, scope, y, inner_floor);
         self.loops.pop();
-        self.break_floor = saved_break_floor;
         res?;
         self.emit(Inst::Jump { to: top });
         self.place(done);
@@ -1954,14 +1900,14 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
 
     /// Keep the original body for arm coverage. Hoisting a decision out of an
     /// empty loop would count a hit for a branch that never ran.
-    fn action_body(&mut self, id: ActionId, scope: &mut Scope, y: Yield) -> R<()> {
+    fn action_body(&mut self, id: ActionId, scope: &mut Scope, y: Yield, floor: usize) -> R<()> {
         let original = &self.p.actions[id.index()].body;
         if self.arms.is_some() {
-            return self.step(original, scope, y);
+            return self.step(original, scope, y, floor);
         }
         let body =
             self.bodies.0.entry(id).or_insert_with(|| Rc::new(self.hoist.step(original))).clone();
-        self.step(&body, scope, y)
+        self.step(&body, scope, y, floor)
     }
 
     /// Whether `e` is non-literal and expensive enough to memoize.
@@ -2013,6 +1959,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
     }
 
     /// `then` with `local` bound to each successor of `action(args)`.
+    #[allow(clippy::too_many_arguments)]
     fn bind_action(
         &mut self,
         local: LocalId,
@@ -2021,6 +1968,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         then: &Step,
         scope: &mut Scope,
         y: Yield,
+        floor: usize,
     ) -> R<()> {
         let p = self.p;
         let a = &p.actions[action.index()];
@@ -2064,36 +2012,30 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
             // Inlined tail actions share their caller's registers and current
             // state. Projections refer to registers, independent of local IDs.
             inner.projections.clone_from(&scope.projections);
-            let saved_break_floor = self.break_floor;
+            let mut inner_floor = floor;
             for arg in args {
                 if self.hoist.can_fail(arg) {
-                    self.break_floor =
-                        self.break_floor.max((scope.depth(arg) as usize).min(self.loops.len()));
+                    inner_floor =
+                        inner_floor.max((scope.depth(arg) as usize).min(self.loops.len()));
                 }
             }
             self.actions.push(frame);
-            let res = self.action_body(action, &mut inner, y);
+            let res = self.action_body(action, &mut inner, y, inner_floor);
             self.actions.pop();
-            self.break_floor = saved_break_floor;
             return res;
         }
         let reg = self.reg();
         let (rest, over) = (self.label(), self.label());
-        let saved_break_floor = self.break_floor;
-        self.break_floor = self.loops.len();
+        let cont_floor = self.loops.len();
         self.emit(Inst::Jump { to: over });
         self.place(rest);
         scope.set(local, Bind::Reg(reg));
-        let res = self.step(then, scope, y);
+        self.step(then, scope, y, cont_floor)?;
         self.emit(Inst::Ret);
         self.place(over);
-        let res = res.and_then(|()| {
-            self.actions.push(frame);
-            let r = self.action_body(action, &mut inner, Yield::Cont { reg, at: rest });
-            self.actions.pop();
-            r
-        });
-        self.break_floor = saved_break_floor;
+        self.actions.push(frame);
+        let res = self.action_body(action, &mut inner, Yield::Cont { reg, at: rest }, cont_floor);
+        self.actions.pop();
         res
     }
 
@@ -3261,35 +3203,7 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
     /// The integer `e` is, if it is a literal, a constant, or arithmetic on them that doesn't
     /// fail: what `Heap::arith` would give.
     fn known_int(&self, e: &Expr) -> Option<i64> {
-        // `a + b + c` nests down its left side as deep as it is long, so down that side in a
-        // loop (RFD0011). Each right operand on the way, so that a chain of unknowns, as
-        // `self.x + self.y + ..`, gives up at its top.
-        let mut rights = Vec::new();
-        let mut left = e;
-        while let ExprKind::Binary(op, a, b) = &left.kind {
-            if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem) {
-                return None;
-            }
-            rights.push((*op, self.known_int(b)?));
-            left = a;
-        }
-        let mut x = match &left.kind {
-            ExprKind::Int(n) => *n,
-            ExprKind::Const(id) => self.consts.get(id.index())?.as_small()?,
-            ExprKind::Unary(UnOp::Neg, a) => self.known_int(a)?.checked_neg()?,
-            _ => return None,
-        };
-        for (op, y) in rights.into_iter().rev() {
-            x = match op {
-                BinOp::Add => x.checked_add(y),
-                BinOp::Sub => x.checked_sub(y),
-                BinOp::Mul => x.checked_mul(y),
-                BinOp::Div => x.checked_div(y),
-                BinOp::Rem => x.checked_rem(y),
-                _ => unreachable!("arithmetic"),
-            }?;
-        }
-        Some(x)
+        known_int_with(e, &|id| self.consts.get(id.index())?.as_small())
     }
 
     /// The value of `e`, a leaf or one for which `is_literal` holds.
@@ -4962,11 +4876,10 @@ impl<'p, 'h, 's> Compiler<'p, 'h, 's> {
         let done = self.label();
         self.emit(Inst::StackMark { dst: mark });
         let saved_splits = std::mem::replace(&mut self.splits, false);
-        let saved_break_floor = std::mem::replace(&mut self.break_floor, self.loops.len());
+        let floor = self.loops.len();
         self.actions.push(Frame { action, args: Vec::new(), names: false });
-        let res = self.action_body(action, &mut inner, Yield::Flag { reg, mark, done, test: None });
+        let res = self.action_body(action, &mut inner, Yield::Flag { reg, mark, done, test: None }, floor);
         self.actions.pop();
-        self.break_floor = saved_break_floor;
         self.splits = saved_splits;
         res?;
         self.place(done);

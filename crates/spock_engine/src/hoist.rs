@@ -20,8 +20,8 @@
 use std::collections::{HashMap, HashSet};
 
 use spock_ir::{
-    ActionId, BinOp, Builtin, Domain, Expr, ExprKind, FnId, LocalId, PathStep, Program, Step, Ty,
-    Type, TypeDefKind, TypeId, UnOp,
+    ActionId, BinOp, Builtin, ConstId, Domain, Expr, ExprKind, FnId, LocalId, PathStep, Program,
+    Step, Ty, Type, TypeDefKind, TypeId, UnOp,
 };
 
 use crate::rt::{MAX_ELEMENTS, MAX_SUBSETS_OF};
@@ -613,32 +613,7 @@ impl<'p> Hoist<'p> {
     /// The integer `e` evaluates to, if it is a literal, a known small-int constant, or
     /// checked arithmetic on them that cannot overflow or divide by zero.
     fn known_int(&self, e: &Expr) -> Option<i64> {
-        let mut rights = Vec::new();
-        let mut left = e;
-        while let ExprKind::Binary(op, a, b) = &left.kind {
-            if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem) {
-                return None;
-            }
-            rights.push((*op, self.known_int(b)?));
-            left = a;
-        }
-        let mut x = match &left.kind {
-            ExprKind::Int(n) => *n,
-            ExprKind::Const(id) => self.ints.get(id.index()).copied().flatten()?,
-            ExprKind::Unary(UnOp::Neg, a) => self.known_int(a)?.checked_neg()?,
-            _ => return None,
-        };
-        for (op, y) in rights.into_iter().rev() {
-            x = match op {
-                BinOp::Add => x.checked_add(y),
-                BinOp::Sub => x.checked_sub(y),
-                BinOp::Mul => x.checked_mul(y),
-                BinOp::Div => x.checked_div(y),
-                BinOp::Rem => x.checked_rem(y),
-                _ => unreachable!("arithmetic"),
-            }?;
-        }
-        Some(x)
+        known_int_with(e, &|id| self.ints.get(id.index()).copied().flatten())
     }
 
     /// Conservative compile-time upper bound on the cardinality of set expression `e`.
@@ -887,4 +862,41 @@ pub(crate) fn is_costly(e: &Expr) -> bool {
         }
     }
     false
+}
+
+/// The integer `e` evaluates to, if it is a literal, a constant resolved by `lookup_const`,
+/// or checked arithmetic on them that cannot overflow or divide by zero.
+pub(crate) fn known_int_with<F: Fn(ConstId) -> Option<i64>>(
+    e: &Expr,
+    lookup_const: &F,
+) -> Option<i64> {
+    // `a + b + c` nests down its left side as deep as it is long, so down that side in a
+    // loop (RFD0011). Each right operand on the way, so that a chain of unknowns, as
+    // `self.x + self.y + ..`, gives up at its top.
+    let mut rights = Vec::new();
+    let mut left = e;
+    while let ExprKind::Binary(op, a, b) = &left.kind {
+        if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem) {
+            return None;
+        }
+        rights.push((*op, known_int_with(b, lookup_const)?));
+        left = a;
+    }
+    let mut x = match &left.kind {
+        ExprKind::Int(n) => *n,
+        ExprKind::Const(id) => lookup_const(*id)?,
+        ExprKind::Unary(UnOp::Neg, a) => known_int_with(a, lookup_const)?.checked_neg()?,
+        _ => return None,
+    };
+    for (op, y) in rights.into_iter().rev() {
+        x = match op {
+            BinOp::Add => x.checked_add(y),
+            BinOp::Sub => x.checked_sub(y),
+            BinOp::Mul => x.checked_mul(y),
+            BinOp::Div => x.checked_div(y),
+            BinOp::Rem => x.checked_rem(y),
+            _ => unreachable!("arithmetic"),
+        }?;
+    }
+    Some(x)
 }
