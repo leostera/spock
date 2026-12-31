@@ -867,6 +867,7 @@ describe("auth, admin panel, and remote MCP server", () => {
       user: "leo@example.com",
       version: "0.2.0",
       runtimes: ["wasm", "js"],
+      listRepos: async () => [{ repo: "acme/demo", connected: true }],
       runInlineCommand: async () => ({
         jobId: "j0",
         response: { exit_code: 0, stdout: '{"ok":true}', stderr: "", elapsed_ms: 5, runner_id: "r0" },
@@ -896,6 +897,47 @@ describe("auth, admin panel, and remote MCP server", () => {
     assert.ok(toolNames.includes("spock_cloud_snapshots"));
     assert.ok(toolNames.includes("spock_cloud_config_get"));
     assert.ok(toolNames.includes("spock_cloud_config_set"));
+    for (const name of toolNames) {
+      assert.ok(name.startsWith("spock_cloud_"), `operator tool ${name} must use spock_cloud_ prefix`);
+    }
+
+    const userList = await handleMcpRequest(
+      new Request("http://127.0.0.1/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 20, method: "tools/list" }),
+      }),
+      { ...deps, scope: "user" },
+    ).then((r) => r.json());
+    const userToolNames = userList.result.tools.map((t) => t.name);
+    assert.equal(userToolNames.length, 14);
+    for (const name of userToolNames) {
+      assert.ok(name.startsWith("spock_cloud_"), `user tool ${name} must use spock_cloud_ prefix`);
+    }
+    assert.ok(userToolNames.includes("spock_cloud_repos_list"));
+    assert.ok(userToolNames.includes("spock_cloud_repo_connect"));
+    assert.ok(userToolNames.includes("spock_cloud_repo_scan"));
+    assert.ok(userToolNames.includes("spock_cloud_finding_repro_prompt"));
+    assert.ok(userToolNames.includes("spock_cloud_finding_acknowledge"));
+
+    // Legacy unprefixed names still dispatch during the deprecation window.
+    const aliasCall = await handleMcpRequest(
+      new Request("http://127.0.0.1/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 21,
+          method: "tools/call",
+          params: { name: "spock_repos_list", arguments: {} },
+        }),
+      }),
+      deps,
+    ).then((r) => r.json());
+    const aliasRepos = JSON.parse(aliasCall.result.content[0].text);
+    assert.equal(aliasRepos.count, 1);
+    assert.equal(aliasRepos.repos[0].repo, "acme/demo");
+    assert.match(aliasCall.result.content[1].text, /Deprecated MCP tool name "spock_repos_list"; use "spock_cloud_repos_list"/);
 
     const statusCall = await handleMcpRequest(
       new Request("http://127.0.0.1/mcp", {
@@ -6853,7 +6895,7 @@ test t {
       await storage.updateCampaignDefaults({ maxConcurrentCampaigns: 5 });
 
       // [R4-A-11] Sanitization of non-admin responses:
-      // 1) MCP spock_cloud_campaign_stop & spock_repo_scan (scope: "user")
+      // 1) MCP spock_cloud_campaign_stop & spock_cloud_repo_scan (scope: "user")
       const leakedCampaign = {
         id: "camp-leak-1",
         repo: "acme/repo-1",
@@ -6913,7 +6955,7 @@ test t {
             jsonrpc: "2.0",
             id: 2,
             method: "tools/call",
-            params: { name: "spock_repo_scan", arguments: { repo: "acme/repo-1" } },
+            params: { name: "spock_cloud_repo_scan", arguments: { repo: "acme/repo-1" } },
           }),
         }),
         {
@@ -6927,8 +6969,8 @@ test t {
         },
       );
       const mcpScanParsed = JSON.parse((await mcpScanRes.json()).result.content[0].text);
-      assert.equal(mcpScanParsed.campaign.spentUsd, undefined, "spock_repo_scan must strip spentUsd");
-      assert.equal(mcpScanParsed.state.inputTokens, undefined, "spock_repo_scan must strip inputTokens");
+      assert.equal(mcpScanParsed.campaign.spentUsd, undefined, "spock_cloud_repo_scan must strip spentUsd");
+      assert.equal(mcpScanParsed.state.inputTokens, undefined, "spock_cloud_repo_scan must strip inputTokens");
 
       // 2) Portal POST /api/campaigns/:id/:action & POST /api/repos/scan sanitize for non-admin
       const bobSid = "sess-bob-r4-sanitize-token";
@@ -7003,7 +7045,7 @@ test t {
       assert.equal(portalScanJson.already_running, true);
       assert.equal(portalScanJson.campaign.spentUsd, undefined, "portal /api/repos/scan must strip spentUsd");
 
-      // [R4-A-12] Public & Operator MCP spock_repo_connect preserve prev.installationId and prev.preferredNodeId
+      // [R4-A-12] Public & Operator MCP spock_cloud_repo_connect preserve prev.installationId and prev.preferredNodeId
       const userMcpRawTok = "spk_r4_user_mcp_tok";
       await storage.saveDeviceToken(await sha256Hex(new TextEncoder().encode(userMcpRawTok)), {
         id: "tok-r4-user",
@@ -7027,7 +7069,7 @@ test t {
             jsonrpc: "2.0",
             id: 10,
             method: "tools/call",
-            params: { name: "spock_repo_connect", arguments: { repo: "acme/repo-other", trigger: "nightly" } },
+            params: { name: "spock_cloud_repo_connect", arguments: { repo: "acme/repo-other", trigger: "nightly" } },
           }),
         }),
         { __tables: tables },
@@ -7036,8 +7078,8 @@ test t {
       assert.equal(pubConnRes.status, 200);
       const afterPubConn = await storage.getConnectedRepo("acme/repo-other");
       assert.equal(afterPubConn?.trigger, "nightly");
-      assert.equal(afterPubConn?.installationId, 778, "public MCP spock_repo_connect must preserve installationId");
-      assert.equal(afterPubConn?.preferredNodeId, "mac-studio-1", "public MCP spock_repo_connect must preserve preferredNodeId");
+      assert.equal(afterPubConn?.installationId, 778, "public MCP spock_cloud_repo_connect must preserve installationId");
+      assert.equal(afterPubConn?.preferredNodeId, "mac-studio-1", "public MCP spock_cloud_repo_connect must preserve preferredNodeId");
 
       const opConnRes = await mod.app.fetch(
         new Request("http://127.0.0.1/mcp", {
@@ -7047,7 +7089,7 @@ test t {
             jsonrpc: "2.0",
             id: 11,
             method: "tools/call",
-            params: { name: "spock_repo_connect", arguments: { repo: "acme/repo-other", trigger: "on_push" } },
+            params: { name: "spock_cloud_repo_connect", arguments: { repo: "acme/repo-other", trigger: "on_push" } },
           }),
         }),
         { __tables: tables },
@@ -7056,8 +7098,8 @@ test t {
       assert.equal(opConnRes.status, 200);
       const afterOpConn = await storage.getConnectedRepo("acme/repo-other");
       assert.equal(afterOpConn?.trigger, "on_push");
-      assert.equal(afterOpConn?.installationId, 778, "operator MCP spock_repo_connect must preserve installationId");
-      assert.equal(afterOpConn?.preferredNodeId, "mac-studio-1", "operator MCP spock_repo_connect must preserve preferredNodeId");
+      assert.equal(afterOpConn?.installationId, 778, "operator MCP spock_cloud_repo_connect must preserve installationId");
+      assert.equal(afterOpConn?.preferredNodeId, "mac-studio-1", "operator MCP spock_cloud_repo_connect must preserve preferredNodeId");
 
       // [R4-A-04] CampaignAgent submitAndVerifyFinding omits sentinel "local-node" repo_artifact_hash
       // and sets verify_now: false for private local-node campaigns so findings submit cleanly!

@@ -105,14 +105,14 @@ const USER_TOOL_GROUPS: ReadonlyArray<{
   {
     title: "Repositories",
     tools: [
-      { name: "spock_repos_list", desc: "List accessible repositories & DST settings" },
-      { name: "spock_repo_connect", desc: "Connect a repo or configure schedule & auto-PR rules" },
+      { name: "spock_cloud_repos_list", desc: "List accessible repositories & DST settings" },
+      { name: "spock_cloud_repo_connect", desc: "Connect a repo or configure schedule & auto-PR rules" },
     ],
   },
   {
     title: "DST Campaigns",
     tools: [
-      { name: "spock_repo_scan", desc: "Start an autonomous background DST campaign" },
+      { name: "spock_cloud_repo_scan", desc: "Start an autonomous background DST campaign" },
       { name: "spock_cloud_campaign_list", desc: "List active and recent DST campaigns" },
       { name: "spock_cloud_campaign_status", desc: "Inspect live campaign progress & findings count" },
       { name: "spock_cloud_campaign_logs", desc: "Read structured campaign activity logs" },
@@ -127,8 +127,8 @@ const USER_TOOL_GROUPS: ReadonlyArray<{
         name: "spock_cloud_finding_get",
         desc: "Fetch full report, 01-repro.patch, 02-fix.patch & verifier log",
       },
-      { name: "spock_finding_repro_prompt", desc: "Mint a signed clone URL & local reproduction prompt" },
-      { name: "spock_finding_acknowledge", desc: "Acknowledge a private security advisory" },
+      { name: "spock_cloud_finding_repro_prompt", desc: "Mint a signed clone URL & local reproduction prompt" },
+      { name: "spock_cloud_finding_acknowledge", desc: "Acknowledge a private security advisory" },
     ],
   },
   {
@@ -142,7 +142,7 @@ const USER_TOOL_GROUPS: ReadonlyArray<{
 ];
 
 const OPERATOR_EXTRA_TOOLS: ReadonlyArray<{ name: string; desc: string }> = [
-  { name: "spock_finding_publish", desc: "Fail-closed GitHub publisher (Private GHSA / Draft PR)" },
+  { name: "spock_cloud_finding_publish", desc: "Fail-closed GitHub publisher (Private GHSA / Draft PR)" },
   { name: "spock_cloud_finding_submit", desc: "Submit a 2-commit bug finding for sandbox verification" },
   { name: "spock_cloud_finding_verify", desc: "Run VerifierSandbox on a finding (internet by default, airgapped opt-in)" },
   { name: "spock_cloud_finding_security_triage", desc: "Run Clef-2 security classification & tags" },
@@ -309,7 +309,7 @@ export function OnboardAgentView({
     prompt: {
       title: "Agent System Prompt / Workflow",
       subtitle: "Paste into AGENTS.md or CLAUDE.md so your agent knows how to use Spock Cloud.",
-      code: `You have access to Spock Cloud via the \`spock\` MCP server (${mcpUrl}).\n- Call \`spock_repos_list\` to inspect connected repositories.\n- Call \`spock_repo_scan\` to launch an autonomous deterministic simulation testing (DST) campaign.\n- Call \`spock_cloud_finding_list\` and \`spock_cloud_finding_get\` to inspect verified bugs and private advisories.\n- Call \`spock_finding_repro_prompt\` to get a signed git clone URL and exact reproduction commands.\n- Call \`spock_cloud_check\` or \`spock_cloud_prove\` to formally verify inline .spock specs.`,
+      code: `You have access to Spock Cloud via the \`spock\` MCP server (${mcpUrl}).\n- Call \`spock_cloud_repos_list\` to inspect connected repositories.\n- Call \`spock_cloud_repo_scan\` to launch an autonomous deterministic simulation testing (DST) campaign.\n- Call \`spock_cloud_finding_list\` and \`spock_cloud_finding_get\` to inspect verified bugs and private advisories.\n- Call \`spock_cloud_finding_repro_prompt\` to get a signed git clone URL and exact reproduction commands.\n- Call \`spock_cloud_check\` or \`spock_cloud_prove\` to formally verify inline .spock specs.`,
     },
   };
 

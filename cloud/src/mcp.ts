@@ -495,7 +495,7 @@ export const MCP_TOOLS = [
     },
   },
   {
-    name: "spock_repos_list",
+    name: "spock_cloud_repos_list",
     description:
       "List repositories accessible to the authenticated user along with connection status, DST schedule, time budget, and auto-PR policy.",
     inputSchema: {
@@ -509,7 +509,7 @@ export const MCP_TOOLS = [
     },
   },
   {
-    name: "spock_repo_connect",
+    name: "spock_cloud_repo_connect",
     description:
       "Connect or disconnect a repository in Spock Cloud, or update its DST schedule, time budget, and automatic fix PR settings.",
     inputSchema: {
@@ -528,7 +528,7 @@ export const MCP_TOOLS = [
     },
   },
   {
-    name: "spock_repo_scan",
+    name: "spock_cloud_repo_scan",
     description:
       "Start an autonomous background deterministic simulation testing (DST) campaign on a connected repository right now.",
     inputSchema: {
@@ -547,7 +547,7 @@ export const MCP_TOOLS = [
     },
   },
   {
-    name: "spock_finding_repro_prompt",
+    name: "spock_cloud_finding_repro_prompt",
     description:
       "Mint a short-lived signed git clone URL (if available) and a ready-to-run local reproduction prompt for a verified finding or private security advisory.",
     inputSchema: {
@@ -560,7 +560,7 @@ export const MCP_TOOLS = [
     },
   },
   {
-    name: "spock_finding_acknowledge",
+    name: "spock_cloud_finding_acknowledge",
     description: "Acknowledge a private security advisory for a repository you maintain.",
     inputSchema: {
       type: "object",
@@ -572,7 +572,7 @@ export const MCP_TOOLS = [
     },
   },
   {
-    name: "spock_finding_publish",
+    name: "spock_cloud_finding_publish",
     description:
       "Fail-closed GitHub publisher: routes security findings strictly to Private GHSA Drafts and verified correctness bugs to 2-commit Draft PRs.",
     inputSchema: {
@@ -623,13 +623,13 @@ function toolText(value: unknown, isError = false) {
 
 export const USER_SAFE_MCP_TOOL_NAMES = new Set<string>([
   "spock_cloud_status",
-  "spock_repos_list",
-  "spock_repo_connect",
-  "spock_repo_scan",
+  "spock_cloud_repos_list",
+  "spock_cloud_repo_connect",
+  "spock_cloud_repo_scan",
   "spock_cloud_finding_list",
   "spock_cloud_finding_get",
-  "spock_finding_repro_prompt",
-  "spock_finding_acknowledge",
+  "spock_cloud_finding_repro_prompt",
+  "spock_cloud_finding_acknowledge",
   "spock_cloud_campaign_list",
   "spock_cloud_campaign_status",
   "spock_cloud_campaign_logs",
@@ -637,6 +637,20 @@ export const USER_SAFE_MCP_TOOL_NAMES = new Set<string>([
   "spock_cloud_check",
   "spock_cloud_prove",
 ]);
+
+/** Legacy unprefixed tool names accepted for a deprecation window; canonical names are listed. */
+export const MCP_TOOL_ALIASES: Readonly<Record<string, string>> = {
+  spock_repos_list: "spock_cloud_repos_list",
+  spock_repo_connect: "spock_cloud_repo_connect",
+  spock_repo_scan: "spock_cloud_repo_scan",
+  spock_finding_repro_prompt: "spock_cloud_finding_repro_prompt",
+  spock_finding_acknowledge: "spock_cloud_finding_acknowledge",
+  spock_finding_publish: "spock_cloud_finding_publish",
+};
+
+export function canonicalMcpToolName(name: string): string {
+  return MCP_TOOL_ALIASES[name] ?? name;
+}
 
 function visibleMcpTools(scope: "user" | "operator") {
   if (scope === "operator") return MCP_TOOLS;
@@ -753,10 +767,43 @@ export async function handleMcpRequest(request: Request, deps: McpHandlerDeps): 
 
   if (method === "tools/call") {
     const params = req.params ?? {};
-    const toolName = typeof params.name === "string" ? params.name : "";
+    const requestedToolName = typeof params.name === "string" ? params.name : "";
+    const toolName = canonicalMcpToolName(requestedToolName);
     const args = (
       typeof params.arguments === "object" && params.arguments !== null ? params.arguments : {}
     ) as Record<string, unknown>;
+
+    if (requestedToolName !== toolName) {
+      const rewritten = {
+        ...(parsedBody as Record<string, unknown>),
+        params: { ...params, name: toolName },
+      };
+      const canonicalRes = await handleMcpRequest(
+        new Request(request.url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(rewritten),
+        }),
+        deps,
+      );
+      let payload: Record<string, unknown>;
+      try {
+        payload = (await canonicalRes.json()) as Record<string, unknown>;
+      } catch {
+        return canonicalRes;
+      }
+      const result = payload.result as { content?: unknown[] } | undefined;
+      if (result && Array.isArray(result.content)) {
+        result.content.push({
+          type: "text",
+          text: `Deprecated MCP tool name "${requestedToolName}"; use "${toolName}" instead.`,
+        });
+      }
+      return new Response(JSON.stringify(payload), {
+        status: canonicalRes.status,
+        headers: { "content-type": "application/json; charset=utf-8" },
+      });
+    }
 
     if (scope === "user" && !USER_SAFE_MCP_TOOL_NAMES.has(toolName)) {
       return rpcErr(id, -32601, `tool not available: ${toolName}`);
@@ -801,7 +848,7 @@ export async function handleMcpRequest(request: Request, deps: McpHandlerDeps): 
         );
       }
 
-      if (toolName === "spock_repos_list") {
+      if (toolName === "spock_cloud_repos_list") {
         if (!deps.listRepos) {
           return rpcOk(id, toolText({ error: "repository listing is not configured" }, true));
         }
@@ -817,7 +864,7 @@ export async function handleMcpRequest(request: Request, deps: McpHandlerDeps): 
         return rpcOk(id, toolText({ count: repos.length, repos: repos.slice(0, limit) }));
       }
 
-      if (toolName === "spock_repo_connect") {
+      if (toolName === "spock_cloud_repo_connect") {
         if (!deps.updateRepo) {
           return rpcOk(id, toolText({ error: "repository configuration is not configured" }, true));
         }
@@ -845,7 +892,7 @@ export async function handleMcpRequest(request: Request, deps: McpHandlerDeps): 
         return rpcOk(id, toolText(out));
       }
 
-      if (toolName === "spock_repo_scan") {
+      if (toolName === "spock_cloud_repo_scan") {
         if (!deps.scanRepo) {
           return rpcOk(id, toolText({ error: "repository DST scanning is not configured" }, true));
         }
@@ -869,7 +916,7 @@ export async function handleMcpRequest(request: Request, deps: McpHandlerDeps): 
         return rpcOk(id, toolText(out));
       }
 
-      if (toolName === "spock_finding_repro_prompt") {
+      if (toolName === "spock_cloud_finding_repro_prompt") {
         const fid = typeof args.finding_id === "string" ? args.finding_id.trim() : "";
         if (!fid) return rpcOk(id, toolText({ error: "finding_id is required" }, true));
         if (!deps.getFindingReproPrompt) {
@@ -880,7 +927,7 @@ export async function handleMcpRequest(request: Request, deps: McpHandlerDeps): 
         return rpcOk(id, toolText(out));
       }
 
-      if (toolName === "spock_finding_acknowledge") {
+      if (toolName === "spock_cloud_finding_acknowledge") {
         const fid = typeof args.finding_id === "string" ? args.finding_id.trim() : "";
         if (!fid) return rpcOk(id, toolText({ error: "finding_id is required" }, true));
         if (!deps.acknowledgeFinding) {
@@ -891,7 +938,7 @@ export async function handleMcpRequest(request: Request, deps: McpHandlerDeps): 
         return rpcOk(id, toolText(out));
       }
 
-      if (toolName === "spock_finding_publish") {
+      if (toolName === "spock_cloud_finding_publish") {
         const fid = typeof args.finding_id === "string" ? args.finding_id.trim() : "";
         if (!fid) return rpcOk(id, toolText({ error: "finding_id is required" }, true));
         if (!deps.publishFinding) {

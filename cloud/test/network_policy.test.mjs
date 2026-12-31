@@ -366,7 +366,7 @@ describe("network policy: MCP tools expose an optional airgapped flag (default f
     ).then((r) => r.json());
     for (const name of [
       "spock_cloud_campaign_create",
-      "spock_repo_scan",
+      "spock_cloud_repo_scan",
       "spock_cloud_finding_submit",
       "spock_cloud_finding_verify",
     ]) {
@@ -409,8 +409,8 @@ describe("network policy: MCP tools expose an optional airgapped flag (default f
         return { ok: true };
       },
     });
-    await call(deps, "spock_repo_scan", { repo: "demo/a" });
-    await call(deps, "spock_repo_scan", { repo: "demo/a", airgapped: true });
+    await call(deps, "spock_cloud_repo_scan", { repo: "demo/a" });
+    await call(deps, "spock_cloud_repo_scan", { repo: "demo/a", airgapped: true });
     await call(deps, "spock_cloud_finding_verify", { finding_id: "f1" });
     await call(deps, "spock_cloud_finding_verify", { finding_id: "f1", airgapped: true });
     assert.deepEqual(seen, [

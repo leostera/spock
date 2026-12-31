@@ -3818,7 +3818,7 @@ async function handlePublicMcpRequest(c: AppContext): Promise<Response> {
         storage.getPortalUserSettings(ghUserId),
       ]);
       if (!cfg?.connected) {
-        throw new Error("connect this repository first (via spock_repo_connect) before starting a DST scan");
+        throw new Error("connect this repository first (via spock_cloud_repo_connect) before starting a DST scan");
       }
       const res = await triggerRepoScanService(c.env, storage, publish, {
         repo,
