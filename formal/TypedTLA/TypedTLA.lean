@@ -42,6 +42,7 @@ import TypedTLA.LazySets
 import TypedTLA.LazyDomains
 import TypedTLA.CompactGraph
 import TypedTLA.GraphIso
+import TypedTLA.BisimSim
 
 /-!
 # Typed Temporal Logic of Actions — Lean 4 Mechanization
@@ -595,3 +596,24 @@ the dependencies of selected results. `Audit.lean` checks every declaration.
 #print axioms TypedTLA.verified_orbit_pruning_sound
 #print axioms TypedTLA.non_fixing_automorphism_pruning_unsound_counterexample
 #print axioms TypedTLA.unverified_perm_pruning_unsound_counterexample
+-- Paige–Tarjan bisimulation, split-DAG HML, quotient simulation, certificates
+#print axioms TypedTLA.bisim_respects_initial
+#print axioms TypedTLA.initial_stable_wrt_univ
+#print axioms TypedTLA.paigeTarjan_split_preserves_bisim
+#print axioms TypedTLA.paigeTarjan_three_way_equiv
+#print axioms TypedTLA.paigeTarjan_three_way_preserves_bisim
+#print axioms TypedTLA.paigeTarjan_derived_coarser_than_bisim
+#print axioms TypedTLA.stable_partition_is_bisimulation
+#print axioms TypedTLA.paigeTarjan_sound_and_complete
+#print axioms TypedTLA.bisim_preserves_hml
+#print axioms TypedTLA.initLiveFormula_iff
+#print axioms TypedTLA.split_dag_hml_sound
+#print axioms TypedTLA.completedSim_strict_dead_iff
+#print axioms TypedTLA.completedSim_quotient_iff
+#print axioms TypedTLA.completedSim_quotient_strict_iff
+#print axioms TypedTLA.completedSim_quotient_stutter_iff
+#print axioms TypedTLA.verifySupportCert_sound
+#print axioms TypedTLA.verifyRankCert_sound
+#print axioms TypedTLA.omitting_deadlock_breaks_completedSim
+#print axioms TypedTLA.non_monotone_rank_breaks_rankCert
+#print axioms TypedTLA.live_initial_hml_bug_counterexample
