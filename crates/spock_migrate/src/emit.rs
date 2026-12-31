@@ -1,5 +1,6 @@
 //! Idiomatic, optimizing Spock code emitter with formatting and type-check validation.
 
+mod apalache;
 mod closed_tables;
 mod enabled;
 mod fixed_function;
@@ -257,7 +258,9 @@ pub(super) fn emit_configured(
         }
     }
     if !output.typecheck_errors.is_empty() {
-        for specialize in [closed_tables::specialize, singleton_maps::specialize] {
+        for specialize in
+            [apalache::specialize, closed_tables::specialize, singleton_maps::specialize]
+        {
             let Some(tables) = specialize(&selected, cfg) else { continue };
             let env = crate::infer::infer_module(&tables, cfg);
             let retry = emit_layout(&tables, cfg, &env, opts, None);
@@ -10153,7 +10156,7 @@ impl<'a> Emitter<'a> {
         self.unresolved_expr(format!("unresolved module reference {}!{name}", prefix.join("!")))
     }
 
-    fn guess_fold_set_acc_ty(
+    fn guess_fold_acc_ty(
         &self,
         op: &Expr,
         base: &Expr,
@@ -10255,18 +10258,27 @@ impl<'a> Emitter<'a> {
         Some(format!("{name}({set}, {initial}, {mapper}, {chooser})"))
     }
 
-    fn emit_fold_set(
+    fn emit_fold(
         &mut self,
         op: &Expr,
         base: &Expr,
         set: &Expr,
         scope: &Scope,
         expected: Option<&Ty>,
+        ordered: bool,
     ) -> String {
-        let acc_ty = self.guess_fold_set_acc_ty(op, base, set, scope, expected).unwrap_or(Ty::Int);
-        let elem_ty = match self.guess_expr_ty(set, scope) {
-            Some(Ty::Set(elem)) => *elem,
-            _ => Ty::Int,
+        let acc_ty = self.guess_fold_acc_ty(op, base, set, scope, expected).unwrap_or(Ty::Int);
+        let elem_ty = if ordered {
+            match self.sequence_type(set, scope).or_else(|| self.guess_expr_ty(set, scope)) {
+                Some(Ty::Seq(elem)) => *elem,
+                Some(Ty::Tuple(items)) if !items.is_empty() => items[0].clone(),
+                _ => return self.unresolved_expr("ordered fold requires a sequence".into()),
+            }
+        } else {
+            match self.guess_expr_ty(set, scope) {
+                Some(Ty::Set(elem)) => *elem,
+                _ => Ty::Int,
+            }
         };
         let mut needs_state = false;
         // Captured outer locals: (param_name, outer_spock_expr, param_ty)
@@ -10326,15 +10338,18 @@ impl<'a> Emitter<'a> {
                 }
             }
             _ => {
-                return self.unresolved_expr(
-                    "FoldSet operator must be a lambda or an operator name".into(),
-                );
+                return self
+                    .unresolved_expr("fold operator must be a lambda or an operator name".into());
             }
         };
         let base_s = self.emit_expr(base, scope, Some(&acc_ty));
-        let set_s = self.emit_set_value(set, scope);
+        let (source, kind, build) = if ordered {
+            (self.emit_expr(set, scope, Some(&Ty::Seq(Box::new(elem_ty.clone())))), "Seq", "left")
+        } else {
+            (self.emit_set_value(set, scope), "Set", "set")
+        };
         let hname =
-            format!("_fold_set_{}", self.extra_helpers.len() + self.state_extra_helpers.len());
+            format!("_fold_{build}_{}", self.extra_helpers.len() + self.state_extra_helpers.len());
         let acc = acc_ty.render();
         let elem = elem_ty.render();
         let mut param_list = Vec::new();
@@ -10344,19 +10359,32 @@ impl<'a> Emitter<'a> {
         for (pname, _, pty) in &captures {
             param_list.push(format!("{pname}: {}", pty.render()));
         }
-        param_list.push(format!("_s: Set<{elem}>"));
+        param_list.push(format!("_s: {kind}<{elem}>"));
+        if ordered {
+            param_list.push("_i: Int".to_owned());
+        }
         param_list.push(format!("_acc: {acc}"));
         let mut rec_args: Vec<String> = captures.iter().map(|(p, _, _)| p.clone()).collect();
-        rec_args.push("_s - {_elem}".to_string());
+        let (done, pick) = if ordered {
+            rec_args.push("_s".into());
+            rec_args.push("_i + 1".into());
+            ("_i >= _s.len()", "_s[_i]")
+        } else {
+            rec_args.push("_s - {_elem}".to_string());
+            ("_s.is_empty()", "choose _x in _s { true }")
+        };
         rec_args.push(step);
         let mut call_args: Vec<String> =
             captures.iter().map(|(_, outer, _)| outer.clone()).collect();
-        call_args.push(set_s);
+        call_args.push(source);
+        if ordered {
+            call_args.push("0".into());
+        }
         call_args.push(base_s);
         let (indent, rec_prefix, call_prefix) =
             if needs_state { ("    ", "self.", "self.") } else { ("", "", "") };
         let code = format!(
-            "{indent}fn {hname}({}) -> {acc} {{\n{indent}    if _s.is_empty() {{ _acc }} else {{\n{indent}        let _elem = choose _x in _s {{ true }};\n{indent}        {rec_prefix}{hname}({})\n{indent}    }}\n{indent}}}",
+            "{indent}fn {hname}({}) -> {acc} {{\n{indent}    if {done} {{ _acc }} else {{\n{indent}        let _elem = {pick};\n{indent}        {rec_prefix}{hname}({})\n{indent}    }}\n{indent}}}",
             param_list.join(", "),
             rec_args.join(", "),
         );
@@ -13529,7 +13557,26 @@ impl<'a> Emitter<'a> {
                 // still drops a recursive higher-order definition before emit;
                 // this arm runs when the Apply is kept.
                 "FoldSet" if args.len() == 3 && !self.defs.contains_key("FoldSet") => {
-                    return self.emit_fold_set(&args[0], &args[1], &args[2], scope, expected);
+                    return self.emit_fold(&args[0], &args[1], &args[2], scope, expected, false);
+                }
+                "ApaFoldSet" | "ApaFoldSeqLeft"
+                    if builtin
+                        && args.len() == 3
+                        && self.module.extends.iter().any(|m| m == "Apalache") =>
+                {
+                    if !self.env.cfg_overrides.is_empty()
+                        || !apalache::strict_combiner(self.module, &args[0])
+                    {
+                        return self.unresolved_expr("fold may skip an accumulator".into());
+                    }
+                    return self.emit_fold(
+                        &args[0],
+                        &args[1],
+                        &args[2],
+                        scope,
+                        expected,
+                        fname == "ApaFoldSeqLeft",
+                    );
                 }
                 "ToString" if args.len() == 1 && !self.defs.contains_key("ToString") => {
                     let value = self.emit_expr(&args[0], scope, None);
@@ -13593,7 +13640,7 @@ impl<'a> Emitter<'a> {
                 }
                 "SumSet" if builtin && args.len() == 1 => {
                     let [op, base, set] = integer_sum_args(&args[0]);
-                    return self.emit_fold_set(&op, &base, &set, scope, Some(&Ty::Int));
+                    return self.emit_fold(&op, &base, &set, scope, Some(&Ty::Int), false);
                 }
                 "FoldFunction" | "SumFunction"
                     if (fname == "FoldFunction"
@@ -16258,9 +16305,17 @@ impl<'a> Emitter<'a> {
                                 .map(|s| Ty::Set(Box::new(s)));
                         }
                         "Quantify" if builtin && args.len() == 2 => return Some(Ty::Int),
+                        "ApaFoldSet" | "ApaFoldSeqLeft"
+                            if builtin
+                                && args.len() == 3
+                                && self.module.extends.iter().any(|m| m == "Apalache") =>
+                        {
+                            return self
+                                .guess_fold_acc_ty(&args[0], &args[1], &args[2], scope, None);
+                        }
                         "FoldSet" if args.len() == 3 && !self.defs.contains_key("FoldSet") => {
                             return self
-                                .guess_fold_set_acc_ty(&args[0], &args[1], &args[2], scope, None);
+                                .guess_fold_acc_ty(&args[0], &args[1], &args[2], scope, None);
                         }
                         "ToSet" if builtin && args.len() == 1 => {
                             if let Some(Ty::Seq(inner)) = self.guess_expr_ty(&args[0], scope) {
@@ -16478,7 +16533,10 @@ impl<'a> Emitter<'a> {
                     if matches!(&part.kind, ExprKind::TupleLit(xs) if xs.is_empty()) {
                         return None;
                     }
-                    match self.guess_expr_ty(part, scope)? {
+                    match self
+                        .sequence_type(part, scope)
+                        .or_else(|| self.guess_expr_ty(part, scope))?
+                    {
                         ty @ (Ty::Seq(_) | Ty::Str) => Some(ty),
                         Ty::Tuple(ts) if ts.iter().all(|t| t == &ts[0]) => {
                             ts.into_iter().next().map(|t| Ty::Seq(Box::new(t)))
