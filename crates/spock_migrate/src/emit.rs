@@ -13257,7 +13257,14 @@ impl<'a> Emitter<'a> {
                                 )
                         )
                     {
-                        return self.unresolved_expr("Cardinality requires a set".into());
+                        let message = match ty {
+                            Some(t @ Ty::Map(_, _)) => format!(
+                                "Cardinality requires a set and doesn't apply to a `{}`",
+                                t.render()
+                            ),
+                            _ => "Cardinality requires a set".into(),
+                        };
+                        return self.unresolved_expr(message);
                     }
                     let s = self.emit_expr(&args[0], scope, None);
                     // Map values also have .len(). Check that an unresolved

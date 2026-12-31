@@ -111,3 +111,15 @@ fn sparse_aliases_fail_when_demanded_and_keep_map_indexing() {
         assert!(matches!(outcome(&action, optimize), Ok(Outcome::Error { .. })));
     }
 }
+
+#[test]
+fn cardinality_identifies_the_map_behind_a_sequence_alias() {
+    let model = MODEL.replace("PRED", r"LET s == [i \in 1..2 |-> i] IN Cardinality(s) = 2");
+    for optimize in [true, false] {
+        let errors = outcome(&model, optimize).unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.contains("Cardinality") && e.contains("Map")),
+            "{errors:?}"
+        );
+    }
+}
