@@ -2705,7 +2705,7 @@ fn render_cfg_value(val: &CfgVal, atom: &impl Fn(&str) -> String) -> String {
     }
 }
 
-/// Keep a literal map for disjoint model atoms with integer values.
+/// Keep a literal map for distinct atoms with integer or atom-set values.
 /// Aliased, computed or repeated keys need the left-biased lowering.
 pub(crate) fn literal_atom_map(expr: &Expr, env: &TypeEnv) -> Option<String> {
     // A standalone :> still renders its key as a reference to the
@@ -2724,7 +2724,6 @@ pub(crate) fn literal_atom_map(expr: &Expr, env: &TypeEnv) -> Option<String> {
             }
             ExprKind::Infix(InfixOp::MapTo, k, v)
                 if let ExprKind::Ident(key) = &k.kind
-                    && let ExprKind::Int(value) = v.kind
                     && env.atom_members.contains_key(key)
                     // A self-named binding still denotes exactly this atom.
                     && env.consts.get(key).is_none_or(|c| {
@@ -2733,6 +2732,28 @@ pub(crate) fn literal_atom_map(expr: &Expr, env: &TypeEnv) -> Option<String> {
                     && !env.cfg_overrides.contains_key(key)
                     && keys.insert(key) =>
             {
+                let value = match &v.kind {
+                    ExprKind::Int(n) => n.to_string(),
+                    ExprKind::SetLit(items) => {
+                        // An empty payload needs the declared map value
+                        // type. A tuple of separate singleton maps loses it.
+                        let mut atoms = Vec::new();
+                        for item in items {
+                            let ExprKind::Ident(n) = &item.kind else { return None };
+                            let c = env.consts.get(n)?;
+                            if !matches!(c.ty, Ty::Atom(_))
+                                || c.model_value.as_deref() != Some(n.as_str())
+                                || !env.atom_members.contains_key(n)
+                                || env.cfg_overrides.contains_key(n)
+                            {
+                                return None;
+                            }
+                            atoms.push(env.atom_name(n));
+                        }
+                        format!("{{{}}}", atoms.join(", "))
+                    }
+                    _ => return None,
+                };
                 entries.push(format!("{} -> {value}", env.atom_name(key)));
             }
             _ => return None,
