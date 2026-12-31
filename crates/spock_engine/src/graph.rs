@@ -3205,4 +3205,284 @@ model m { init = State::init; next = State::next; }
         assert_eq!(seq.state_count(), 160 + 640);
         assert_same_graph(&seq, &par_zero);
     }
+
+    #[test]
+    fn startup_gate_abort_releases_spawned_workers_without_hanging() {
+        let gate = Arc::new(StartupGate::new());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handles: Vec<_> = (0..3)
+            .map(|w| {
+                let gate = Arc::clone(&gate);
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    let ok = gate.wait_ready();
+                    let _ = tx.send((w, ok));
+                })
+            })
+            .collect();
+        drop(tx);
+
+        // Simulate partial spawn failure signaling abort before any worker reaches `start.wait()`.
+        gate.set_ready(false);
+
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let msg = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("worker blocked in StartupGate::wait_ready");
+            assert!(!msg.1, "worker {} expected ready=false", msg.0);
+            seen.push(msg.0);
+        }
+        for h in handles {
+            h.join().expect("worker join");
+        }
+        assert_eq!(seen.len(), 3);
+    }
+
+    #[test]
+    fn grow_gate_abort_wakes_all_parked_peers_without_poison_cascade() {
+        let gate = Arc::new(GrowGate::new());
+        let table = Arc::new(LevelTable::new(1, false, 1, 4, 4));
+        gate.reset(3);
+        gate.request(64);
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (exited_tx, exited_rx) = std::sync::mpsc::channel();
+
+        let peers: Vec<_> = (0..2)
+            .map(|w| {
+                let gate = Arc::clone(&gate);
+                let table = Arc::clone(&table);
+                let entered_tx = entered_tx.clone();
+                let exited_tx = exited_tx.clone();
+                std::thread::spawn(move || {
+                    let _ = entered_tx.send(w);
+                    let ok = gate.park(&table, 3);
+                    let _ = exited_tx.send((w, ok));
+                })
+            })
+            .collect();
+        drop(entered_tx);
+        drop(exited_tx);
+
+        for _ in 0..2 {
+            entered_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("peer failed to enter GrowGate::park");
+        }
+
+        // Wait until both peers are parked inside the condvar wait loop.
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while gate.state.lock().unwrap_or_else(PoisonError::into_inner).parked < 2 {
+            assert!(Instant::now() < deadline, "peers never parked in GrowGate");
+            std::thread::yield_now();
+        }
+
+        // Simulate a third worker unwinding through LeaveGuard::drop -> abort().
+        let gate_panic = Arc::clone(&gate);
+        let table_panic = Arc::clone(&table);
+        let res = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let _leave = LeaveGuard { grow: &gate_panic, level_table: &table_panic, threads: 3 };
+            panic!("simulated worker panic");
+        }));
+        assert!(res.is_err());
+
+        for _ in 0..2 {
+            let (w, ok) = exited_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("parked peer hung after GrowGate::abort");
+            assert!(!ok, "peer {w} expected park() to return false after abort");
+        }
+        for h in peers {
+            h.join().expect("peer join");
+        }
+
+        // Subsequent park/leave calls must return cleanly without poisoning or re-running grow.
+        assert!(!gate.park(&table, 3));
+        gate.leave(&table, 3);
+        gate.reset(2);
+        assert!(gate.park(&table, 2));
+    }
+
+    #[test]
+    fn level_writer_stage_returns_full_at_chunk_cap_without_panicking() {
+        let table = LevelTable::new(1, false, 1, 4, 1);
+        let mut writer = table.writer(0);
+        writer.len = MAX_LEVEL_CHUNKS * LEVEL_CHUNK_LEN;
+        let state = [Word::int(7)];
+        assert!(!writer.stage(&state, &state, 0x1234, 0, pack_action(None, false)));
+        assert!(matches!(
+            writer.try_insert(&state, &state, 0x1234, 0, pack_action(None, false)),
+            LevelInsert::Full
+        ));
+    }
+
+    #[test]
+    fn nonzero_u32_mapping_preserves_u32_max_violations_without_collision() {
+        assert!(commit_state_global_id(0).is_err());
+        let max_id = commit_state_global_id(u32::MAX).expect("u32::MAX must be valid NonZeroU32");
+        assert_eq!(max_id.get(), u32::MAX);
+
+        let mut violations = BTreeMap::new();
+        merge_first_violation(&mut violations, "unmapped".to_owned(), None);
+        assert!(violations.is_empty());
+
+        merge_first_violation(&mut violations, "boundary".to_owned(), Some(max_id));
+        assert_eq!(violations.get("boundary"), Some(&u32::MAX));
+
+        let earlier = commit_state_global_id(42).expect("42 must be non-zero");
+        merge_first_violation(&mut violations, "boundary".to_owned(), Some(earlier));
+        assert_eq!(violations.get("boundary"), Some(&42));
+    }
+
+    #[test]
+    fn post_parallel_inline_tail_level_reclaims_retired_store_tables() {
+        let source = r#"
+struct State { x: 0..=2, bag: Set<Int> }
+impl State {
+    action init() -> State { State { x: 0, bag: {0} } }
+    action next(self) -> State {
+        require self.x < 2;
+        State { x: self.x + 1, bag: self.bag | {self.x + 1} }
+    }
+}
+model m { init = State::init; next = State::next; }
+"#;
+        let prog = load_spec(source, "m");
+        let store = Arc::new(Store::new(4, 2));
+        store.set_single_threaded(true);
+        let mut heap = Heap::new(store.writer(0));
+
+        let compiled = compile_with_options(
+            &prog,
+            &[],
+            &[],
+            &mut heap,
+            Backend::default(),
+            false,
+            false,
+            false,
+        )
+        .expect("compile");
+
+        // Switch coordinator writer + store into shared mode, then intern enough entries to
+        // trigger `grow_live` and leave retired tables behind.
+        heap.make_shared();
+        for i in 0..64i64 {
+            let w = Word::int(i as i32);
+            let _ = heap.intern_raw(Kind::Seq, &[w, Word::int((i + 1) as i32)]);
+            if store.retired_table_count() > 0 {
+                break;
+            }
+        }
+        assert!(store.retired_table_count() > 0, "expected grow_live to retire at least one table");
+
+        let mut walk = Vm::new(&compiled.code, compiled.vars);
+        let mut checks = Vm::new(&compiled.code, compiled.vars);
+        let mut renamer = Renamer::default();
+        let mut view_slot = [Word::FALSE; 1];
+        let mut st = ExploreState {
+            seen: SeenKeys::new(compiled.vars, compiled.keyed(), compiled.vars),
+            state_depth: Vec::new(),
+            parent: Vec::new(),
+            succ_offsets: vec![0],
+            succ_targets: Vec::new(),
+            assumptions_failed: Vec::new(),
+            invariant_violations: BTreeMap::new(),
+            type_violations: BTreeMap::new(),
+            step_property_violations: BTreeMap::new(),
+            generated: 0,
+            deadlocks: 0,
+            deadlock_states: Vec::new(),
+            truncated: false,
+            truncation_reason: None,
+            stopped_reason: None,
+        };
+        let hash_fn = hash::state_words;
+        walk.run(&mut heap, &compiled.init, &[], &mut |_heap, state, _emit| {
+            let h = hash_fn(state);
+            st.seen.insert(state, state, 0, h, &hash_fn);
+            st.state_depth.push(1);
+            st.parent.push(None);
+            Ok(true)
+        })
+        .expect("init");
+
+        let mut cur = Vec::new();
+        let mut out = Vec::new();
+        let opts = GraphOptions::default();
+        expand_inline_level(
+            &compiled,
+            &opts,
+            &hash_fn,
+            &mut st,
+            &store,
+            true,
+            &mut heap,
+            &mut walk,
+            &mut checks,
+            &mut renamer,
+            &mut view_slot,
+            &mut cur,
+            &mut out,
+            0,
+            1,
+            1,
+            None,
+            Instant::now(),
+        )
+        .expect("post-parallel inline tail level");
+
+        assert_eq!(store.retired_table_count(), 0);
+        assert_eq!(st.state_depth.len(), 2);
+    }
+
+    #[test]
+    fn in_model_fail_or_stop_and_seen_keys_parity_across_workers() {
+        let source = r#"
+type Proc;
+struct State { stage: 0..=2, x: Int, who: Proc }
+impl State {
+    action init() -> State {
+        any p: Proc, x in 0..=159 {
+            State { stage: 0, x: x, who: p }
+        }
+    }
+    action next(self) -> State {
+        any p: Proc, k in 0..=2 {
+            require self.stage < 2;
+            State { stage: self.stage + 1, x: self.x + k, who: p }
+        }
+    }
+    fn c_ok(self) -> Bool { self.x <= 161 }
+    fn sc_ok(self, next: State) -> Bool { next.x != self.x + 2 || self.x % 2 == 0 }
+    fn v(self) -> (Int, Int) { (self.stage, self.x) }
+    fn bad_after_viol(self) -> Bool {
+        !(self.stage == 0 && self.x == 10)
+    }
+    fn crash_after_viol(self) -> Bool {
+        if self.stage == 2 && self.x == 150 { 1 / 0 == 0 } else { true }
+    }
+}
+model m {
+    type Proc = {p1, p2};
+    init = State::init;
+    next = State::next;
+    constraints = [State::c_ok];
+    step_constraints = [State::sc_ok];
+    view = State::v;
+    invariants = [State::bad_after_viol, State::crash_after_viol];
+}
+"#;
+        let prog = load_spec(source, "m");
+        let seq = explore_graph(&prog, &GraphOptions { workers: 1, ..Default::default() })
+            .expect("workers=1");
+        assert!(seq.stopped_reason.is_some());
+        assert!(seq.invariant_violations.contains_key("State::bad_after_viol"));
+        for workers in [2, 4, 8] {
+            let par = explore_graph(&prog, &GraphOptions { workers, ..Default::default() })
+                .unwrap_or_else(|e| panic!("workers={workers}: {e}"));
+            assert_same_graph(&seq, &par);
+        }
+    }
 }
