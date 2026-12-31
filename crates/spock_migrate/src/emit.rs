@@ -7,6 +7,7 @@ mod guard_order;
 mod init_fields;
 mod model_types;
 mod recursive_maps;
+mod singleton_maps;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -254,13 +255,14 @@ pub(super) fn emit_configured(
             return retry;
         }
     }
-    if !output.typecheck_errors.is_empty()
-        && let Some(tables) = closed_tables::specialize(&selected, cfg)
-    {
-        let env = crate::infer::infer_module(&tables, cfg);
-        let retry = emit_layout(&tables, cfg, &env, opts, None);
-        if retry.typecheck_errors.is_empty() && retry.diagnostics.is_empty() {
-            return retry;
+    if !output.typecheck_errors.is_empty() {
+        for specialize in [closed_tables::specialize, singleton_maps::specialize] {
+            let Some(tables) = specialize(&selected, cfg) else { continue };
+            let env = crate::infer::infer_module(&tables, cfg);
+            let retry = emit_layout(&tables, cfg, &env, opts, None);
+            if retry.typecheck_errors.is_empty() && retry.diagnostics.is_empty() {
+                return retry;
+            }
         }
     }
     output
