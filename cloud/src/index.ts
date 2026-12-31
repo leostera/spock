@@ -5719,7 +5719,9 @@ async function publishFindingService(
       result.route === "private_advisory"
         ? "ghsa_draft"
         : result.route === "public_issue"
-          ? "issue_opened"
+          ? currentFinding.prUrl || result.prUrl
+            ? "pr_opened"
+            : "issue_opened"
           : "pr_opened",
   });
   if (updated) publish({ type: "finding:updated", finding: updated });
