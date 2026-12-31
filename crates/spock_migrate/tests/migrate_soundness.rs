@@ -1983,3 +1983,41 @@ Live ==",
         }
     }
 }
+
+#[test]
+fn a_parameter_named_as_a_variable_gives_it_no_next_value() {
+    let model = r"---- MODULE T ----
+EXTENDS Integers
+---- MODULE Lib ----
+EXTENDS Integers
+Flip(y) == y' = 1 - y
+====
+INSTANCE Lib
+VARIABLES x, y
+vars == <<x, y>>
+Init == x = 0 /\ y = 0
+A == ACTION
+Next == x' = 1 - x /\ y' = y
+Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
+Live == FAIR
+====";
+    // TLC requires y' to be assigned when it reaches the projection.
+    // On this graph y is always zero, so {0,1} supplies both possible
+    // equality outcomes for a free y' and covers every actual edge.
+    for kw in ["WF", "SF"] {
+        for (action, expected) in [
+            (r"Flip(x) /\ x' = 1 - x", Tlc::Liveness),
+            ("x' = x", Tlc::Liveness),
+            (r"x' = x /\ x' = 1 - x", Tlc::Ok(2)),
+            (r"x' \in {}", Tlc::Ok(2)),
+        ] {
+            let tla = model.replace("FAIR", &format!("{kw}_y(A)"));
+            for suffix in ["", r" /\ y' \in {0,1}"] {
+                let src = tla.replace("ACTION", &format!("{action}{suffix}"));
+                assert_ends_as_tlc(&src, &src, LIVE_CFG, expected);
+            }
+            let fixed = tla.replace("ACTION", &format!(r"{action} /\ y' = y"));
+            assert_ends_as_tlc(&fixed, &fixed, LIVE_CFG, Tlc::Ok(2));
+        }
+    }
+}

@@ -3619,6 +3619,17 @@ impl<'a> Emitter<'a> {
                         replace_standalone_self(
                             &self.enabled_in_instance(&changing, &scope, shadowed),
                         )
+                    } else if direct
+                        && tscope.temporal_vars.is_empty()
+                        && self.is_step_pred_expr(&expanded)
+                        && self.bare_fair_view(view, tscope)
+                    {
+                        replace_standalone_self(&self.enabled_search(
+                            &expanded,
+                            &scope,
+                            &[],
+                            Some(view),
+                        ))
                     } else {
                         self.emit_enabled_body(&expanded, &scope, true)
                     };
@@ -16819,6 +16830,17 @@ impl<'a> Emitter<'a> {
             }
             Self::binds_field(action, v)
         }) && projected
+    }
+
+    fn bare_fair_view(&self, view: &Expr, scope: &Scope) -> bool {
+        let bare = |e: &Expr| {
+            matches!(&e.kind, ExprKind::Ident(n)
+            if self.var_set.contains(n.as_str()) && !scope.locals.contains_key(n))
+        };
+        match &view.kind {
+            ExprKind::TupleLit(xs) => !xs.is_empty() && xs.iter().all(bare),
+            _ => bare(view),
+        }
     }
 
     fn constant_fair_view(&self, view: &Expr, scope: &Scope) -> bool {
