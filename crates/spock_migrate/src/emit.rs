@@ -8558,7 +8558,7 @@ impl<'a> Emitter<'a> {
                     return format!("{helper}({hi_s}, fn({sp_i}: Int) {{ {val_s} }})");
                 }
                 let mut inner = scope.clone();
-                let bs = self.emit_binders_into(bounds, scope, &mut inner);
+                let mut bs = self.emit_binders_into(bounds, scope, &mut inner);
                 let keys: Vec<String> = bounds
                     .iter()
                     .flat_map(|b| b.pats.iter())
@@ -8577,6 +8577,23 @@ impl<'a> Emitter<'a> {
                         }
                     })
                     .collect();
+                // A map shared with a sentinel lookup may have Option<K>
+                // keys. Lift the concrete domain while keeping the source
+                // binder's type K inside the body.
+                if let Some(Ty::Map(kt, _)) = expected
+                    && let Ty::Option(base) = kt.as_ref()
+                    && let [bound] = bounds.as_slice()
+                    && let [BoundPat::Ident(n)] = bound.pats.as_slice()
+                    && inner.local_tys.get(n) == Some(base.as_ref())
+                {
+                    let key = &keys[0];
+                    bs = format!("{key} in {{ Some({key}) for {bs} }}");
+                    let missing = missing_field_value(base);
+                    inner.locals.insert(
+                        n.clone(),
+                        format!("(match {key} {{ Some(_v) => _v, None => ({missing}) }})"),
+                    );
+                }
                 let key_s = if keys.len() == 1 {
                     keys[0].clone()
                 } else {
@@ -15715,7 +15732,9 @@ impl<'a> Emitter<'a> {
                         "TLCEval" if builtin && args.len() == 1 => {
                             return self.guess_expr_ty(&args[0], scope);
                         }
-                        "SumSet" | "SumFunction" if builtin && args.len() == 1 => {
+                        "SumSet" | "SumFunction" | "Len" | "Cardinality"
+                            if builtin && args.len() == 1 =>
+                        {
                             return Some(Ty::Int);
                         }
                         "SubBag" if builtin && args.len() == 1 => {

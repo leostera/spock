@@ -597,6 +597,8 @@ struct Solver {
     pass: usize,
     /// Parameter positions that have received a signed integer argument.
     signed_args: HashMap<String, HashSet<usize>>,
+    /// Raw string arguments seen on the retry without string enums.
+    string_args: HashMap<String, HashSet<usize>>,
     /// Records inferred from literal expressions have no declared field domains.
     literal_structs: HashSet<String>,
     /// An unchecked TypeOK can suggest a record layout but cannot impose integer bounds.
@@ -627,6 +629,7 @@ impl Solver {
             subst: HashMap::new(),
             pass: 0,
             signed_args: HashMap::new(),
+            string_args: HashMap::new(),
             literal_structs: HashSet::new(),
             unchecked_record_hint: false,
             hinted_records: HashSet::new(),
@@ -2008,7 +2011,7 @@ fn infer_layout(
         let widen_constructor = matches!(&ret, Ty::TaggedEnum(n) if inferred_tags.contains(n))
             && matches!(def.body.kind, ExprKind::RecordLit(_));
         let mut signature_diags = Vec::new();
-        let params = params
+        let mut params: Vec<_> = params
             .into_iter()
             .enumerate()
             .map(|(i, (n, t))| {
@@ -2079,6 +2082,38 @@ fn infer_layout(
                 &mut signature_diags,
             )
         };
+        // A direct record constructor stores its arguments unchanged.
+        // On the raw-string retry, retain both payloads when calls pass
+        // integer positions and string labels in either order. A sentinel
+        // must likewise reach the field without being unwrapped.
+        if !solver.string_enums
+            && let Ty::Struct(record) = &ret
+            && solver.literal_structs.contains(record)
+            && let ExprKind::RecordLit(fields) = &def.body.kind
+        {
+            for (field, value) in fields {
+                let ExprKind::Ident(n) = &value.kind else { continue };
+                let Some((i, (_, param))) =
+                    params.iter_mut().enumerate().find(|(_, (name, _))| name == n)
+                else {
+                    continue;
+                };
+                let mixed = solver.signed_args.get(&def.name).is_some_and(|args| args.contains(&i))
+                    && solver.string_args.get(&def.name).is_some_and(|args| args.contains(&i));
+                if mixed && matches!(param, Ty::Int | Ty::Str) {
+                    *param = find_or_create_sum_type(&Ty::Int, &Ty::Str, "field", &mut env);
+                }
+                if let Some((_, slot)) = env
+                    .structs
+                    .get_mut(record)
+                    .and_then(|sd| sd.fields.iter_mut().find(|(key, _)| key == field))
+                    && ((mixed && matches!(param, Ty::Sum(_)) && matches!(slot, Ty::Int | Ty::Str))
+                        || matches!(param, Ty::Option(base) if **base==*slot))
+                {
+                    *slot = param.clone();
+                }
+            }
+        }
         // With explicit roots, emission drops unreferenced definitions.
         // Preserve diagnostics for every referenced helper, even in dead
         // branches. Inlined polymorphic calls are checked at their uses.
@@ -5430,6 +5465,13 @@ fn infer_expr(
                                 }
                                 let rpt = solver.resolve(pt);
                                 let rat = solver.resolve(at);
+                                if !solver.string_enums && rat == Ty::Str {
+                                    solver
+                                        .string_args
+                                        .entry(eff_name.clone())
+                                        .or_default()
+                                        .insert(i);
+                                }
                                 // If the callee's parameter is already a concrete tuple variant of
                                 // a caller's mixed-arity tuple sum (e.g. MCBoundedCollection's
                                 // Insert(x) guarded by Len(x) # 2), keep the narrower tuple type so
