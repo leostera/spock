@@ -18,7 +18,7 @@ REPLAYED = {
 }
 UNREDUCED = {11: "unreduced-deadlock", 12: "unreduced-invariant"}
 CONFIRMED = ("clean-match", "witness-match", "early-witness", "controlled-invariant",
-             "controlled-pluscal", *UNREDUCED.values(), *REPLAYED)
+             "controlled-pluscal", "controlled-declarations", *UNREDUCED.values(), *REPLAYED)
 SUCCESS = "Model checking completed. No error has been found."
 NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
 # Ignore TLC's periodic progress lines. Only the final summary measures the graph.

@@ -13,6 +13,7 @@ from compare import CONFIRMED, UNREDUCED, classify
 from witness_constants import constant_extension
 from controls import check_advisory, pluscal_control, symmetry_control
 from corpus import BASE, cases, read_manifest, stage
+from declarations import declaration_control
 from runner import execute, key
 from replay import confirmed, projection, replay, replay_status
 
@@ -66,6 +67,13 @@ def run_one(case, root, opts, folder, reverse):
                                  model, stla=opts.stla, dest=folder, workers=opts.workers,
                                  spock_gib=opts.spock_gib):
                 result.update(status="controlled-pluscal", eligible=False)
+        if (opts.check_advisories and result["reference"] == result["check"]
+                and declaration_control(
+                    case, root, opts.spock, opts.seconds, logs["reference"], logs["check"], model,
+                    expected=result["reference"], stla=opts.stla, dest=folder,
+                    workers=opts.workers, spock_gib=opts.spock_gib,
+                )):
+            result.update(status="controlled-declarations", eligible=False)
         if opts.replay_witnesses:
             rc = result["reference"]
             if (rc in UNREDUCED and rc == result["check"]
@@ -123,7 +131,7 @@ def main():
                    help="Spock virtual address-space limit in GiB (default 4)")
     p.add_argument("--all", action="store_true", help="include projects without archived bytes")
     p.add_argument("--check-advisories", action="store_true",
-                   help="check constant-invariant and PlusCal rename advisories with independent reruns")
+                   help="check constant invariants, PlusCal renaming and inherited declarations with reruns")
     p.add_argument("--replay-witnesses", action="store_true",
                    help="ask sTLA+ to reproduce alternate invariant and deadlock counterexamples")
     p.add_argument("--project", action="append", default=[])

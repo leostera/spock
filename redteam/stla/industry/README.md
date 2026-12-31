@@ -57,6 +57,10 @@ Use `--workers 8` to give both tools eight workers. With `--repeats 3`, each eli
 
 When sTLA+ reports only that it renamed symbols while parsing a PlusCal algorithm, `--check-advisories` runs both tools again on a scratch copy. The control replaces the two dashes inside the opening `(*--algorithm` comment with spaces. It keeps the generated TLA+ translation, configuration and line positions unchanged. Spock must emit the same code and migration messages. Both searches must succeed without warnings and reproduce the original nonempty state counts and depth. The `controlled-pluscal` verdict records this evidence separately and excludes it from timings. Violations, unchecked properties and multiple warnings remain under review.
 
+### Inherited variable declarations
+
+With `--check-advisories` the runner can confirm duplicate variable declarations in a module that extends one user module. It checks the exact warning for each name and source location against both declarations. The two complete variable lists must agree. The control removes only the local declaration block and reruns both tools. Spock must emit identical code and migration output. A successful search must reproduce every count. An initial invariant violation must reproduce the target and every typed field. The original and warning-free reference logs are both retained. The `controlled-declarations` result gets no timing credit.
+
 ### Constant invariant advisories
 
 sTLA+ warns when a configured invariant contains no state variables and evaluates to true. The default comparison keeps that case under review. Pass `--check-advisories` to run two further checks on temporary copies. The original warning must be the only one, the model must complete a nonempty search with identical counts and depth, and the importer must have no diagnostics.

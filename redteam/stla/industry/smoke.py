@@ -11,6 +11,7 @@ from compare import CONFIRMED, REPLAYED, UNREDUCED, classify
 from witness_constants import constant_extension
 from controls import check_advisory, CONTROLS, pluscal_control, symmetry_control
 from corpus import BASE, cases, read_manifest, stage
+from declarations import declaration_control
 from runner import execute, key
 from replay import confirmed, replay_status
 
@@ -70,6 +71,13 @@ def main():
                     spock_gib=8 if opts.extended else 4,
                 )):
                     status = "controlled-pluscal"
+                if (oracle["status"] == "controlled-declarations" and rc == oracle["reference"]
+                        and declaration_control(
+                            case, root, exe, timeout, reference, log, model, expected=rc,
+                            captured=oracles.read(f"{k}.declarations.log").decode(),
+                            spock_gib=8 if opts.extended else 4,
+                        )):
+                    status = "controlled-declarations"
                 if oracle["status"] == "controlled-invariant":
                     captured = {
                         name: oracles.read(f"{k}.{name}.log").decode() for name in CONTROLS
