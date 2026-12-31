@@ -16272,6 +16272,14 @@ impl<'a> Emitter<'a> {
         }
         for ci in self.env.consts.values() {
             if let Some(expr) = &ci.derived_expr {
+                // A literal map names the atoms directly. Keeping the key
+                // constants as well would pin them under SYMMETRY. Other
+                // uses, including fairness clauses, still collect their names.
+                if crate::infer::literal_atom_map(expr, self.env)
+                    .is_some_and(|map| ci.model_value.as_ref() == Some(&map))
+                {
+                    continue;
+                }
                 free_idents(expr, &mut refs);
             }
         }

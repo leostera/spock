@@ -2541,7 +2541,12 @@ fn render_cfg_value(val: &CfgVal, atom: &impl Fn(&str) -> String) -> String {
 
 /// Keep a literal map for disjoint model atoms with integer values.
 /// Aliased, computed or repeated keys need the left-biased lowering.
-fn literal_atom_map(expr: &Expr, env: &TypeEnv) -> Option<String> {
+pub(crate) fn literal_atom_map(expr: &Expr, env: &TypeEnv) -> Option<String> {
+    // A standalone :> still renders its key as a reference to the
+    // configured constant. Only a chain of overrides uses atom literals.
+    if !matches!(expr.kind, ExprKind::Infix(InfixOp::FuncOverride, _, _)) {
+        return None;
+    }
     let mut todo = vec![expr];
     let mut keys = HashSet::new();
     let mut entries = Vec::new();
