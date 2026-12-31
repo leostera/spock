@@ -2611,6 +2611,7 @@ impl<'a> Emitter<'a> {
                 };
             }
             let s_dom = self.emit_set_value(inner, scope);
+            let s_dom = self.wrap_subset(inner, scope, el_ty, s_dom);
             return format!("({lhs_str} <= {s_dom})");
         }
 
@@ -12187,6 +12188,11 @@ impl<'a> Emitter<'a> {
                     return if matches!(op, InfixOp::NotIn) { format!("!{check}") } else { check };
                 }
                 let s_dom = self.emit_set_value(inner, scope);
+                let s_dom = if let Some(Ty::Set(element)) = self.guess_expr_ty(lhs, scope) {
+                    self.wrap_subset(inner, scope, Some(&element), s_dom)
+                } else {
+                    s_dom
+                };
                 let check = format!("({l} <= {s_dom})");
                 return if matches!(op, InfixOp::NotIn) { format!("!{check}") } else { check };
             }
@@ -14610,6 +14616,25 @@ impl<'a> Emitter<'a> {
         format!("{kw} {bs} {{ {b} }}")
     }
 
+    // Comparing a set of optional peers with SUBSET Peers requires
+    // lifting the finite domain, never adding the absent peer to it.
+    fn wrap_subset(
+        &self,
+        domain: &Expr,
+        scope: &Scope,
+        element: Option<&Ty>,
+        items: String,
+    ) -> String {
+        if let Some(Ty::Option(inner)) = element
+            && let Some(Ty::Set(actual)) = self.guess_expr_ty(domain, scope)
+            && *inner == actual
+        {
+            let item = fresh_local_name("_member", scope);
+            return format!("{{ Some({item}) for {item} in ({items}) }}");
+        }
+        items
+    }
+
     fn emit_set_filter(
         &mut self,
         bound: &QuantBound,
@@ -14762,6 +14787,12 @@ impl<'a> Emitter<'a> {
             None => "_".into(),
         };
         let pat_str = if let Some(Ty::Set(et)) = expected
+            && let Ty::Set(elem) = &**et
+            && let ExprKind::Prefix(PrefixOp::Powerset, domain) = &bound.domain.kind
+            && let [BoundPat::Ident(_)] = bound.pats.as_slice()
+        {
+            self.wrap_subset(domain, &inner, Some(elem), pat_str)
+        } else if let Some(Ty::Set(et)) = expected
             && matches!(et.as_ref(), Ty::Seq(_))
             && matches!(bound.domain.kind, ExprKind::Infix(InfixOp::CartProd, _, _))
             && let [BoundPat::Ident(_)] = bound.pats.as_slice()
