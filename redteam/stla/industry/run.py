@@ -136,7 +136,7 @@ def main():
     p.add_argument("--check-advisories", action="store_true",
                    help="check constant invariants, PlusCal renaming and inherited declarations with reruns")
     p.add_argument("--replay-witnesses", action="store_true",
-                   help="ask sTLA+ to reproduce alternate invariant and deadlock counterexamples")
+                   help="ask sTLA+ to reproduce alternate invariant, deadlock and temporal counterexamples")
     p.add_argument("--project", action="append", default=[])
     p.add_argument("--keys", type=Path, help="one case key per line")
     opts = p.parse_args()

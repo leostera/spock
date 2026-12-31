@@ -87,6 +87,14 @@ For simple specifications using `Init` and a tuple of all state variables, the r
 
 These cases report `replayed-deadlock` or `replayed-early-witness` when liveness remains unchecked. The output retains both logs and the generated replay module and configuration. Offline regressions store both logs. Replay cannot certify successful searches or liveness and never earns timing credit.
 
+### Alternate temporal counterexamples
+
+Two exhaustive searches can visit the same graph and find different violating cycles. For a temporal property with matching counts, target, path length and loop closure but different state values, `--replay-witnesses` can ask sTLA+ for Spock's path. This replay supports up to twelve states to bound the cost of temporal checks.
+
+The wrapper extends the unchanged module. It conjoins a requirement to the entire original specification, including its fairness clauses. For example, `Spec /\ <>(P /\ []<>Q)` asks for a behavior that visits `P` and then visits `Q` infinitely often. Every such behavior still satisfies `Spec`. No transition is added, removed or replaced. The extra condition selects a finite prefix and a recurring state from Spock's proposed trace. A temporary constant can name a model value that is already in a verified finite domain.
+
+The `replayed-lasso` result requires two complete reference graph summaries with identical generated counts, distinct counts and depth, no warnings, and no pending checks. The replay must fail the original property and match every typed state, including fields omitted from the selection predicate. The closing action and loop index, or the final stutter, must also match. Neither run earns timing credit.
+
 ### Memory for large runs
 
 The offline extended suite allows 8 GiB of virtual address space per Spock check and 240 seconds per process. The short smoke test retains its 4 GiB and 20 second limits. For example, WorkQueueV6 builds a temporal graph of over six million states and can exceed the smaller limit. On the live runner use `--spock-gib 8 --seconds 240` to reproduce those limits. The runner records the Spock limit in `run.json`. This virtual address limit includes reserved stacks. It differs from peak resident memory and from sTLA+'s 4096 MiB heap setting.

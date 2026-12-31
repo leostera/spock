@@ -13,7 +13,7 @@ else:
 
 EXIT = {"ok": 0, "deadlock": 11, "invariant": 12, "property": 13, "step_property": 13}
 REPLAYED = {
-    "replayed-witness": 12, "replayed-deadlock": 11,
+    "replayed-witness": 12, "replayed-deadlock": 11, "replayed-lasso": 13,
     "replayed-early-witness": 11, "replayed-early-invariant": 12,
 }
 UNREDUCED = {11: "unreduced-deadlock", 12: "unreduced-invariant"}
