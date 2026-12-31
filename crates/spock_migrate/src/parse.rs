@@ -285,6 +285,7 @@ pub(crate) fn resolve_source(
 
 mod collections;
 mod nested;
+mod selectors;
 pub(crate) use collections::collection_owner;
 
 impl ModuleLoader {
@@ -3514,6 +3515,10 @@ fn lower_module(node: Node<'_>, src: &str) -> Result<TlaModule, String> {
             return Err(format!("conflicting declaration for constant {}", constant.name));
         }
     }
+    if variables.is_empty() && constants.is_empty() && instances.is_empty() && !assumes.is_empty() {
+        selectors::expand(node, src, &defs, &mut assumes);
+    }
+
     Ok(TlaModule {
         name,
         extends,

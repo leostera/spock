@@ -2160,10 +2160,14 @@ fn infer_layout(
         // With explicit roots, emission drops unreferenced definitions.
         // Preserve diagnostics for every referenced helper, even in dead
         // branches. Inlined polymorphic calls are checked at their uses.
+        // In a state-free model, ASSUME clauses are the only roots.
+        // A selector can use a single operand of an otherwise ill-typed
+        // definition. Its unselected operands are never evaluated or emitted.
+        let roots_known = configured || (module.variables.is_empty() && !module.assumes.is_empty());
         if !signature_diags.is_empty()
             && !is_meta_op
             && !env.polymorphic_ops.contains(&def.name)
-            && (!configured
+            && (!roots_known
                 || matches!(def.name.as_str(), "Init" | "Next" | "Spec")
                 || referenced.contains(&def.name))
         {
