@@ -33,15 +33,29 @@ fn outcome(body: &str, cfg: &str, optimize: bool) -> Outcome {
 
 #[test]
 fn nonenumerable_domains_cannot_return_a_verdict() {
-    for inv in [
-        r"\A n \in Nat : n <= 10",
-        r"11 \notin {n : n \in Nat}",
-        r"11 \notin DOMAIN [n \in Nat |-> n]",
-        r"LET B == Nat IN 11 \notin B",
-    ] {
+    for inv in
+        [r"\A n \in Nat : n <= 10", r"11 \notin {n : n \in Nat}", r"LET B == Nat IN 11 \notin B"]
+    {
         refuses(&format!("Init == x = 0\nNext == UNCHANGED x\nInv == {inv}"), CFG);
     }
     refuses("Init == x = 0\nNext == \\E n \\in Nat : n = 11 /\\ x' = n\nInv == x = 0", CFG);
+}
+
+#[test]
+fn function_domain_membership_checks_the_key_without_enumerating_or_applying() {
+    for optimize in [true, false] {
+        let check = |inv: &str| {
+            let body = format!("Init == x = 0\nNext == UNCHANGED x\nInv == {inv}");
+            outcome(&body, CFG, optimize)
+        };
+        assert!(matches!(
+            check(r"11 \notin DOMAIN [n \in Nat |-> n]"),
+            Outcome::InvariantViolated { .. }
+        ));
+        assert_eq!(check(r"11 \in DOMAIN [n \in Nat |-> 1 \div 0]"), Outcome::Ok);
+        assert_eq!(check(r"-1 \notin DOMAIN [n \in Nat |-> n]"), Outcome::Ok);
+        assert!(matches!(check(r"(1 \div x) \in DOMAIN [n \in Nat |-> n]"), Outcome::Error { .. }));
+    }
 }
 
 #[test]
