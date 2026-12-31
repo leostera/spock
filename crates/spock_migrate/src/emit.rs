@@ -12862,6 +12862,11 @@ impl<'a> Emitter<'a> {
                 let target_callee = Expr::new(ExprKind::Ident(target), callee.span);
                 return self.emit_apply(&target_callee, args, scope, expected);
             }
+            if !scope.locals.contains_key(fname)
+                && self.module.unsupported_recursive_ops.contains(fname)
+            {
+                return self.unresolved_expr(format!("recursive higher-order operator `{fname}`"));
+            }
             // TLA+ substitutes operator arguments on demand. A projection
             // such as a <: b == a must never evaluate b (often {STRING}).
             if args.len() > 1

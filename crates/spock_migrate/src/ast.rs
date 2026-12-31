@@ -17,6 +17,9 @@ pub struct TlaModule {
     pub assumes: Vec<AssumeDecl>,
     pub defs: Vec<OpDef>,
     pub instances: Vec<InstanceDef>,
+    /// Recursive higher-order definitions removed after inlining that
+    /// have no corresponding lowering. Their calls remain in the AST.
+    pub unsupported_recursive_ops: std::collections::BTreeSet<String>,
     pub span: Span,
 }
 

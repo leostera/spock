@@ -270,6 +270,35 @@ ASSUME FoldSet(LAMBDA x, y : x + y, 0, {1, 2, 3}) = 6
 }
 
 #[test]
+fn a_different_recursive_fold_must_not_become_the_standard_fold() {
+    let tla = r"---- MODULE CustomFold ----
+EXTENDS Integers
+RECURSIVE FoldSet(_,_,_)
+FoldSet(Op(_,_), v, S) ==
+    IF S = {} THEN 42
+    ELSE LET w == CHOOSE x \in S : TRUE
+         IN FoldSet(Op, Op(v, w), S \ {w})
+VARIABLE x
+Init == x = 0
+Next == x' = x
+Inv == FoldSet(LAMBDA a,b : a+b, 0, {1}) = 1
+====";
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+    for optimize in [false, true] {
+        let opts = spock_migrate::MigrateOptions { optimize, ..Default::default() };
+        let result = spock_migrate::migrate_str(tla, Some(cfg), &opts).unwrap();
+        assert!(
+            result
+                .typecheck_errors
+                .iter()
+                .any(|e| e.contains("recursive higher-order operator `FoldSet`")),
+            "{result:?}"
+        );
+        assert!(spock_types::load_all("partial.spock", &result.code, None).is_err());
+    }
+}
+
+#[test]
 fn fold_set_threads_state_and_captured_locals() {
     let code = typechecks(
         r#"

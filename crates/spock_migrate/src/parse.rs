@@ -497,6 +497,7 @@ pub fn merge_extended_modules(modules: Vec<TlaModule>) -> TlaModule {
             assumes: vec![],
             defs: vec![],
             instances: vec![],
+            unsupported_recursive_ops: Default::default(),
             span: Span::default(),
         };
     };
@@ -508,6 +509,7 @@ pub fn merge_extended_modules(modules: Vec<TlaModule>) -> TlaModule {
         merged.defs.iter().enumerate().map(|(i, d)| (d.name.clone(), i)).collect();
 
     for m in iter {
+        merged.unsupported_recursive_ops.extend(m.unsupported_recursive_ops);
         // Keep the base module name if the outer module is an MC* wrapper, otherwise update.
         if !m.name.starts_with("MC") && !m.name.ends_with("_MC") && !m.name.ends_with("_TLC") {
             merged.name = m.name.clone();
@@ -1693,6 +1695,48 @@ fn expand_local_op_calls(expr: &Expr, local_ops: &HashMap<String, OpDef>, depth:
     map_expr_children(expr, &|c| expand_local_op_calls(c, local_ops, depth))
 }
 
+/// Only the standard fold has a dedicated implementation in the emitter.
+/// A user-defined recursive operator with the same name may, for example,
+/// use a different base case or pass the accumulator second.
+fn standard_set_fold(def: &OpDef) -> bool {
+    fn ident(expr: &Expr, name: &str) -> bool {
+        matches!(&expr.kind, ExprKind::Ident(id) if id == name)
+    }
+    let [op, acc, set] = def.params.as_slice() else { return false };
+    if def.name != "FoldSet" || (op.arity, acc.arity, set.arity) != (2, 0, 0) {
+        return false;
+    }
+    let ExprKind::If { cond, then_br, else_br } = &def.body.kind else { return false };
+    let ExprKind::Infix(InfixOp::Eq, lhs, rhs) = &cond.kind else { return false };
+    if !ident(lhs, &set.name)
+        || !matches!(&rhs.kind, ExprKind::SetLit(items) if items.is_empty())
+        || !ident(then_br, &acc.name)
+    {
+        return false;
+    }
+    let ExprKind::Let { defs, body } = &else_br.kind else { return false };
+    let [chosen] = defs.as_slice() else { return false };
+    if !chosen.params.is_empty()
+        || def.params.iter().any(|p| p.name == chosen.name)
+        || !matches!(&chosen.body.kind,
+            ExprKind::Choose { pat: BoundPat::Ident(_), domain: Some(domain), body }
+            if ident(domain, &set.name) && matches!(body.kind, ExprKind::Bool(true)))
+    {
+        return false;
+    }
+    let ExprKind::Apply { callee, args } = &body.kind else { return false };
+    let [f, next, rest] = args.as_slice() else { return false };
+    let ExprKind::Apply { callee: combine, args: pair } = &next.kind else { return false };
+    let ExprKind::Infix(InfixOp::SetMinus, original, removed) = &rest.kind else { return false };
+    ident(callee, &def.name)
+        && ident(f, &op.name)
+        && ident(combine, &op.name)
+        && matches!(pair.as_slice(), [a, b] if ident(a, &acc.name) && ident(b, &chosen.name))
+        && ident(original, &set.name)
+        && matches!(&removed.kind, ExprKind::SetLit(xs)
+            if matches!(xs.as_slice(), [x] if ident(x, &chosen.name)))
+}
+
 /// Inline calls to operators with higher-order parameters (`P(_)`, `Op(_, _)`) and beta-reduce
 /// `LAMBDA` / operator-reference arguments so Spock doesn't need higher-order function values.
 pub fn inline_higher_order_ops(module: &mut TlaModule) {
@@ -1720,6 +1764,9 @@ pub fn inline_higher_order_ops(module: &mut TlaModule) {
         let snapshot = ho_defs.clone();
         let mut changed = false;
         for (name, def) in &mut ho_defs {
+            if def.is_recursive {
+                continue;
+            }
             let mut expanding = vec![name.clone()];
             let rewritten = rewrite_ho_calls(&def.body, &snapshot, 0, &mut expanding);
             if format!("{rewritten:?}") != format!("{:?}", def.body) {
@@ -1743,10 +1790,14 @@ pub fn inline_higher_order_ops(module: &mut TlaModule) {
         let mut expanding = Vec::new();
         a.expr = rewrite_ho_calls(&a.expr, &ho_defs, 0, &mut expanding);
     }
-    // Drop all higher-order definitions: Spock has no function-typed parameters,
-    // non-recursive HO operators are already inlined, and recursive ones (such as
-    // `FoldSet`, `ApaFoldSeqLeft`, `ApaFoldSet`) stay as `Apply` nodes for the
-    // emitter to lower by name (which checks `!self.defs.contains_key(...)`).
+    // Preserve the recursive Apply nodes for consumers of the AST. An
+    // unsupported declaration must not fall through to a builtin with
+    // the same name when the emitter reaches a call.
+    for (name, def) in &ho_defs {
+        if def.is_recursive && !standard_set_fold(def) {
+            module.unsupported_recursive_ops.insert(name.clone());
+        }
+    }
     module.defs.retain(|d| !ho_defs.contains_key(&d.name));
 }
 
@@ -1764,14 +1815,12 @@ fn rewrite_ho_calls(
         && let Some(def) = ho_defs.get(name)
         && def.params.len() == args.len()
     {
-        // Inlining cannot implement a recursive (or mutually recursive)
-        // higher-order operator. Even a bounded unroll can duplicate arguments
-        // exponentially. Keep the call with its arguments rewritten so emit can
-        // lower operators it knows by name, such as `FoldSet`; the definition
-        // is still dropped.
+        // Only rewrite arguments for recursive calls. Expanding their
+        // bodies here would duplicate arguments exponentially.
+        let recursive = def.is_recursive || expanding.iter().any(|n| n == name);
         let rew_args: Vec<Expr> =
             args.iter().map(|a| rewrite_ho_calls(a, ho_defs, depth + 1, expanding)).collect();
-        if def.is_recursive || expanding.iter().any(|n| n == name) {
+        if recursive {
             return Expr::new(
                 ExprKind::Apply { callee: callee.clone(), args: rew_args },
                 expr.span,
@@ -3297,6 +3346,7 @@ fn lower_module(node: Node<'_>, src: &str) -> Result<TlaModule, String> {
         assumes,
         defs,
         instances,
+        unsupported_recursive_ops: Default::default(),
         span: span_of(node),
     })
 }
