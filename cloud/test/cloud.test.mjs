@@ -2415,6 +2415,179 @@ describe("Phase 2: CampaignAgentCore autonomous loop, AI binding, and hard budge
     assert.match(iter5LastMsg.content, /src\/mod1\.py/);
   });
 
+  it("injects an ANTI-LOOP nudge after repeated reads of the same file and resets after a probe", async () => {
+    const { CampaignAgentCore } = await import("../src/campaign_agent.ts");
+    const store = makeAgentStorage();
+    const seenInputs = [];
+    let iter = 0;
+    const ai = {
+      async run(_model, input) {
+        seenInputs.push(structuredClone(input));
+        iter++;
+        if (iter <= 4) {
+          return {
+            choices: [{
+              message: {
+                content: "",
+                tool_calls: [{ id: `c_${iter}`, type: "function", function: { name: "read_file", arguments: JSON.stringify({ path: "src/loop.rs", start_line: iter * 10, end_line: iter * 10 + 20 }) } }],
+              },
+            }],
+            usage: { prompt_tokens: 100, completion_tokens: 20 },
+          };
+        }
+        return {
+          choices: [{
+            message: {
+              content: "",
+              tool_calls: [{ id: `c_${iter}`, type: "function", function: { name: "finish_campaign", arguments: JSON.stringify({ summary: "done" }) } }],
+            },
+          }],
+          usage: { prompt_tokens: 100, completion_tokens: 20 },
+        };
+      },
+    };
+    const core = new CampaignAgentCore(
+      store,
+      ai,
+      {
+        explore: async () => ({ ok: true, content: "x = 1" }),
+        runSpockCheck: async () => ({ ok: true, exit_code: 0, stdout: "", stderr: "", duration_ms: 1 }),
+        submitAndVerifyFinding: async () => ({ findingId: "f", verified: false, status: "rejected", verifierLogTail: "" }),
+        syncCampaignRecord: async () => undefined,
+      },
+      () => 1_700_000_000_000,
+    );
+    await core.start({
+      campaignId: "camp-antiloop",
+      repo: "demo/repo",
+      baseSha: "a".repeat(40),
+      visibility: "public",
+      ecosystem: "rust",
+      repoArtifactHash: "a".repeat(64),
+      budgetUsd: 1.0,
+      durationMs: 600_000,
+    });
+    for (let i = 0; i < 4; i++) await core.step();
+    const iter4Last = seenInputs[3].messages[seenInputs[3].messages.length - 1];
+    assert.equal(iter4Last.role, "user");
+    assert.match(iter4Last.content, /ANTI-LOOP/);
+    assert.match(iter4Last.content, /read_file:src\/loop\.rs/);
+  });
+
+  it("does not count read-only shell inspection as a probe/modelsRun", async () => {
+    const { CampaignAgentCore } = await import("../src/campaign_agent.ts");
+    const store = makeAgentStorage();
+    let iter = 0;
+    const ai = {
+      async run() {
+        iter++;
+        const cmd = iter === 1
+          ? "sed -n '1,60p' crates/spock_engine/src/trace.rs"
+          : iter === 2
+            ? "grep -n 'fn push' crates/spock/src/daemon/server.rs"
+            : "cargo test -p spock_cache";
+        const name = iter <= 3 ? "run_sandbox_cmd" : "finish_campaign";
+        const args = name === "run_sandbox_cmd" ? { cmd } : { summary: "done" };
+        return {
+          choices: [{
+            message: {
+              content: "",
+              tool_calls: [{ id: `c_${iter}`, type: "function", function: { name, arguments: JSON.stringify(args) } }],
+            },
+          }],
+          usage: { prompt_tokens: 100, completion_tokens: 20 },
+        };
+      },
+    };
+    const core = new CampaignAgentCore(
+      store,
+      ai,
+      {
+        explore: async () => ({ ok: true, exit_code: 0, stdout: "", stderr: "" }),
+        runSpockCheck: async () => ({ ok: true, exit_code: 0, stdout: "", stderr: "", duration_ms: 1 }),
+        submitAndVerifyFinding: async () => ({ findingId: "f", verified: false, status: "rejected", verifierLogTail: "" }),
+        syncCampaignRecord: async () => undefined,
+      },
+      () => 1_700_000_000_000,
+    );
+    await core.start({
+      campaignId: "camp-probe-count",
+      repo: "demo/repo",
+      baseSha: "a".repeat(40),
+      visibility: "public",
+      ecosystem: "rust",
+      repoArtifactHash: "a".repeat(64),
+      budgetUsd: 1.0,
+      durationMs: 600_000,
+    });
+    await core.step();
+    await core.step();
+    let st = await core.getState();
+    assert.equal(st.modelsRun ?? 0, 0, "sed/grep must not count as probes");
+    const mem = await store.get("memory");
+    assert.equal(mem.probesRun, 0);
+    await core.step();
+    st = await core.getState();
+    assert.equal(st.modelsRun, 1);
+    const mem2 = await store.get("memory");
+    assert.equal(mem2.probesRun, 1);
+    assert.equal(mem2.actionsSinceProbe, 0);
+  });
+
+  it("emits BUDGET 50/75/90% warnings once each as token cap approaches", async () => {
+    const { CampaignAgentCore } = await import("../src/campaign_agent.ts");
+    const store = makeAgentStorage();
+    const seenInputs = [];
+    let iter = 0;
+    const ai = {
+      async run(_model, input) {
+        seenInputs.push(structuredClone(input));
+        iter++;
+        return {
+          choices: [{
+            message: {
+              content: "",
+              tool_calls: [{ id: `c_${iter}`, type: "function", function: { name: "list_files", arguments: "{}" } }],
+            },
+          }],
+          usage: { prompt_tokens: 700, completion_tokens: 100 },
+        };
+      },
+    };
+    const core = new CampaignAgentCore(
+      store,
+      ai,
+      {
+        explore: async () => ({ ok: true, files: [] }),
+        runSpockCheck: async () => ({ ok: true, exit_code: 0, stdout: "", stderr: "", duration_ms: 1 }),
+        submitAndVerifyFinding: async () => ({ findingId: "f", verified: false, status: "rejected", verifierLogTail: "" }),
+        syncCampaignRecord: async () => undefined,
+      },
+      () => 1_700_000_000_000,
+    );
+    await core.start({
+      campaignId: "camp-warn",
+      repo: "demo/repo",
+      baseSha: "a".repeat(40),
+      visibility: "public",
+      ecosystem: "python",
+      repoArtifactHash: "a".repeat(64),
+      budgetUsd: null,
+      maxTokensTotal: 5000,
+      durationMs: 600_000,
+    });
+    const states = [];
+    for (let i = 0; i < 7; i++) states.push(await core.step());
+    const lastMsg = (idx) => seenInputs[idx].messages[seenInputs[idx].messages.length - 1];
+    assert.match(lastMsg(4).content, /\[BUDGET 50%/);
+    assert.match(lastMsg(5).content, /\[BUDGET 75%/);
+    assert.match(lastMsg(6).content, /\[BUDGET 90%/);
+    // Each threshold is emitted once, not repeated on subsequent turns.
+    assert.doesNotMatch(lastMsg(5).content, /\[BUDGET 50%/);
+    assert.doesNotMatch(lastMsg(6).content, /\[BUDGET 50%|\[BUDGET 75%/);
+    assert.equal(states[6].status, "budget_exhausted");
+  });
+
   it("handles 3021 rate limits gracefully with exponential backoff, shared cooldown, and zero container/token waste", async () => {
     const { CampaignAgentCore } = await import("../src/campaign_agent.ts");
     const store = makeAgentStorage();

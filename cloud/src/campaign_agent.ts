@@ -759,9 +759,23 @@ export interface CampaignWorkingMemory {
   readonly filesRead: string[];
   readonly probesRun: number;
   readonly commandsRun: string[];
+  /** Normalized recent tool actions for repetition/no-progress detection. */
+  readonly recentActions?: string[];
+  /** Last iteration an anti-loop guardrail nudge was injected. */
+  readonly lastGuardrailIteration?: number;
+  /** Highest budget warning threshold already emitted (50, 75, 90). */
+  readonly budgetWarnedPct?: number;
+  /** Exploration-only actions since the last active probe/check. */
+  readonly actionsSinceProbe?: number;
 }
 
 export function buildCampaignSystemPrompt(state: CampaignAgentState): string {
+  const budgetLine =
+    state.maxTokensTotal !== null
+      ? `token cap ${state.maxTokensTotal.toLocaleString()} tokens`
+      : state.budgetUsd !== null
+        ? `budget cap $${state.budgetUsd.toFixed(2)}`
+        : "wall-clock cap";
   return [
     `You are Spock's autonomous deterministic bug-hunting agent auditing \`${state.repo}\` at pinned commit \`${state.baseSha}\` (${state.ecosystem}).`,
     ``,
@@ -771,22 +785,39 @@ export function buildCampaignSystemPrompt(state: CampaignAgentState): string {
     ``,
     ...campaignSandboxPromptLines(state.airgapped === true),
     ``,
-    `PHASE BUDGET & METHODOLOGY (strict — do NOT loop reading files):`,
-    `- **Phase 1 — Orient & Conventions (iters 1–4 max):**`,
-    `  1. Call \`list_files\` once. Check for \`AGENTS.md\`, \`CONTRIBUTING.md\`, \`.changeset/\`, and CI lint/format workflows (\`cargo fmt\`, \`clippy\`, \`eslint\`, \`biome\`, \`prettier\`), then read ONLY the core stateful source modules (parsers, state machines, caches, codecs, queues, concurrency/recovery). NEVER read \`CHANGELOG*\`, \`LICENSE*\`, or \`docs/*\`.`,
-    `  2. Run the existing test suite once via \`run_sandbox_cmd\` to confirm the exact test command.`,
-    `- **Phase 2 — Active DST & Differential Fuzzing (MUST start by iter 5):**`,
-    `  3. Write and run randomized multi-seed deterministic simulation / differential oracle / boundary-input probes via \`run_sandbox_cmd\` (e.g. \`PYTHONPATH=src:. python3 -c "..."\` comparing stateful behavior against a reference model across 200+ random seeds: virtual clock jumps, crash/restart/torn-state recovery, concurrency/reentrancy races, network reordering/drops, cache/persistence divergence, eviction/TTL invariants, invalid sequences, serialization roundtrips) AND/OR model state transitions with \`run_spock_check\`.`,
-    `  4. Do NOT re-read files you already read. Spend >=60% of iterations actively executing probes and testing hypotheses!`,
-    `- **Phase 3 — Quality Bar, Minimize & Submit (immediately on any real divergence):**`,
-    `  5. **DEEP BUGS ONLY**: Submit ONLY genuine deep bugs (multi-step state-machine interleavings, crash/restart/torn-state recovery, concurrency/reentrancy races, clock skew, protocol/smuggling/security flaws, cache/persistence divergence, silent data corruption). REJECT superficial 1-liners, lint/doc nitpicks, and trivial input-validation complaints.`,
-    `  6. When a probe reveals a GENUINE deep bug:`,
-    `     - Minimize to a crisp standalone failing native test.`,
-    `     - Craft Commit 1 (\`repro_patch\`): ONLY test files, ZERO Spock imports/mentions, ZERO \`.github/workflows/\` edits, FAILS on base.`,
-    `     - Craft Commit 2 (\`fix_patch\`): minimal, surgical, idiomatic fix touching ONLY non-test files, disjoint from Commit 1, ZERO Spock mentions, matching repo formatting/lint conventions.`,
-    `     - Write a succinct \`report_md\` (bottom-line summary, exact interleaving/counterexample, why the fix is minimal, exact native reproduction command). If linking Spock, ALWAYS link \`https://github.com/leostera/spock\`.`,
-    `     - Call \`submit_finding\` with both patches, \`repro_cmd\` (include \`PYTHONPATH=src:.\` if needed), upstream \`suite_cmd\`, and \`lint_cmd\` if available. VerifierSandbox mechanically verifies Gate 1 (FAIL) -> Gate 2 (PASS) -> Gate 3 (suite PASS) -> Gate 4 (lint PASS) -> Gate 5 (optional DST PASS) and publishes the 3-commit repo to Cloudflare Artifacts.`,
-    `  7. Never fabricate bugs, and NEVER call \`finish_campaign\` before running concrete multi-seed DST/property probes.`,
+    `GOAL & DEFINITION OF DONE:`,
+    `- Find real, verifiable bugs in this repository and prove them with evidence. Report ONLY via \`submit_finding\` after a probe demonstrates a divergence; never fabricate or pad findings.`,
+    `- Prefer breadth-then-depth: sweep several stateful modules/parsers/caches/queues before deep-diving any one. A campaign with zero findings is acceptable ONLY if you actually probed multiple modules and recorded why they held.`,
+    `- End with \`finish_campaign\` and a concise summary of modules audited, probes run, and findings submitted/verified.`,
+    ``,
+    `TOOLS & ENVIRONMENT:`,
+    `- \`list_files\`, \`read_file\` (max 400 lines/call), and \`grep_repo\` inspect the pinned snapshot read-only. Prefer \`read_file\` with tight line ranges over shell \`sed\`/\`cat\`/\`grep\`.`,
+    `- \`run_sandbox_cmd\` executes shell commands in a FRESH scratch copy of the repo on every call. Chain file creation, install, and execution in ONE command with \`&&\`; use \`timeout_sec\` (up to 300s when internet is enabled) for builds/tests.`,
+    `- \`run_spock_check\` model-checks a complete \`.spock\` \`spec_source\` string (single self-contained file, no sibling imports) with optional \`model\` block name. Use it for protocol/state-machine invariants and edge cases. \`run_spock_prove\` accepts the same plus optional \`timeout_sec\`.`,
+    `- Rust sandboxes: if \`cargo\` fails on a read-only RUSTUP_HOME, prefix the same command with \`export PATH=/opt/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:$PATH CARGO_HOME=/tmp/cargohome\`.`,
+    `- Your limits: ${budgetLine}; duration ${Math.round(state.durationMs / 60_000)}m; max ${state.maxIterations} iterations.`,
+    ``,
+    `METHOD & HARD ANTI-LOOP RULES (enforced):`,
+    `1. Recon budget (iters 1-4): at most 6 \`list_files\`/\`read_file\`/\`grep_repo\` calls TOTAL. Read only core stateful modules; never read \`CHANGELOG*\`, \`LICENSE*\`, or \`docs/*\`.`,
+    `2. Probe by iter 5: run at least one ACTIVE probe — a targeted test, \`run_spock_check\` on a real model/spec, or a scripted multi-seed/invariant/differential probe via \`run_sandbox_cmd\` (e.g. \`python3 -c\`/\`cargo test\`/\`pytest\`). If a probe fails to build/run, fix it and rerun immediately; do not switch back to reading.`,
+    `3. NEVER read the same file more than twice, and never read it twice in a row without running an active probe/check/test in between. NEVER repeat an identical or near-identical command (same \`sed\` range, same \`grep\`, same \`read_file\` window).`,
+    `4. At most 2 consecutive exploration-only calls (\`list_files\`, \`read_file\`, \`grep_repo\`, or shell \`cat\`/\`sed\`/\`grep\`/\`ls\`/\`wc\`). The next call MUST be an active probe.`,
+    `5. Evidence loop: (a) write one concrete hypothesis, (b) run one probe that would falsify it, (c) record pass/fail/counterexample, (d) move on or minimize a failure. If 3 consecutive actions produce no new evidence, pivot to a different module.`,
+    `6. Timebox each module to <=8 tool calls unless an active probe is yielding new evidence. Do not re-inspect the same function repeatedly; use grep for symbol locations, then one targeted read, then a probe.`,
+    `7. Breadth first: cover at least 3 distinct stateful modules before deep-diving any one. Spend >=60% of iterations actively executing probes, tests, or checks.`,
+    ``,
+    `BUDGET DISCIPLINE:`,
+    `- Progress and budget are tracked; you may receive \`[ANTI-LOOP ...]\` or \`[BUDGET ...]\` notices — obey them immediately.`,
+    `- At ~50% budget: stop opening new modules and converge on your best hypotheses.`,
+    `- At ~75% budget: stop exploring; run only verification/minimization for existing candidates and submit verified findings.`,
+    `- At ~90% budget: land findings NOW — call \`submit_finding\` for ready candidates or \`finish_campaign\` with an evidence-backed summary. Never spend the last budget re-reading files.`,
+    ``,
+    `QUALITY BAR & SUBMISSION:`,
+    `- DEEP BUGS ONLY: multi-step state-machine interleavings, crash/restart/torn-state recovery, concurrency/reentrancy races, clock skew, protocol/smuggling/security flaws, cache/persistence divergence, silent data corruption. Reject lint/doc nitpicks and trivial input-validation complaints.`,
+    `- When a probe reveals a genuine deep bug: minimize it to a crisp standalone native failing test. Commit 1 (\`repro_patch\`) touches ONLY test files, has ZERO Spock imports/mentions and ZERO \`.github/workflows/\` edits, and FAILS on base. Commit 2 (\`fix_patch\`) is a minimal, surgical, idiomatic fix touching ONLY non-test files disjoint from Commit 1, with ZERO Spock mentions, matching repo formatting/lint conventions.`,
+    `- Write a succinct \`report_md\` (bottom-line summary, exact interleaving/counterexample, minimal-fix rationale, exact native reproduction command). If linking Spock, ALWAYS link \`https://github.com/leostera/spock\`.`,
+    `- Call \`submit_finding\` with both patches, \`repro_cmd\`, upstream \`suite_cmd\`, and \`lint_cmd\` if available. VerifierSandbox mechanically checks Gate 1 (FAIL) -> Gate 2 (PASS) -> Gate 3 (suite PASS) -> Gate 4 (lint PASS) -> Gate 5 (optional DST PASS).`,
+    `- Never fabricate bugs, and NEVER call \`finish_campaign\` before running concrete active probes.`,
     ...(state.notes ? [``, `CAMPAIGN FOCUS NOTES: ${state.notes}`] : []),
   ].join("\n");
 }
@@ -960,14 +991,54 @@ function effectiveElapsedMs(state: CampaignAgentState, now: number): number {
   return Math.max(0, now - state.startedAt - totalPaused);
 }
 
-function isDstProbeCommand(cmd: string): boolean {
+const READ_ONLY_SHELL_BINS = new Set([
+  "cat", "sed", "grep", "egrep", "fgrep", "rg", "ls", "wc", "head", "tail", "find",
+  "echo", "printf", "pwd", "stat", "file", "tree", "awk", "sort", "uniq", "cut",
+  "xargs", "git", "mkdir", "touch", "cp", "mv", "rm", "which", "env", "printenv",
+  "id", "uname", "date", "diff", "nl", "tr", "column", "true", "false", "test", "[",
+]);
+
+function isExplorationOnlyShell(cmd: string): boolean {
+  const segments = cmd
+    .split(/\n|&&|\|\||;|\|/)
+    .map((seg) => seg.trim())
+    .filter(Boolean);
+  if (segments.length === 0) return true;
+  return segments.every((seg) => {
+    const first = seg.replace(/^[({\s]+/, "").split(/\s+/)[0] ?? "";
+    if (!first) return true;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(first)) return true;
+    const base = first.includes("/") ? first.split("/").pop()! : first;
+    return READ_ONLY_SHELL_BINS.has(base);
+  });
+}
+
+/**
+ * True only when a shell command actually executes a probe/test/check (not read-only
+ * exploration such as `sed`/`grep`/`cat`/`ls` or merely creating a probe file via heredoc).
+ */
+export function isDstProbeCommand(cmd: string): boolean {
   const c = cmd.trim();
-  // Counting python -c / ruby -e / node -e / standalone probe scripts or fuzzers as active probes
-  // (excluding plain `pytest`/`unittest`/`ls`/`sed`/`cat`/`grep` exploration).
-  if (/\b(python3?|py)\b[^\n]*\s-c\s/.test(c)) return true;
-  if (/\b(ruby|node|perl)\b[^\n]*\s-e\s/.test(c)) return true;
-  if (/\b(fuzz|dst|probe|oracle|seed|hypothesis|spock)\b/i.test(c)) return true;
+  if (!c) return false;
+  // Strip heredoc bodies so embedded probe code in `cat > probe.rs <<EOF ... EOF`
+  // is not mistaken for execution unless the command also runs something.
+  const noHeredoc = c.replace(/<<-?\s*['"]?(\w+)['"]?[\s\S]*?(?:\n\1(?:\n|$)|$)/g, "\n");
+  if (isExplorationOnlyShell(noHeredoc)) return false;
+  if (/\b(python3?|py|ruby|node|perl|deno|bun)\b[^\n]*\s-(?:c|e)\s/.test(noHeredoc)) return true;
+  if (/\b(?:pytest|py\.test|unittest|rspec|jest|vitest|mocha|ctest)\b/.test(noHeredoc)) return true;
+  if (/\b(?:cargo|go|npm|pnpm|yarn|bun|deno|make|mvn|gradle|bazel|meson|ninja)\b[^\n]*\b(?:test|nextest|run|prove|fuzz|verify)\b/.test(noHeredoc)) {
+    return true;
+  }
+  if (/\bspock\s+(?:check|test|prove|diff)\b/.test(noHeredoc)) return true;
+  if (/\b(?:bash|sh|zsh)\s+\S+\.sh\b|\bpython3?\s+\S+\.py\b|\bnode\s+\S+\.[cm]?js\b|\bruby\s+\S+\.rb\b|(?:^|[;&|]\s*)\.\/\S+/.test(noHeredoc)) {
+    return true;
+  }
+  if (/\b(?:fuzz|dst|probe|oracle|hypothesis)\b/i.test(noHeredoc)) return true;
   return false;
+}
+
+export function normalizeCampaignCommand(cmd: string): string {
+  return cmd.trim().replace(/\s+/g, " ").slice(0, 160);
 }
 
 export class CampaignAgentCore {
@@ -1143,6 +1214,8 @@ export class CampaignAgentCore {
       filesRead: [],
       probesRun: 0,
       commandsRun: [],
+      recentActions: [],
+      actionsSinceProbe: 0,
     } satisfies CampaignWorkingMemory);
     await this.storage.put("rateLimitCount", 0);
     const limitDesc = [
@@ -1325,29 +1398,132 @@ export class CampaignAgentCore {
       }
     }
 
-    const memory: CampaignWorkingMemory = (await this.storage.get<CampaignWorkingMemory>(
-      "memory",
-    )) ?? { filesRead: [], probesRun: 0, commandsRun: [] };
+    const storedMemory = (await this.storage.get<CampaignWorkingMemory>("memory")) ?? null;
+    const memory: CampaignWorkingMemory = {
+      filesRead: storedMemory?.filesRead ?? [],
+      probesRun: storedMemory?.probesRun ?? 0,
+      commandsRun: storedMemory?.commandsRun ?? [],
+      recentActions: storedMemory?.recentActions ?? [],
+      ...(storedMemory?.lastGuardrailIteration !== undefined
+        ? { lastGuardrailIteration: storedMemory.lastGuardrailIteration }
+        : {}),
+      ...(storedMemory?.budgetWarnedPct !== undefined
+        ? { budgetWarnedPct: storedMemory.budgetWarnedPct }
+        : {}),
+      actionsSinceProbe: storedMemory?.actionsSinceProbe ?? 0,
+    };
     const messages = compactMessages(
       (await this.storage.get<CampaignAgentMessage[]>("messages")) ?? [],
       memory,
     );
-    // If the model spent >=4 iterations only reading files with zero DST probes yet, inject a phase-2 nudge.
-    const callMessages: CampaignAgentMessage[] =
+    const nudges: string[] = [];
+    const memoryPatch: {
+      lastGuardrailIteration?: number;
+      budgetWarnedPct?: number;
+    } = {};
+
+    // If the model spent >=4 iterations only reading files with zero probes yet, inject a phase-2 nudge.
+    if (
       state.iteration >= 4 &&
       memory.probesRun === 0 &&
       messages[messages.length - 1]?.role !== "user"
-        ? [
+    ) {
+      nudges.push(
+        `[PHASE 2 REQUIRED · iter ${state.iteration + 1}/${state.maxIterations}] ` +
+          `You have read ${memory.filesRead.length} file(s) (${memory.filesRead.slice(-8).join(", ") || "none"}) and executed 0 active probes. ` +
+          `STOP reading files now. Immediately run a targeted test or multi-seed differential/invariant probe via \`run_sandbox_cmd\` (e.g. \`python3 -c "..."\` / \`cargo test\`) or \`run_spock_check\` on a real model targeting subtle edge cases and state transitions.`,
+      );
+    }
+
+    // No-progress / repetition guardrail: repeated actions or too many exploration-only calls.
+    const recentActionsBefore = memory.recentActions ?? [];
+    const actionCounts = new Map<string, number>();
+    for (const action of recentActionsBefore.slice(-12)) {
+      actionCounts.set(action, (actionCounts.get(action) ?? 0) + 1);
+    }
+    let repeatedAction: { action: string; count: number } | null = null;
+    for (const [action, count] of actionCounts) {
+      if (count >= 3 && (!repeatedAction || count > repeatedAction.count)) {
+        repeatedAction = { action, count };
+      }
+    }
+    const sinceProbe = memory.actionsSinceProbe ?? 0;
+    const lastGuardrail = memory.lastGuardrailIteration ?? -100;
+    if (
+      (repeatedAction || sinceProbe >= 8) &&
+      state.iteration - lastGuardrail >= 3
+    ) {
+      const detail = repeatedAction
+        ? `Action repeated ${repeatedAction.count}x: \`${repeatedAction.action}\``
+        : `${sinceProbe} exploration-only actions since the last active probe`;
+      nudges.push(
+        `[ANTI-LOOP · iter ${state.iteration + 1}/${state.maxIterations}] ${detail}. ` +
+          `STOP re-reading/re-running the same inspection. Form ONE concrete hypothesis, run an ACTIVE probe (targeted test, \`run_spock_check\`, or scripted multi-seed/invariant check) that tests it, record the result, then pivot to a different module.`,
+      );
+      memoryPatch.lastGuardrailIteration = state.iteration;
+    }
+
+    // Budget warnings at 50% / 75% / 90% of the tightest cap.
+    const ratios: Array<{ label: string; ratio: number; detail: string }> = [];
+    if (state.maxTokensTotal !== null && state.maxTokensTotal > 0) {
+      const used = state.inputTokens + state.outputTokens;
+      ratios.push({
+        label: "tokens",
+        ratio: used / state.maxTokensTotal,
+        detail: `${used.toLocaleString()} / ${state.maxTokensTotal.toLocaleString()} tokens`,
+      });
+    }
+    if (state.budgetUsd !== null && state.budgetUsd > 0) {
+      ratios.push({
+        label: "budget",
+        ratio: state.spentUsd / state.budgetUsd,
+        detail: `$${state.spentUsd.toFixed(4)} / $${state.budgetUsd.toFixed(2)}`,
+      });
+    }
+    if (state.durationMs > 0) {
+      const elapsed = effectiveElapsedMs(state, now);
+      ratios.push({
+        label: "wall-clock",
+        ratio: elapsed / state.durationMs,
+        detail: `${Math.round(elapsed / 1000)}s / ${Math.round(state.durationMs / 1000)}s`,
+      });
+    }
+    const tightest = ratios.reduce<{ label: string; ratio: number; detail: string } | null>(
+      (max, cur) => (!max || cur.ratio > max.ratio ? cur : max),
+      null,
+    );
+    if (tightest) {
+      const pct = tightest.ratio * 100;
+      const threshold = pct >= 90 ? 90 : pct >= 75 ? 75 : pct >= 50 ? 50 : 0;
+      const warned = memory.budgetWarnedPct ?? 0;
+      if (threshold > warned) {
+        const directive =
+          threshold >= 90
+            ? "LAND FINDINGS NOW: stop exploring; call submit_finding for ready candidates or finish_campaign with an evidence-backed summary. Do not read more files."
+            : threshold >= 75
+              ? "Stop opening new modules; only verify/minimize/submit existing candidates, then finish_campaign."
+              : "Stop opening new modules and converge on your best hypotheses; keep probes active.";
+        nudges.push(
+          `[BUDGET ${threshold}% · iter ${state.iteration + 1}/${state.maxIterations}] ${tightest.label} at ${Math.round(pct)}% (${tightest.detail}). ${directive}`,
+        );
+        memoryPatch.budgetWarnedPct = threshold;
+      }
+    }
+
+    const callMessages: CampaignAgentMessage[] =
+      nudges.length === 0
+        ? messages
+        : [
             ...messages,
-            {
-              role: "user",
-              content:
-                `[PHASE 2 REQUIRED · iter ${state.iteration + 1}/${state.maxIterations}] ` +
-                `You have read ${memory.filesRead.length} file(s) (${memory.filesRead.slice(-8).join(", ") || "none"}) and executed 0 DST/property probes. ` +
-                `STOP reading files now. Immediately run a multi-seed randomized differential/invariant test script via \`run_sandbox_cmd\` (e.g. \`PYTHONPATH=src:. python3 -c "..."\`) or \`run_spock_check\` targeting subtle edge cases and state transitions.`,
-            },
-          ]
-        : messages;
+            { role: "user", content: nudges.join("\n\n") },
+          ];
+    const guardrailMemory: CampaignWorkingMemory = {
+      ...memory,
+      ...memoryPatch,
+    };
+    if (nudges.length > 0) {
+      await this.storage.put("memory", guardrailMemory);
+    }
 
     // 2. Invoke model via Cloudflare AI binding + AI Gateway (zero env vars).
     let turn: NormalizedLlmTurn;
@@ -1518,7 +1694,13 @@ export class CampaignAgentCore {
     let abortedEarlyReason: string | null = null;
     const filesRead = [...memory.filesRead];
     const commandsRun = [...memory.commandsRun];
+    const recentActions = [...(guardrailMemory.recentActions ?? [])];
     let probesRun = memory.probesRun;
+    let actionsSinceProbe = guardrailMemory.actionsSinceProbe ?? 0;
+    const recordAction = (action: string, isProbe: boolean): void => {
+      recentActions.push(action);
+      actionsSinceProbe = isProbe ? 0 : actionsSinceProbe + 1;
+    };
     for (const tc of cappedToolCalls) {
       if (abortedEarlyReason) {
         nextMessages.push({
@@ -1580,6 +1762,7 @@ export class CampaignAgentCore {
       let toolResult: unknown;
       try {
         if (tc.name === "list_files") {
+          recordAction(`list_files:${args.subdir ? String(args.subdir) : "."}`, false);
           await this.appendLog(
             state.campaignId,
             "tool",
@@ -1599,6 +1782,7 @@ export class CampaignAgentCore {
           });
         } else if (tc.name === "read_file") {
           const readPath = String(args.path ?? "").trim();
+          recordAction(`read_file:${readPath}`, false);
           if (readPath && !filesRead.includes(readPath)) {
             filesRead.push(readPath);
           }
@@ -1621,6 +1805,10 @@ export class CampaignAgentCore {
             end_line: typeof args.end_line === "number" ? args.end_line : undefined,
           });
         } else if (tc.name === "grep_repo") {
+          recordAction(
+            `grep_repo:${String(args.query ?? "").trim().toLowerCase().slice(0, 80)}:${String(args.path_prefix ?? "")}`,
+            false,
+          );
           await this.appendLog(
             state.campaignId,
             "tool",
@@ -1642,6 +1830,7 @@ export class CampaignAgentCore {
         } else if (tc.name === "run_sandbox_cmd") {
           const cmdStr = String(args.cmd ?? "");
           const isProbe = isDstProbeCommand(cmdStr);
+          recordAction(`run_sandbox_cmd:${normalizeCampaignCommand(cmdStr)}`, isProbe);
           if (cmdStr.trim()) {
             commandsRun.push(cmdStr.trim().slice(0, 90));
             if (isProbe) probesRun += 1;
@@ -1674,6 +1863,10 @@ export class CampaignAgentCore {
           }
         } else if (tc.name === "run_spock_check") {
           probesRun += 1;
+          recordAction(
+            `run_spock_check:${String(args.model ?? "default")}:${String(args.spec_source ?? "").length}`,
+            true,
+          );
           await this.appendLog(
             state.campaignId,
             "tool",
@@ -1695,6 +1888,10 @@ export class CampaignAgentCore {
           };
         } else if (tc.name === "run_spock_prove") {
           probesRun += 1;
+          recordAction(
+            `run_spock_prove:${String(args.model ?? "default")}:${String(args.spec_source ?? "").length}`,
+            true,
+          );
           await this.appendLog(
             state.campaignId,
             "tool",
@@ -1722,6 +1919,7 @@ export class CampaignAgentCore {
           }
         } else if (tc.name === "submit_finding") {
           const slug = String(args.bug_slug ?? "");
+          recordAction(`submit_finding:${slug}`, true);
           await this.appendLog(
             state.campaignId,
             "finding",
@@ -1772,6 +1970,7 @@ export class CampaignAgentCore {
           toolResult = sub;
         } else if (tc.name === "finish_campaign") {
           finishedSummary = String(args.summary ?? "Campaign finished.");
+          recordAction("finish_campaign", true);
           toolResult = { ok: true, summary: finishedSummary };
         } else {
           toolResult = { error: `Unknown tool '${tc.name}'` };
@@ -1802,6 +2001,14 @@ export class CampaignAgentCore {
       filesRead: filesRead.slice(-64),
       probesRun,
       commandsRun: commandsRun.slice(-24),
+      recentActions: recentActions.slice(-64),
+      actionsSinceProbe,
+      ...(guardrailMemory.lastGuardrailIteration !== undefined
+        ? { lastGuardrailIteration: guardrailMemory.lastGuardrailIteration }
+        : {}),
+      ...(guardrailMemory.budgetWarnedPct !== undefined
+        ? { budgetWarnedPct: guardrailMemory.budgetWarnedPct }
+        : {}),
     };
     await this.storage.put("memory", nextMemory);
     await this.storage.put("messages", compactMessages(nextMessages, nextMemory));

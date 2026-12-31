@@ -21,6 +21,7 @@ import {
   CampaignAgentCore,
   buildCampaignSystemPrompt,
   campaignToolsFor,
+  isDstProbeCommand,
 } from "../src/campaign_agent.ts";
 import { handleMcpRequest } from "../src/mcp.ts";
 import { MemoryKeystoneTable, SpockStorage } from "../src/storage.ts";
@@ -310,6 +311,40 @@ describe("network policy: campaign agent prompt, tools, and executor", () => {
     assert.match(prompt, /AIRGAPPED SANDBOX ENVIRONMENT \(NO INTERNET\)/);
     assert.match(prompt, /NEVER run `pip install`/);
     assert.doesNotMatch(prompt, /INTERNET ENABLED/);
+  });
+
+  it("campaign system prompt enforces recon budget, early probes, anti-loop, and budget discipline", async () => {
+    const { state } = await runCampaign(undefined);
+    const prompt = buildCampaignSystemPrompt(state);
+    assert.match(prompt, /GOAL & DEFINITION OF DONE/);
+    assert.match(prompt, /Recon budget \(iters 1-4\): at most 6/);
+    assert.match(prompt, /Probe by iter 5/);
+    assert.match(prompt, /NEVER read the same file more than twice/);
+    assert.match(prompt, /NEVER repeat an identical or near-identical command/);
+    assert.match(prompt, /At most 2 consecutive exploration-only calls/);
+    assert.match(prompt, /Breadth first/);
+    assert.match(prompt, /At ~50% budget/);
+    assert.match(prompt, /At ~75% budget/);
+    assert.match(prompt, /At ~90% budget/);
+    assert.match(prompt, /run_spock_check/);
+    assert.match(prompt, /complete `\.spock` `spec_source`/);
+    assert.match(prompt, /ANTI-LOOP/);
+    assert.match(prompt, /DEEP BUGS ONLY/);
+  });
+
+  it("classifies active probes distinctly from read-only shell exploration", () => {
+    // Read-only inspection and heredoc file creation alone must NOT count as probes.
+    assert.equal(isDstProbeCommand("sed -n '1,80p' crates/spock_engine/src/trace.rs"), false);
+    assert.equal(isDstProbeCommand("grep -n 'fn push' crates/spock/src/daemon/server.rs"), false);
+    assert.equal(isDstProbeCommand("cat crates/spock_cache/src/store.rs; echo ===; wc -l crates/spock_cache/src/*.rs"), false);
+    assert.equal(isDstProbeCommand("mkdir -p crates/x/tests && cat > crates/x/tests/probe_store.rs <<'EOF'\nuse spock_cache::Store;\nEOF"), false);
+    // Actual execution / checks / tests / inline probes count.
+    assert.equal(isDstProbeCommand("export PATH=/opt/rustup/toolchains/stable/bin:$PATH; cargo test -p spock_cache"), true);
+    assert.equal(isDstProbeCommand("PYTHONPATH=src:. python3 -c 'import model; model.fuzz()'"), true);
+    assert.equal(isDstProbeCommand("python3 probe_store.py"), true);
+    assert.equal(isDstProbeCommand("pytest -q tests/test_store.py"), true);
+    assert.equal(isDstProbeCommand("spock check spec.spock --exact"), true);
+    assert.equal(isDstProbeCommand("mkdir -p crates/x/tests && cat > crates/x/tests/probe_store.rs <<'EOF'\nuse spock_cache::Store;\nEOF\ncargo test -p spock_cache --test probe_store"), true);
   });
 
   it("tool descriptions are honest about network access", () => {
