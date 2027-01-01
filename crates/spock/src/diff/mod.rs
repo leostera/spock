@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Structural and behavioural semantic diff for Spock (`.spock`) and TLA+ (`.tla` + `.cfg`)
 //! specifications (RFD0028).
 
@@ -22,6 +23,7 @@ use spock_engine::{ExploredGraph, GraphOptions, explore_graph};
 use spock_ir::Program;
 
 pub use format::format_human;
+#[allow(unused_imports)]
 pub use structural::{ActionChange, ActionsDiff, AddedRemovedDiff, NameChangeDiff, StructuralDiff};
 pub use witness::{PropertyStatus, PropertyVerdict, Witness};
 

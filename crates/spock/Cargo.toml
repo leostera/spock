@@ -30,7 +30,9 @@ hyper = "1"
 indicatif = { workspace = true }
 jsonrpc-core = "18"
 notify = "8.2"
+postcard = { workspace = true }
 rand_core = "0.6"
+rustc-hash = { workspace = true }
 rmcp = { version = "3.13", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
 rusqlite = { version = "0.43", features = ["bundled", "functions", "backup"] }
 spock_cache = { workspace = true }
