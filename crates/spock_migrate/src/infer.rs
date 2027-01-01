@@ -1695,21 +1695,32 @@ fn infer_layout(
         let mut struct_sum_upgrades = BTreeMap::new();
         if (pass == 0 || pass == 1) && !solver.struct_clashes.is_empty() {
             let clashes = std::mem::take(&mut solver.struct_clashes);
-            if synthesize_tagged_enums_from_clashes(
+            // Tag-consistent shapes become one tagged enum; the shapes that
+            // could not join it stay plain structs and are handled by the
+            // structural-sum fallback below. Deciding per component (rather
+            // than all-or-nothing per pass) keeps a carrier choice from
+            // leaving another clash component unrepresented.
+            let consumed = synthesize_tagged_enums_from_clashes(
                 module,
                 &clashes,
                 &mut env,
                 &solver,
                 &mut inferred_tags,
-            ) {
+            );
+            if !consumed.is_empty() {
                 reset_needed = true;
-            } else {
+            }
+            let remaining: Vec<(String, String)> = clashes
+                .into_iter()
+                .filter(|(a, b)| !consumed.contains(a) && !consumed.contains(b))
+                .collect();
+            if !remaining.is_empty() {
                 // A message queue can receive more than two record shapes. Gather
                 // all proven producers per variable before choosing a sum, or the
                 // last pair of clashing shapes will overwrite earlier variants.
                 let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
                 let mut seen = HashSet::new();
-                for (sa, sb) in &clashes {
+                for (sa, sb) in &remaining {
                     if !seen.insert((sa.min(sb), sa.max(sb))) {
                         continue;
                     }
@@ -6434,6 +6445,38 @@ fn infer_expr(
             if let Some((te, variant)) = env.match_tagged_record(fields) {
                 // A constructor used only through inlined calls can still
                 // have unconstrained formal parameters. The matched variant
+                // supplies the field type, just as a struct literal does, so
+                // a parameter seen only inside `[type |-> "t", dst |-> dst]`
+                // is typed by the variant it was promoted into.
+                let ename = te.name.clone();
+                let vtag = variant.tla_tag.clone();
+                let vfields = variant.fields.clone();
+                for (fk, ft) in &vfields {
+                    // Another enum may reuse this tag with a different payload
+                    // domain (e.g. two conflict records both tagged "delta").
+                    // Unifying would pick one domain arbitrarily.
+                    let ambiguous = env.tagged_enums.values().any(|other| {
+                        other.name != ename
+                            && other.variants.iter().any(|v| {
+                                v.tla_tag == vtag
+                                    && v.fields.iter().any(|(k, t)| k == fk && t != ft)
+                            })
+                    });
+                    if ambiguous {
+                        continue;
+                    }
+                    if let Some((_, et)) = field_tys.iter().find(|(k, _)| k == fk) {
+                        solver.unify_field(ft, et, env);
+                    }
+                }
+                let te = &env.tagged_enums[&ename];
+                let variant = te
+                    .variants
+                    .iter()
+                    .find(|v| v.tla_tag == vtag)
+                    .expect("matched variant remains");
+                // A constructor used only through inlined calls can still
+                // have unconstrained formal parameters. The matched variant
                 // supplies the element type for set expressions such as x \ y.
                 if solver.pass >= 2 {
                     for (key, expected) in &variant.fields {
@@ -10028,13 +10071,16 @@ fn check_var_set_rhs_structs(
 /// Synthesize a `TaggedEnum` when two or more distinct `Ty::Struct` types sharing a tag field
 /// (`type`, `kind`, `tag`, `mtype`, `op`) are unified (e.g. `[type |-> "tok", q |-> 0, color |-> "black"]`
 /// and `[type |-> "pl"]` in `EWD998PCal` without an explicit `TypeOK` record-set union!).
+/// Returns the struct names this pass consumed (promoted into a tagged enum
+/// or a sentinel), so the caller can restrict the structural-sum fallback to
+/// the clash components that were left as plain structs.
 fn synthesize_tagged_enums_from_clashes(
     module: &TlaModule,
     clashes: &[(String, String)],
     env: &mut TypeEnv,
     solver: &Solver,
     inferred_tags: &mut HashSet<String>,
-) -> bool {
+) -> HashSet<String> {
     let mut rec_tags: HashMap<(Vec<String>, String), BTreeSet<String>> = HashMap::new();
     fn walk_rec_lits(e: &Expr, out: &mut HashMap<(Vec<String>, String), BTreeSet<String>>) {
         match &e.kind {
@@ -10134,7 +10180,7 @@ fn synthesize_tagged_enums_from_clashes(
         adj.entry(b.clone()).or_default().insert(a.clone());
     }
     let mut visited: HashSet<String> = HashSet::new();
-    let mut synthesized = false;
+    let mut consumed: HashSet<String> = HashSet::new();
     let keys: Vec<String> = adj.keys().cloned().collect();
     for start in keys {
         if !visited.insert(start.clone()) {
@@ -10159,6 +10205,7 @@ fn synthesize_tagged_enums_from_clashes(
         // procedures may share a shape, but a tag must identify one shape.
         let tag_candidates = ["type", "kind", "tag", "mtype", "op", "procedure", "t"];
         let mut chosen_tag: Option<String> = None;
+        let mut tag_group: Vec<String> = Vec::new();
         for cand in tag_candidates {
             // A short string field such as t can discriminate a message
             // sequence. Preserve the structural sums for sets of records,
@@ -10175,29 +10222,33 @@ fn synthesize_tagged_enums_from_clashes(
                     continue;
                 }
             }
-            let mut all_ok = true;
+            // A shape without this tag field, or one reusing a tag value
+            // already taken by an earlier shape, cannot join the enum. Keep
+            // it a plain struct rather than letting it block the shapes that
+            // do share a discriminant (a message set plus an untagged helper
+            // record is common: the helper never lands in the set).
+            let allow_repeat = env.model_value_tags && cand == "mtype";
+            let mut group: Vec<String> = Vec::new();
             let mut seen_tags: HashSet<String> = HashSet::new();
             for sn in &comp {
-                let Some(sd) = env.structs.get(sn) else {
-                    all_ok = false;
-                    break;
-                };
+                let Some(sd) = env.structs.get(sn) else { continue };
                 let mut fnames: Vec<String> = sd.fields.iter().map(|(k, _)| k.clone()).collect();
                 fnames.sort();
-                let Some(tags) = rec_tags.get(&(fnames, cand.to_string())) else {
-                    all_ok = false;
-                    break;
-                };
-                if tags.is_empty()
-                    || (!(env.model_value_tags && cand == "mtype")
-                        && tags.iter().any(|t| !seen_tags.insert(t.clone())))
-                {
-                    all_ok = false;
-                    break;
+                let Some(tags) = rec_tags.get(&(fnames, cand.to_string())) else { continue };
+                if tags.is_empty() {
+                    continue;
                 }
+                if !allow_repeat && tags.iter().any(|t| seen_tags.contains(t)) {
+                    continue;
+                }
+                seen_tags.extend(tags.iter().cloned());
+                group.push(sn.clone());
             }
-            if all_ok {
+            // Two shapes (or one shape with two tags) are the minimum for an
+            // enum to be worth synthesizing.
+            if group.len() >= 2 {
                 chosen_tag = Some(cand.to_string());
+                tag_group = group;
                 break;
             }
         }
@@ -10241,13 +10292,13 @@ fn synthesize_tagged_enums_from_clashes(
                         SentinelInfo { tla_name: sentinel_op, base_ty: Ty::Struct(base_sn) },
                     );
                     env.structs.remove(&sent_sn);
-                    synthesized = true;
+                    consumed.insert(sent_sn);
                 }
             }
             continue;
         };
         let mut variants: Vec<TaggedVariant> = Vec::new();
-        for sn in &comp {
+        for sn in &tag_group {
             let sd = env.structs.get(sn).unwrap();
             let mut fnames: Vec<String> = sd.fields.iter().map(|(k, _)| k.clone()).collect();
             fnames.sort();
@@ -10316,17 +10367,17 @@ fn synthesize_tagged_enums_from_clashes(
         }
         for variant in &mut variants {
             for (_, field) in &mut variant.fields {
-                promote(field, &comp, &tname);
+                promote(field, &tag_group, &tname);
             }
         }
         inferred_tags.insert(tname.clone());
         env.tagged_enums.insert(tname.clone(), TaggedEnumDef { name: tname, tag_field, variants });
-        for sn in &comp {
+        for sn in &tag_group {
             env.structs.remove(sn);
+            consumed.insert(sn.clone());
         }
-        synthesized = true;
     }
-    synthesized
+    consumed
 }
 
 /// Scan the body of `\EE vars : body` / `\AA vars : body` for explicit domain membership
