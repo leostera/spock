@@ -984,7 +984,9 @@ fn compile_cuda_to_ptx(
         ));
     }
     let arch = format!("sm_{sm_major}{sm_minor}");
-    let opt_flag = std::env::var("SPOCK_CUDA_OPT").unwrap_or_else(|_| "-O2".to_owned());
+    // -O1 compiles about a quarter faster than -O2 and the kernels run the
+    // same (measured on sm_75, RFD0010); override with SPOCK_CUDA_OPT.
+    let opt_flag = std::env::var("SPOCK_CUDA_OPT").unwrap_or_else(|_| "-O1".to_owned());
 
     // A cache hit proves only that we have this image; do not even resolve
     // the compiler for it.
