@@ -108,9 +108,16 @@ python3 bench/featured/cold_cache.py \
   --cold macos=cold_mac.jsonl --warm macos=warm_mac.jsonl \
   --cold linux=cold_linux.jsonl --warm linux=warm_linux.jsonl \
   --spock-version '0.22.0-dev (ff76c531)' \
-  --versions bench/results/2027-01-01-spock-cold-cache.json \
+  --commit macos=ff76c531 --commit linux=103bdc6b \
+  --versions bench/results/2026-12-31-checkers.json \
+  --checkers bench/results/2026-12-31-checkers.json \
   --out bench/results/2027-01-01-spock-cold-cache.json
 ```
+
+`--commit` records the source commit behind each host's measured binary, and
+`--checkers` copies the fastest competing tool per case into `fastest_other`, so the
+page can state with numbers where a cold start is not the fastest time instead of
+leaving that to be spotted across two tables.
 
 **Compare tools only within one host.** These are same-host comparisons: the two
 machines have different core counts and GPUs, so a time from one row must not be

@@ -156,12 +156,37 @@ function renderColdCacheNote(): string {
     })
     .join('');
 
+  // A cold start pays for a kernel compile that a warm launch already has. Where that puts
+  // Spock behind the fastest competing tool, say so with the numbers rather than leave the
+  // reader to compare two tables.
+  const behind = platforms.flatMap(([, p]) => {
+    const fastest = (p as { fastest_other?: Record<string, { tool: string; secs: number }> }).fastest_other ?? {};
+    return Object.entries(p.cold_s).flatMap(([key, cold]) => {
+      const other = fastest[key];
+      if (!other || cold < other.secs) return [];
+      const warm = p.warm_s[key as keyof typeof p.warm_s];
+      const closes = warm < other.secs ? 'a warm cache closes it' : 'even a warm cache does not close it';
+      return [`${p.label} ${COLD_CASE_LABELS[key] ?? key} (${fmtTime(cold)} vs ${esc(other.tool)} ${fmtTime(other.secs)}; ${closes})`];
+    });
+  });
+  const behindNote = behind.length
+    ? `<br>A cold start is not the fastest time in every cell: ${behind.join(', ')}. Those competing times are the same-host numbers from the table above.`
+    : '';
+  // A cold kernel cache on an already-running GPU worker is not the same as a first launch on
+  // a fresh machine: the worker itself is started once and reused. Say which host did which.
+  const resident = platforms
+    .filter(([, p]) => (p as { cold_resident_worker?: boolean }).cold_resident_worker)
+    .map(([, p]) => p.label);
+  const residentNote = resident.length
+    ? `<br>On ${resident.join(' and ')} the timed cold launches reuse an already-running GPU worker, so the one-time worker start is not in these numbers (a very first launch pays it once).`
+    : '';
+
   return `<div class="umatrix-section-head" id="cold-cache">
       <h3>Spock cold cache vs warm cache</h3>
       <p>The model checker table above uses a warm compiled-kernel cache with the report store cleared per run.
         A first-time user pays a cold start instead: a fresh cache directory per launch, no warmup, no <code>--no-cache</code>,
         so the PTX or Metal kernel compiles and the report store is empty. Each host was gated on a 1-minute load average below 4.0;
-        the fastest of three cold samples is shown.
+        the fastest of three cold samples is shown.${residentNote}${behindNote}
         <a class="inline-link" href="${REPO_BLOB}bench/results/2027-01-01-spock-cold-cache.json">Raw cold timings</a></p>
     </div>
     <div class="umatrix-wrap">

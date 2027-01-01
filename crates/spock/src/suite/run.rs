@@ -362,7 +362,7 @@ fn explicit<'a>(
     // A configured GPU is a preference: a model the CPU finishes inside what a GPU launch
     // costs never earns that launch. Decided only after a cache miss, so a cached answer
     // never pays the probe, and only when the GPU is actually a candidate.
-    let probe_report = (gpu && prefer_cpu_for_tiny && !tiny_state_space(&loaded.program))
+    let probe_report = probe_candidate(gpu, prefer_cpu_for_tiny, &loaded.program)
         .then(|| cpu_report_within_gpu_launch(&loaded.program, options))
         .flatten();
     if let Some(report) = probe_report {
@@ -415,6 +415,15 @@ fn gpu_label() -> &'static str {
     } else {
         "GPU"
     }
+}
+
+/// Whether a configured GPU preference should first try the CPU inside a GPU launch.
+///
+/// An explicit `--gpu` clears `prefer_cpu_for_tiny`, so the caller's own request to exercise
+/// the GPU is never probed away; a model the static budget already sizes as tiny skips the
+/// probe too, since it is known to stay on the CPU.
+fn probe_candidate(gpu: bool, prefer_cpu_for_tiny: bool, program: &Program) -> bool {
+    gpu && prefer_cpu_for_tiny && !tiny_state_space(program)
 }
 
 /// Wall time a CPU search may spend before the GPU is worth trying. A GPU launch pays for a
@@ -686,6 +695,46 @@ mod tests {
         // Callers' own budgets keep the model on the path they chose.
         let budgeted = Options { max_distinct: Some(5), ..Options::default() };
         assert!(cpu_report_within_gpu_launch(&p, &budgeted).is_none());
+    }
+
+    #[test]
+    fn a_tiny_rational_model_is_finished_on_the_cpu_inside_a_gpu_launch() {
+        let tiny = "struct State { a: Rational, steps: Int }
+            impl State {
+                action init() -> State { State { a: Rational::new(0, 1), steps: 0 } }
+                action next(self) -> State {
+                    require self.steps < 5;
+                    State { a: self.a + Rational::new(1, 3), steps: self.steps + 1 }
+                }
+            }
+            model m { init = State::init; next = State::next; deadlock = false; }";
+        let p = spock_types::load("tiny_rational.spock", tiny, None).unwrap();
+        assert!(!tiny_state_space(&p), "the static budget cannot size a Rational");
+        let one = Options { workers: 1, ..Options::default() };
+        assert!(
+            cpu_report_within_gpu_launch(&p, &one).is_some(),
+            "a six-state rational model must not build a GPU pipeline"
+        );
+    }
+
+    #[test]
+    fn an_explicit_gpu_flag_is_never_probed_away() {
+        let tiny = "struct State { sum: f32, steps: Int }
+            impl State {
+                action init() -> State { State { sum: 0.0f32, steps: 0 } }
+                action next(self) -> State {
+                    require self.steps < 10;
+                    State { sum: self.sum + 0.1f32, steps: self.steps + 1 }
+                }
+            }
+            model m { init = State::init; next = State::next; deadlock = false; }";
+        let p = spock_types::load("tiny.spock", tiny, None).unwrap();
+        // A configured GPU preference probes the CPU first ...
+        assert!(probe_candidate(true, true, &p));
+        // ... but an explicit --gpu sets prefer_cpu_for_tiny = false and is respected.
+        assert!(!probe_candidate(true, false, &p));
+        // Without a GPU there is nothing to probe for.
+        assert!(!probe_candidate(false, true, &p));
     }
 
     #[test]

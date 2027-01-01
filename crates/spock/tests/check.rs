@@ -485,3 +485,49 @@ fn explicit_wall_time_limits_are_distinct_from_symbolic_timeouts() {
     }
     assert_eq!(json(&["check", model]).0, 0);
 }
+
+#[test]
+fn gpu_checking_is_opt_in_and_default_checks_stay_on_the_cpu() {
+    // A default `spock check` is a CPU check. A tiny model must not pay a GPU launch, and
+    // a larger one must not silently switch backends just because a GPU exists.
+    let tiny = "struct State { a: Rational, steps: Int }
+        impl State {
+            action init() -> State { State { a: Rational::new(0, 1), steps: 0 } }
+            action next(self) -> State {
+                require self.steps < 5;
+                State { a: self.a + Rational::new(1, 3), steps: self.steps + 1 }
+            }
+        }
+        model m { init = State::init; next = State::next; deadlock = false; }";
+    let dir = tempfile::tempdir().unwrap();
+    let tiny_path = dir.path().join("tiny_rational.spock");
+    std::fs::write(&tiny_path, tiny).unwrap();
+    let tiny_run = spock(&["check", tiny_path.to_str().unwrap(), "--no-cache", "--no-config"]);
+    assert_eq!(tiny_run.code, 0, "{}", tiny_run.stderr);
+    assert!(tiny_run.stdout.contains("6 distinct states"), "{}", tiny_run.stdout);
+    assert!(
+        !tiny_run.stderr.contains("GPU"),
+        "a tiny default check must not mention the GPU: {}",
+        tiny_run.stderr
+    );
+
+    // A model larger than the static tiny budget still stays on the CPU by default.
+    let large_run = spock(&["check", "specs/elevator.spock", "--model", "safety_small", "--no-cache"]);
+    assert_eq!(large_run.code, 0, "{}", large_run.stderr);
+    assert!(large_run.stdout.contains("4,122 distinct states"), "{}", large_run.stdout);
+    assert!(
+        !large_run.stderr.contains("checked on"),
+        "a default check must not check on the GPU: {}",
+        large_run.stderr
+    );
+
+    // Asking for the GPU exercises it, and the note names the backend.
+    let gpu_run =
+        spock(&["check", "specs/elevator.spock", "--model", "safety_small", "--no-cache", "--gpu"]);
+    assert_eq!(gpu_run.code, 0, "{}", gpu_run.stderr);
+    assert!(gpu_run.stdout.contains("4,122 distinct states"), "{}", gpu_run.stdout);
+    let gpu_note = gpu_run.stderr.contains("checked on Metal GPU")
+        || gpu_run.stderr.contains("checked on CUDA GPU")
+        || gpu_run.stderr.contains("GPU ineligible");
+    assert!(gpu_note, "explicit --gpu must reach the GPU path: {}", gpu_run.stderr);
+}

@@ -742,7 +742,12 @@ describe('spocklang.dev worker', () => {
   test('the cold-cache table on /benchmarks agrees with its JSON source', async () => {
     const details = await handle(new Request('https://spocklang.dev/benchmarks'))!.text();
     const cold = JSON.parse(readFileSync(resolve(import.meta.dir, '../../../bench/results/2027-01-01-spock-cold-cache.json'), 'utf8')) as {
-      platforms: Record<string, { label: string; cold_s: Record<string, number>; warm_s: Record<string, number> }>;
+      platforms: Record<string, {
+        label: string;
+        cold_s: Record<string, number>;
+        warm_s: Record<string, number>;
+        fastest_other?: Record<string, { tool: string; secs: number }>;
+      }>;
     };
     const section = details.split('id="cold-cache"')[1]!.split('</table>')[0]!;
     expect(section).toContain('Spock cold cache vs warm cache');
@@ -757,6 +762,24 @@ describe('spocklang.dev worker', () => {
         expect(section).toContain(fmt(p.warm_s[key]!));
       }
       expect(platformId).toBeTruthy();
+    }
+    // Where a cold start is slower than the fastest other tool, the page says so with the
+    // same-host numbers instead of leaving the reader to spot it across two tables.
+    for (const p of Object.values(cold.platforms)) {
+      for (const [key, coldSecs] of Object.entries(p.cold_s)) {
+        const other = p.fastest_other?.[key];
+        if (!other || coldSecs < other.secs) continue;
+        expect(section).toContain(fmt(coldSecs));
+        expect(section).toContain(other.tool);
+        expect(section).toContain(fmt(other.secs));
+      }
+    }
+    // A cold kernel cache on an already-running GPU worker is not a first launch on a fresh
+    // machine, so the host that reused a worker must be named.
+    for (const p of Object.values(cold.platforms)) {
+      if ((p as { cold_resident_worker?: boolean }).cold_resident_worker) {
+        expect(section).toContain(`On ${p.label} the timed cold launches reuse an already-running GPU worker`);
+      }
     }
   });
 

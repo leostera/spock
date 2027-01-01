@@ -61,7 +61,11 @@ def load(path, label, gate):
             if load > gate:
                 sys.exit(f"{label}: {path} {case} ran at load {load} above the {gate} gate")
     samples = {case: [r["wall_s"] for r in rs] for case, rs in rows.items()}
-    return meta, samples
+    # Whether the timed launches were served by an already-running GPU worker. A cold kernel
+    # cache on a warm worker excludes the one-time worker start, so it is not the same thing
+    # as a first launch on a fresh machine.
+    resident = any("resident worker" in (r.get("note") or "") for rs in rows.values() for r in rs)
+    return meta, samples, resident
 
 
 def cell(samples, case, count, label):
@@ -78,7 +82,19 @@ def main():
     ap.add_argument("--samples", type=int, default=3, help="timed launches per cell (a warmup is dropped)")
     ap.add_argument("--gate", type=float, default=4.0, help="refuse a run above this 1-minute load average")
     ap.add_argument("--spock-version", required=True)
+    ap.add_argument(
+        "--commit",
+        action="append",
+        default=[],
+        metavar="PLATFORM=COMMIT",
+        help="source commit the measured binary was built from, per platform",
+    )
     ap.add_argument("--versions", metavar="FILE", help="snapshot whose versions block to copy")
+    ap.add_argument(
+        "--checkers",
+        metavar="FILE",
+        help="checkers snapshot to record the fastest competing tool per case, so the page can say honestly where a cold start is not fastest",
+    )
     ap.add_argument("--date", default="2027-01-01")
     ap.add_argument("--timeout", type=int, default=120)
     ap.add_argument("--out", required=True)
@@ -98,12 +114,13 @@ def main():
         sys.exit("every platform needs both a --cold and a --warm file")
     if not cold_files:
         sys.exit("nothing to build")
+    commits = pairs(a.commit, "commit")
 
     platforms = {}
     for platform, cold_path in cold_files.items():
         label = PLATFORM_LABELS[platform]
-        cold_meta, cold = load(cold_path, f"{label} cold", a.gate)
-        warm_meta, warm = load(warm_files[platform], f"{label} warm", a.gate)
+        cold_meta, cold, cold_resident = load(cold_path, f"{label} cold", a.gate)
+        warm_meta, warm, warm_resident = load(warm_files[platform], f"{label} warm", a.gate)
         if cold_meta["spock_sha256_16"] != warm_meta["spock_sha256_16"]:
             sys.exit(f"{label}: cold is {cold_meta['spock_sha256_16']} but warm is "
                      f"{warm_meta['spock_sha256_16']}; a cold and a warm cell must be the same binary")
@@ -115,6 +132,8 @@ def main():
             "spock_sha256_16": cold_meta["spock_sha256_16"],
             "cold_s": {},
             "warm_s": {},
+            "cold_resident_worker": cold_resident,
+            "warm_resident_worker": warm_resident,
             "cold_samples_s": {},
             "warm_samples_s": {},
         }
@@ -126,12 +145,30 @@ def main():
                 chosen = cell(samples.get(case, []), case, a.samples, f"{label} {kind}")
                 platform_block[sample_key][case] = chosen
                 platform_block[key][case] = min(chosen)
+        if platform in commits:
+            platform_block["commit"] = commits[platform]
         platforms[platform] = platform_block
-
     versions = {}
     if a.versions:
         versions = json.loads(Path(a.versions).read_text())["versions"]
     versions["spock"] = a.spock_version
+
+    if a.checkers:
+        snapshot = json.loads(Path(a.checkers).read_text())
+        by_id = {p["id"]: p for p in snapshot["platforms"]}
+        for platform, block in platforms.items():
+            results = by_id.get(platform, {}).get("results", {})
+            fastest = {}
+            for case, tools in results.items():
+                others = [
+                    (min(entry["seconds"]), name)
+                    for name, entry in tools.items()
+                    if name != "spock" and isinstance(entry, dict) and entry.get("seconds")
+                ]
+                if others:
+                    secs, name = min(others)
+                    fastest[case] = {"tool": name, "secs": round(secs, 6)}
+            block["fastest_other"] = fastest
 
     doc = {
         "date": a.date,
