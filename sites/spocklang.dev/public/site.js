@@ -9,10 +9,14 @@ function initNavigation() {
   const update = () => {
     const focusInNav = nav.contains(document.activeElement);
     const focusOnToggle = document.activeElement === toggle;
-    toggle.hidden = !mobile.matches;
+    if (mobile.matches) {
+      toggle.hidden = false;
+      if (focusInNav) toggle.focus();
+    } else {
+      if (focusOnToggle) nav.querySelector('a').focus();
+      toggle.hidden = true;
+    }
     close();
-    if (mobile.matches && focusInNav) toggle.focus();
-    if (!mobile.matches && focusOnToggle) nav.querySelector('a').focus();
   };
   toggle.addEventListener('click', () => toggle.setAttribute('aria-expanded', String(!expanded())));
   document.addEventListener('keydown', (event) => {

@@ -2421,7 +2421,8 @@ body:not(.play) > main {
     box-shadow: 0 8px 16px #0001;
     font: 500 15px var(--font-sans);
   }
-  .nav-toggle[aria-expanded='false'] + .topnav { display: none; }
+  /* On a desktop-to-mobile resize, preserve focus until JS can hand it to Menu. */
+  .nav-toggle[aria-expanded='false'] + .topnav:where(:not(:focus-within)) { display: none; }
   @media (scripting: none) {
     .topbar-inner { flex-wrap: wrap; }
     .nav-toggle[hidden] + .topnav { display: grid; position: static; width: 100%; }
