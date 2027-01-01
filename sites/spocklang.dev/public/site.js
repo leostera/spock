@@ -773,6 +773,14 @@ for (const stage of document.querySelectorAll('[data-code-stage]')) {
   for (const scroller of root.querySelectorAll('[data-umatrix-scroll]')) {
     const wrap = scroller.querySelector('.umatrix-wrap');
     wrap.addEventListener('scroll', () => updateScroll(scroller), { passive: true });
+    // Mobile WebKit focuses overflow regions but does not scroll them with arrow keys.
+    // Only handle the focused region itself, never its controls or touch gestures.
+    wrap.addEventListener('keydown', (event) => {
+      if (event.target !== wrap || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      wrap.scrollLeft += event.key === 'ArrowRight' ? 80 : -80;
+    });
     resizes.observe(wrap);
     resizes.observe(wrap.querySelector('table'));
     updateScroll(scroller);
