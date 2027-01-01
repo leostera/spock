@@ -150,13 +150,13 @@ See [RFD0024](docs/rfds/RFD0024-project-configuration.md).
 
 ## Install
 
-Install **0.21.0** and keep its examples at the same tag:
+Install **0.22.0** and keep its examples at the same tag:
 
 ```sh
-npm install -D spock-cli@0.21.0
+npm install -D spock-cli@0.22.0
 # or globally: npm install -g spock-cli@0.21.0
-# cargo (build from source): cargo install --locked spock-cli --version 0.21.0
-git clone --branch v0.21.0 https://github.com/leostera/spock && cd spock
+# cargo (build from source): cargo install --locked spock-cli --version 0.22.0
+git clone --branch v0.22.0 https://github.com/leostera/spock && cd spock
 spock examples/
 ```
 
@@ -166,7 +166,7 @@ migrations, daemon upkeep, bug hunting), start at [install.md](https://spocklang
 To build from source, use that same release checkout:
 
 ```sh
-git clone --branch v0.21.0 https://github.com/leostera/spock spock-source && cd spock-source
+git clone --branch v0.22.0 https://github.com/leostera/spock spock-source && cd spock-source
 cargo gc build --release -p spock-cli
 ./target/release/spock check examples/natural_stock.spock
 ./target/release/spock prove examples/natural_stock.spock --model two_units

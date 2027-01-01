@@ -8,10 +8,10 @@ testing and [`spock`](https://github.com/leostera/spock) runtime trace conforman
 
 ```toml
 [dev-dependencies]
-tear_spock = { version = "0.21" }
+tear_spock = { version = "0.22" }
 ```
 
-This guide targets 0.21.0. Keep `tear_spock`, `spock_trace`, and your `.spock` specs on the same
+This guide targets 0.22.0. Keep `tear_spock`, `spock_trace`, and your `.spock` specs on the same
 release. For CLI setup, syntax, and the bug-hunting loop, see
 [install.md](https://spocklang.dev/install.md), [syntax.md](https://spocklang.dev/syntax.md), and
 [bug_hunting.md](https://spocklang.dev/bug_hunting.md).

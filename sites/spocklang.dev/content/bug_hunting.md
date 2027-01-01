@@ -185,7 +185,7 @@ Keep Spock out of production dependencies:
 
 - **Rust (`cargo test`):** Add under `[dev-dependencies]`:
   ```toml
-  spock_trace = { version = "0.21", features = ["tracing"] }
+  spock_trace = { version = "0.22", features = ["tracing"] }
   ```
   Capture existing `tracing` events (or `features = ["log"]` / `features = ["turmoil"]`) and gate coverage with:
   ```rust

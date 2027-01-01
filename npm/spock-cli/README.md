@@ -14,7 +14,7 @@ No `postinstall` scripts, no `trustedDependencies`, no platform subpackages, and
 
 ## Usage
 
-This guide describes **0.21.0**. Keep the npm package, native CLI and specs at the same
+This guide describes **0.22.0**. Keep the npm package, native CLI and specs at the same
 release. For the full progressive-disclosure guide, start at
 [install.md](https://spocklang.dev/install.md); see also
 [syntax.md](https://spocklang.dev/syntax.md),

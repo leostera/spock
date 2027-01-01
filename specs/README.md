@@ -6,7 +6,7 @@ config it was ported from.
 
 The corpus deliberately lives in plural `specs/`; the CLI's project default is singular
 `./spec`. Select this corpus explicitly, for example `spock check specs/ --filter hanoi`.
-Use the 0.21.0 CLI with the `v0.21.0` corpus. For a 0.13.0 binary,
+Use the 0.22.0 CLI with the `v0.22.0` corpus. For a 0.13.0 binary,
 use the `v0.13.0` files instead; see the [migration guide](https://spocklang.dev/migration.md). For CLI
 setup, language syntax, or porting TLA+ specs, see [install.md](https://spocklang.dev/install.md),
 [syntax.md](https://spocklang.dev/syntax.md), and [migrate_from_tla.md](https://spocklang.dev/migrate_from_tla.md).

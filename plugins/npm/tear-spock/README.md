@@ -12,7 +12,7 @@ bun add --dev tear-spock spock-cli @anomaly/tear
 npm install --save-dev tear-spock spock-cli @anomaly/tear
 ```
 
-This guide targets 0.21.0. Keep `tear-spock`, `spock-cli` (or your native `spock` binary), and
+This guide targets 0.22.0. Keep `tear-spock`, `spock-cli` (or your native `spock` binary), and
 your `.spock` specs on the same release. For CLI setup, syntax, and the bug-hunting loop,
 see [install.md](https://spocklang.dev/install.md), [syntax.md](https://spocklang.dev/syntax.md),
 and [bug_hunting.md](https://spocklang.dev/bug_hunting.md).

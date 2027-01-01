@@ -27,6 +27,6 @@ Publishable ecosystem packages organized by package registry (`plugins/<registry
 
 ## Requirements
 
-Use the Spock 0.21.0 CLI with these plugins from `v0.21.0` (found via `SPOCK_BIN` or `PATH`). All packages execute `spock trace <spec> - --json` and validate the v1 JSON report and exit codes (`0`, `12`, `13`, `14`, `16`, `150`). For CLI installation and project setup, see [install.md](https://spocklang.dev/install.md); for the spec-driven bug-hunting loop, see [bug_hunting.md](https://spocklang.dev/bug_hunting.md).
+Use the Spock 0.22.0 CLI with these plugins from `v0.22.0` (found via `SPOCK_BIN` or `PATH`). All packages execute `spock trace <spec> - --json` and validate the v1 JSON report and exit codes (`0`, `12`, `13`, `14`, `16`, `150`). For CLI installation and project setup, see [install.md](https://spocklang.dev/install.md); for the spec-driven bug-hunting loop, see [bug_hunting.md](https://spocklang.dev/bug_hunting.md).
 
 See [`.github/workflows/plugins.yml`](../.github/workflows/plugins.yml) for the exact CI commands per ecosystem.

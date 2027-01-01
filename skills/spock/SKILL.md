@@ -25,7 +25,7 @@ Install from npm first (prebuilt binaries for macOS, Linux and Windows):
 `npm install -g spock-cli`, or `bun add -D spock-cli` and then `bun run spock`.
 `cargo install --locked spock-cli` builds from source when you prefer Cargo.
 
-This skill targets Spock 0.21.0. Keep the CLI and specs at that release; do not mix the
+This skill targets Spock 0.22.0. Keep the CLI and specs at that release; do not mix the
 `Nat`, `exists` or rooted-import examples below with a 0.13.0 binary.
 
 The command is `spock`. Bare `spock` runs `spock check` recursively under `./spec`.
@@ -611,7 +611,7 @@ still pass the recorded lines to `spock trace`.
   (with a concrete witness) or not found within N steps. The latter leaves reachability
   beyond the bound unresolved; it does not prove the CTI unreachable.
 
-In a Rust test, with `spock_trace = "0.21"` and `serde_json = "1"`:
+In a Rust test, with `spock_trace = "0.22"` and `serde_json = "1"`:
 
 ```rust
 use serde_json::json;
