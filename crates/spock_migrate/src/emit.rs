@@ -5707,6 +5707,34 @@ impl<'a> Emitter<'a> {
         self.emit_action_conjunction(expr, scope)
     }
 
+    // Collect the state variables named by an UNCHANGED operand. A zero-arg
+    // operator such as hudi's `lock_vars == << table_lock, fg_lock >>` names a
+    // tuple of variables and must expand to each of them.
+    fn unchanged_var_names(&self, value: &Expr, out: &mut Vec<String>, depth: usize) {
+        if depth > 8 {
+            return;
+        }
+        match &value.kind {
+            ExprKind::TupleLit(xs) => {
+                for x in xs {
+                    self.unchanged_var_names(x, out, depth + 1);
+                }
+            }
+            ExprKind::Ident(n) => {
+                if self.var_set.contains(n.as_str()) {
+                    out.push(n.clone());
+                } else if let Some(d) = self.defs.get(n.as_str())
+                    && d.params.is_empty()
+                    && matches!(d.body.kind, ExprKind::TupleLit(_))
+                {
+                    let body = d.body.clone();
+                    self.unchanged_var_names(&body, out, depth + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+
     // A missing OTHER is observable. Consume the prefix in source order, then
     // put the suffix inside each selected arm, before normal guard hoisting.
     fn emit_case_path(&mut self, first: &Expr, rest: &[Expr], scope: &Scope) -> String {
@@ -5771,20 +5799,20 @@ impl<'a> Emitter<'a> {
             ExprKind::Prefix(PrefixOp::Unchanged, value) => {
                 // Keep the constraint even if the chosen branch also writes v.
                 let mut path = Vec::new();
-                for v in match &value.kind {
-                    ExprKind::TupleLit(xs) => xs.as_slice(),
-                    _ => std::slice::from_ref(value.as_ref()),
-                } {
-                    if !matches!(&v.kind,ExprKind::Ident(n) if self.var_set.contains(n.as_str())) {
-                        return self
-                            .unresolved_expr("non-variable UNCHANGED before action CASE".into());
-                    }
+                let mut names = Vec::new();
+                self.unchanged_var_names(value, &mut names, 0);
+                for n in names {
+                    let v = Expr::new(ExprKind::Ident(n.clone()), value.span);
                     let prime =
                         Expr::new(ExprKind::Postfix(PostfixOp::Prime, Box::new(v.clone())), v.span);
                     path.push(Expr::new(
                         ExprKind::Infix(InfixOp::Eq, Box::new(prime), Box::new(v.clone())),
                         v.span,
                     ));
+                }
+                if path.is_empty() {
+                    return self
+                        .unresolved_expr("non-variable UNCHANGED before action CASE".into());
                 }
                 path.extend_from_slice(rest);
                 self.emit_action_expr(&Expr::new(ExprKind::ConjList(path), first.span), scope)

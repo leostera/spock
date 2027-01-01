@@ -222,3 +222,26 @@ Next == UNCHANGED f
     assert!(!code.contains("expected `Map"), "{code}");
     check_clean(&code);
 }
+
+#[test]
+fn unchanged_expands_a_tuple_operator_inside_an_action_case() {
+    // hudi writes `ELSE UNCHANGED lock_vars` inside an IF inside a LET before
+    // an action CASE, where `lock_vars == << table_lock, fg_lock >>`.
+    let spec = r#"---- MODULE M ----
+EXTENDS Naturals
+VARIABLES table_lock, fg_lock, writer
+lock_vars == << table_lock, fg_lock >>
+Init == /\ table_lock = 0 /\ fg_lock = 0 /\ writer = 0
+Next == CASE writer = 0 -> LET unlocked == 1
+                                IN writer' = 1
+                                   /\ IF unlocked = 1 THEN TRUE ELSE UNCHANGED lock_vars
+         [] OTHER -> writer' = 0
+        /\ UNCHANGED << table_lock, fg_lock >>
+===="#;
+    let cfg = "INIT Init\nNEXT Next\n";
+    let m = migrate_str(spec, Some(cfg), &MigrateOptions::default())
+        .unwrap_or_else(|err| panic!("migrate failed: {err}"));
+    assert!(m.typecheck_errors.is_empty(), "{:?}\n{}", m.typecheck_errors, m.code);
+    assert!(!m.code.contains("_unresolved_tla_expression"), "{}", m.code);
+    assert!(m.code.contains("table_lock"), "{}", m.code);
+}
