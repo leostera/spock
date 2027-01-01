@@ -737,7 +737,7 @@ gpu = true
 ```
 
 - Bare `spock` and `spock check` discover the nearest `spock.toml` up to the Git root.
-- Only `[check].max_distinct` (non-negative integer) and `[check].gpu` (`true` by default; automatic CPU fallback) are valid keys — unknown keys exit `150`.
+- Only `[check].max_distinct` (non-negative integer) and `[check].gpu` (`false` by default; opt in to GPU checking with automatic CPU fallback) are valid keys — unknown keys exit `150`.
 - CLI flags override config fields (`--no-gpu` forces CPU, `--config FILE` selects one manifest, `--no-config` ignores config). `--symbolic` never inherits GPU. Other subcommands do not read `spock.toml`, and it does not relocate `./spec` or import roots.
 
 ### Editors (`spock lsp` & Tree-sitter)

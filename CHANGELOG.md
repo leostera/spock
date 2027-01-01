@@ -59,8 +59,9 @@ real-world TLA+/Quint migration support.
   `Op2::Disjoint` checks built-set `(A & B).is_empty()` in one operation without
   materializing the intersection (see
   `crates/spock_engine/bench/disjoint-2026-12-31.json`).
-- **CLI defaults**: new `spock.toml` files default to `gpu = true`, and
-  `spock init` prints a clear next step after creating a project.
+- **CLI defaults**: `spock init` prints a clear next step after creating a
+  project. `spock check` remains CPU-by-default; GPU checking is opt-in with
+  `--gpu` (or `[check].gpu = true` in `spock.toml`).
 - **GPU and Metal**: CUDA records exact graphs, checks temporal properties on
   device, and runs product reachability and fair SCC decomposition on CUDA;
   Metal liveness checks validate every command completion and size every
@@ -101,10 +102,9 @@ real-world TLA+/Quint migration support.
   before the next guard, fell back on recursive payloads before packed layouts,
   and fixed trace logger/action/field merging plus malformed DST control
   replies.
-- **GPU default on tiny models**: with `gpu = true` in `spock.toml`, tiny
-  scalar `Float`/`Rational` models now stay on CPU under a bounded probe
-  instead of paying a Metal pipeline build (~74 ms → ~12 ms); explicit `--gpu`
-  still uses the GPU and large models are unchanged.
+- **GPU opt-in probe**: with `--gpu`, tiny scalar `Float`/`Rational` models stay
+  on CPU under a bounded probe instead of paying a Metal pipeline build
+  (~74 ms → ~12 ms); large models are unchanged.
 - **Diff soundness**: scoped `spock_diff` docs so `NotIsomorphic` and
   `NotBisimilar` without a separate certificate are not described as certified;
   treated verifier failure as undecided and degraded post-violation runtime

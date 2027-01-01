@@ -130,7 +130,7 @@ $ spock diff Spec.tla Spec.cfg Spec.spock --max-states 100000`,
         },
         {
           kind: 'p',
-          text: 'Comparisons are same-host only. Spock uses a warm compiled-kernel cache with the report store cleared before every launch; cold CUDA JIT adds 0.4–1.7 s if that cache is bypassed. warpspec 0.5.0\'s Metal path fails on the four larger protocol models, so those entries ran on CPU. Every winning time comes from a completed run that matched the exact state count; see the [benchmarks page](https://spocklang.dev/benchmarks) and [raw timings](https://github.com/leostera/spock/blob/v0.22.0/bench/results/2026-12-31-checkers.json).',
+          text: 'Comparisons are same-host only, and the featured times above run Spock with `--gpu` on each host. Spock uses a warm compiled-kernel cache with the report store cleared before every launch; cold-cache CUDA launches are slower, as recorded on the benchmarks page. warpspec 0.5.0\'s Metal path fails on the four larger protocol models, so those entries ran on CPU. Every winning time comes from a completed run that matched the exact state count; see the [benchmarks page](https://spocklang.dev/benchmarks) and [raw timings](https://github.com/leostera/spock/blob/v0.22.0/bench/results/2026-12-31-checkers.json).',
         },
         {
           kind: 'code',
@@ -150,7 +150,7 @@ $ spock diff Spec.tla Spec.cfg Spec.spock --max-states 100000`,
         },
         {
           kind: 'p',
-          text: 'On CUDA, Spock records exact graphs, checks temporal properties on device, and runs product reachability and fair SCC decomposition on the GPU. A supervised resident CUDA worker and a thread-bound check session keep the GPU warm between checks. New `spock.toml` files default to `gpu = true`; tiny scalar `Float`/`Rational` models stay on CPU under a bounded probe unless you pass `--gpu`, so they do not pay a Metal pipeline build.',
+          text: 'On CUDA, Spock records exact graphs, checks temporal properties on device, and runs product reachability and fair SCC decomposition on the GPU. A supervised resident CUDA worker and a thread-bound check session keep the GPU warm between checks. GPU checking is opt-in with `--gpu` (or `[check].gpu = true` in `spock.toml`); CPU remains the default for `spock check`. Under `--gpu`, tiny scalar `Float`/`Rational` models stay on CPU under a bounded probe so they do not pay a Metal pipeline build.',
         },
         {
           kind: 'code',
