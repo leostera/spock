@@ -59,3 +59,107 @@ Next: `FIELD_DOMAIN` 7 (Mongo `Map<TxId,…>` vs `Map<Shard,…>` — one root c
 - Genuinely hard/blocked rows: `elastic` missing module (1, blocker), `etest4/9/10` TLC-rejects-same-spec (3, record as expected-fail rather than fix), `TraceMultiNodeReads` POSTCONDITION (1, one-line refusal in `lib.rs:122`), `VSR.tla` parser gap (1, `parse.rs`, valid TLA+ that TLC accepts).
 - `docs/notes/diff-realworld.md` at `5543bca87` already lists the same classes at 66; its "Remaining 66 failures by class" counts differ slightly from this table (it predates the line-by-line re-run and does not split `UNRESOLVED_EXPR`).
 - No repo code was modified; nothing was pushed.
+
+---
+
+## Follow-up sweep — 1 January 2027 (mac_studio, `f8222562`)
+
+Authoritative re-run of the full **1,336-row** corpus on the original layout after the `emit.rs`
+option-sentinel / sum-variant / int-keyed-function work landed (commits `dc041530` → `f8222562`).
+
+- Binary: release build (`cargo build --release -p spock-cli`) from a clean checkout of
+  `origin/main` @ `f8222562` (`spock 0.22.0`), copied to `/tmp/spock-121-f8222562`.
+- Per row: `<bin> migrate <repo>/<module> <repo>/<cfg> -o <tmp>/migrated.spock` (cwd = repo
+  checkout, sibling TLA+ sources and staged `CommunityModules` in place, 120 s limit), then
+  `<bin> check --exact --workers 1 --no-cache <tmp>/migrated.spock` (120 s limit) on the emitted
+  output. Raw records: `/tmp/sweep-f8222562.jsonl` (1,336 JSONL lines).
+- Result: **1,271 / 1,336 migrate** (was 1,270 at `45f44eed7`), **65 failures** (was 66).
+- Re-run on `b4e5d9b0` (the current `origin/main` tip, which only reformats `spread_struct` and
+  embeds `dst_wasm` in `spock-cli`): identical outcomes on all 1,336 rows
+  (`/tmp/sweep-b4e5d9b0.jsonl`, zero differences vs `/tmp/sweep-f8222562.jsonl`).
+
+| Result | `45f44eed7` | `f8222562` |
+| --- | ---: | ---: |
+| Migration succeeded | 1,270 | 1,271 |
+| Migration failed | 66 | 65 |
+| Root module missing | 1 | 1 |
+| Emitted file `check --exact` clean / terminating | — | 1,269 (2 time out at 120 s, see below) |
+
+`spock check --exact` on the 1,271 emitted models: 1,269 reach a verdict (`ok` 397, invariant
+violation 534, deadlock 324, other property violation 14 — the same verdict mix TLC records for
+those configurations), 2 hit the 120 s check limit (`dfinity/ic` `Abstract_Combined_SM`
+`Optimization_Correctness.cfg` and `Optimized_Abstract_Combined_SM_Safety.cfg`, which are
+large-state configurations and are not migration failures). No emitted model fails to typecheck
+or compile.
+
+### What moved
+
+- `vanlightly/s3-wal-collection :: jay-jamieson-objwal/ObjWAL.tla :: ObjWAL.cfg`: **now migrates
+  and model-checks clean** (75,793 distinct states, depth 44) after `4eebcb80` (int-keyed
+  function read back into sequence layout) and `dc041530` (option-sentinel consumers). This was
+  the only `OPTION_SENTINEL` row that fully cleared.
+- No regressions: every row that migrated at `45f44eed7` still migrates.
+- Symptom-level progress on the other classes (the row still fails, but the originally triaged
+  error is gone and a different, later error is now first):
+  - `INIT_PLACEHOLDER` (6 EtcdBinding rows): the `/* TODO: init … */` placeholder and the
+    `expected an expression, found ','` syntax error are gone; the rows now fail on typecheck
+    errors (`expected Server, found String`, `Rec1 has no field from`, `_unresolved_tla_expression`).
+  - `MISSING_STRUCT` (4 RaftBinding rows): `there's no type Rec3` is gone (dangling sum variants
+    whose payload struct was absorbed into a tagged enum are dropped); the rows now fail on
+    `expected Server, found String`, `expected Msg, found Rec5`, `Rec16 has no field …`.
+  - `TLC_POSTCONDITION` (TraceMultiNodeReads): the cfg `POSTCONDITION` refusal is gone
+    (`lib.rs::validate_cfg` accepts it); the row now fails on `_unresolved_tla_expression`,
+    `no function nd_json_deserialize`, `Rec3 has no field act`, `TLCGet/TLCSet`.
+  - `PARSE_SYNTAX` (VSR.tla): the line-221 `syntax error` is gone (`parse.rs` keyword-field
+    rewrite); the row now fails on `None needs a type here`, `PrepareMsgType has no field commit`,
+    `expected PrepareMsgType, found PrepareOkMsgType`.
+  - `STRUCT_UPDATE_PLACEHOLDER` (venice MCleapfrog): the `/* TODO: Struct */` / `found '..'`
+    error is gone; the row now fails on `expected KEYS, found String` / `expected String, found
+    VALUES` / `no exact translation for TLCGet`.
+  - `RECORD_FIELD_TYPE`: 4 of 9 rows still show their original field error; the other 5
+    (SnapshotIsolation, ClientCentricTests, both Mongo MoveRange rows, BookKeeper) now fail on
+    later errors (`expected Seq<CCOperation>, found (CCOperation, …)`, `expected String, found
+    Shards`, `expected String, found Int`, `Map<Nat, Fragment> has no method push`).
+  - `OPTION_SENTINEL`: 7 rows remain, 3 still show the original symptom (`a Option<Int> has no
+    fields`, `Option<Map<…>> has no method keys`, `None needs a type here`); the rest moved on to
+    key/type mismatches (`expected Set<Acceptors>, found Set<Nat>`, `expected UnionVal2, found
+    Int`, `expected Option<Node>, found Node`, phase `ModelVal4/Rec1`).
+
+### Remaining 65 failures by class
+
+Class assignment is kept from the original 66-row triage table so counts are comparable.
+
+| Class | Old rows | Now failing | Now migrating | First current error (one per row) |
+|---|---:|---:|---:|---|
+| `UNRESOLVED_EXPR` | 11 | 11 | 0 | `there's no function _unresolved_tla_expression` (plus `enumerating Nat`, recursive inliner, `no exact translation for …`) |
+| `RECORD_FIELD_TYPE` | 9 | 9 | 0 | `` `BeginOpType` has no field key ``; `expected Seq<CCOperation>, found (CCOperation, …)`; `expected String, found Shards`; `expected String, found Int`; `Map<Nat, Fragment> has no method push`; `` `Rec1` has no field wq ``; `expected Rec5, found Rec6`; `` `Rec4` has no field old `` |
+| `OPTION_SENTINEL` | 8 | 7 | 1 (ObjWAL) | `expected UnionVal2, found Int`; `expected Set<Acceptors>, found Option<Set<Acceptors>>`; `expected Set<Acceptors>, found Set<Nat>`; `a Int has no fields`; `a ModelVal1 has no fields`; `None needs a type here` |
+| `FIELD_DOMAIN` | 7 | 7 | 0 | `expected Map<TxId, Seq<Rec4>>, found Map<Shard, Seq<Rec4>>`; `expected Map<MTxId, Seq<Rec3>>, found Map<Node, Seq<Rec3>>` |
+| `INIT_PLACEHOLDER` | 6 | 6 | 0 | `expected Server, found String` (placeholder gone) |
+| `UNION_TAG` | 6 | 6 | 0 | `expected ModelVal3, found Rec2`; `expected Values, found NodesAtom`; `expected NODES, found Int`; `expected ModelVal1, found ModelVal2`; `expected TailVal, found Int` |
+| `ENUM_STRING` | 5 | 5 | 0 | `expected String, found Elem`; `expected RM, found String`; `expected PortID, found String`; `expected PortIDs, found String`; `expected String, found Servers` |
+| `MISSING_STRUCT` | 4 | 4 | 0 | `expected Server, found String` (`there's no type Rec3` gone) |
+| `TLC_ERROR_TEST` | 3 | 3 | 0 | `expected String, found Int` (etest9/10); `a ModelVal1 can't be indexed` (etest4) — TLC rejects the same specs |
+| `MISSING_OP` | 2 | 2 | 0 | `there's no function io_deserialize`; `there's no function ff` |
+| `TUPLE_ATOM` | 1 | 1 | 0 | `expected Set<USERSAtom>, found Set<(USERSAtom, USERSAtom)>` |
+| `STRUCT_UPDATE_PLACEHOLDER` | 1 | 1 | 0 | `expected KEYS, found String` (venice; `/* TODO: Struct */` gone) |
+| `TLC_POSTCONDITION` | 1 | 1 | 0 | `there's no function _unresolved_tla_expression` (POSTCONDITION accepted) |
+| `PARSE_SYNTAX` | 1 | 1 | 0 | `None needs a type here` (VSR.tla; parse error gone) |
+| `MISSING_MODULE` | 1 | 1 | 0 | module file absent (elastic; genuine blocker) |
+| **Total** | **66** | **65** | **1** | |
+
+Where the remaining work sits:
+
+- `emit.rs` (this worker's area, still fixable without `infer.rs`): `expected UnionVal2, found
+  Int` and `expected Option<Node>, found Node` (SwarmKit, 2 rows share 3 errors); `expected
+  KEYS, found String` / `expected String, found VALUES` (venice, 1 row); `State::orchestrator is
+  an action` (SwarmKit); the `_unresolved_tla_expression` and unbounded-`Nat` /
+  recursive-inliner / TLC-builtin tails in `UNRESOLVED_EXPR`.
+- `infer.rs` / `configured_records.rs` (FIELD_DOMAIN worker `f029c5a0`): `FIELD_DOMAIN` (7 rows,
+  one root cause), `RECORD_FIELD_TYPE` (9 rows), `ENUM_STRING` (5 rows), `UNION_TAG` (6 rows,
+  Atom-vs-Struct unify + duplicate struct dedup), `OPTION_SENTINEL` residuals (`votes:
+  Map<Terms, Rec4>` key type vs `Acceptors`; phase model-value collapse), `TUPLE_ATOM`,
+  `INIT_PLACEHOLDER`/`MISSING_STRUCT`/`PARSE_SYNTAX` residuals (all now in `infer.rs`-shaped
+  record/message typing: `expected Server, found String`, `expected Msg, found Rec5`,
+  `PrepareMsgType has no field commit`).
+- Not spock bugs: `TLC_ERROR_TEST` 3 rows, `MISSING_MODULE` 1 row.
