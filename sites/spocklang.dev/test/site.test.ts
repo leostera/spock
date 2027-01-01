@@ -333,10 +333,12 @@ describe('spocklang.dev worker', () => {
     }
 
     const v22Html = await handle(new Request('https://spocklang.dev/changelog/v0.22'))!.text();
-    expect(v22Html).toContain('<h1 id="post-title">Does it really behave the same?</h1>');
+    expect(v22Html).toContain('<h1 id="post-title">Semantic Diffs for Specs</h1>');
     expect(v22Html).toContain('https://spocklang.dev/og/v0.22.png');
     expect(v22Html).toContain('compare/v0.21.0...v0.22.0');
     expect(v22Html).toContain('spock diff');
+    expect(v22Html).toContain('verdict: refines_a_b');
+    expect(v22Html).not.toContain('\u0000SLOT');
 
     const v21Html = await handle(new Request('https://spocklang.dev/changelog/v0.21'))!.text();
     expect(v21Html).toContain('<h1 id="post-title">Who broke the contract?</h1>');

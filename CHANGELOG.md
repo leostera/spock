@@ -6,8 +6,13 @@ changes on `main` between releases.
 
 ## 0.22.0 — 2027-01-01
 
-Spock 0.22 adds semantic diffing, a much faster engine, and dramatically wider
-real-world TLA+/Quint migration support.
+`spock diff` compares the behaviour of two specs: it reports whether they are
+identical, bisimilar, or refine one another, or gives a verified witness of the
+difference. The TLA+ importer now migrates 1,270 of 1,336 real-world
+configurations, the exact-state engine is more compact and explores graphs in
+parallel, and Linux releases include CUDA builds. The
+[release post](https://spocklang.dev/changelog/v0.22) works through a two-phase
+commit example.
 
 ### Added
 
@@ -128,12 +133,11 @@ real-world TLA+/Quint migration support.
 - **Benchmarks**: Spock is fastest on all four homepage models on both hosts.
   On an Apple M4 Pro (12 cores, Metal), Spock is 1.24–1.59× faster than the
   fastest other checker, 50–241× faster than TLC, and 171–487× faster than
-  Quint. On a Threadripper 2990WX (64 cores, RTX 2080 Ti CUDA), it is
+  Quint. On a Threadripper 2990WX (32 cores, 64 threads, RTX 2080 Ti CUDA), it is
   2.43–7.86× faster than the fastest other checker, 140–529× faster than TLC,
   and 193–807× faster than Quint. Comparisons are same-host only; Spock uses a
   warm compiled-kernel cache with the report store cleared before each launch,
-  and warpspec's Metal path falls back to CPU on the four larger protocol
-  models in the earlier-runs group. Raw timings:
+  and other checkers use their GPU path only where it is usable. Raw timings:
   `bench/results/2026-12-31-checkers.json`.
 - **Diff**: Paige–Tarjan bisimulation, twin/component and orbit pruning,
   concurrent side exploration, migration caching, and bounded simulation.

@@ -1,19 +1,34 @@
 import type { ReleasePost } from '../types.ts';
 
-const before = `struct Counter { n: Int }
+const setSpec = `type RM;
+struct TM { prepared: Set<RM>, votes: Int, committed: Bool }
 
-impl Counter {
-    action init() -> Counter { Counter { n: 0 } }
-    action step(self) -> Counter { Counter { n: self.n + 1 } }
-    action next(self) -> Counter { self.step() }
+impl TM {
+    action init() -> TM {
+        TM { prepared: {}, votes: 0, committed: false }
+    }
+
+    action on_prepared(self, rm: RM) -> TM {
+        require !self.committed;
+        let n = if self.votes < 2 { self.votes + 1 } else { 2 };
+        Self { ..self, prepared: self.prepared | {rm}, votes: n }
+    }
+
+    action commit(self) -> TM {
+        require all rm: RM { rm in self.prepared };
+        Self { ..self, committed: true }
+    }
+
+    action next(self) -> TM {
+        any { any rm: RM { self.on_prepared(rm) }, self.commit() }
+    }
 }
 
-model counter {
-    init = Counter::init;
-    next = Counter::next;
+model two_rms {
+    type RM = {r1, r2};
+    init = TM::init;
+    next = TM::next;
 }`;
-
-const after = before.replace('self.n + 1', 'self.n + 2');
 
 export const V0_22: ReleasePost = {
   slug: 'v0.22',
@@ -22,100 +37,139 @@ export const V0_22: ReleasePost = {
   prevTag: 'v0.21.0',
   date: '2027-01-01',
   dateLabel: 'Jan. 1, 2027',
-  title: 'Does it really behave the same?',
+  title: 'Semantic Diffs for Specs',
   summary:
-    'Bring a TLA+ or Quint spec into Spock, prove the migration preserves behaviour, and check it faster.',
+    'Spock 0.22.0 adds spock diff, which compares the behaviour of two specs, alongside TLA+ migration for 1,270 of 1,336 real-world configurations, a more compact and parallel exact-state engine, and CUDA builds for Linux.',
   ogImage: 'https://spocklang.dev/og/v0.22.png',
   intro: [
-    'You have a TLA+ or Quint model that has served you well. Now you want to move it to Spock — or change a spec without breaking its behaviour. How do you know the new one means the same thing?',
-    'Spock 0.22.0 introduces **`spock diff`**, which compares two specs structurally and behaviourally and gives you a proof or a concrete counterexample. Alongside it, a large round of TLA+/Quint importer fixes brings far more real-world specs across, and the engine is faster on every core.',
-    'Already on Spock 0.19 or later? Run `spock upgrade`. For a fresh install, use the command below.',
+    "When you refactor a spec, a text diff shows which guard changed, and rerunning the checker shows whether your invariants still pass. Neither tells you whether the protocol can now take a step it couldn’t take before. Spock 0.22.0 adds **`spock diff`**, which explores both versions and compares their transition systems: `identical`, `bisimilar`, a refinement in one direction, or `differs` with a verified witness.",
+    "It also reads TLA+ and Quint, so you can compare a port with the spec it came from. The importer now migrates **1,270 of 1,336** configurations in our real-world TLA+ corpus, up from 1,135. The exact-state engine stores graphs more compactly and explores them in parallel, and Linux releases include **CUDA** builds.",
+    "If you already have Spock 0.19 or later, run `spock upgrade`. For a fresh install:",
   ],
   installCmd: 'curl -fsSL https://spocklang.dev/install.sh | sh',
   sections: [
     {
       id: 'diff',
-      heading: 'Compare two specs, not two diffs',
+      heading: "Compare what two specs do with spock diff",
       blocks: [
         {
           kind: 'p',
-          text: '`spock diff` compares two `.spock` specs, or a `.tla`/`.qnt` spec against its Spock port, in pair mode or across a git range. It answers with **identical**, **isomorphic**, **bisimilar**, **refines**, or a **witnessed divergence** — and says `unknown` instead of guessing when a budget runs out.',
-        },
-        {
-          kind: 'p',
-          text: 'The two specs below differ by one line. In the old one, every step advances `n` by one. In the new one, every step advances `n` by two. Run `spock diff` and it tells you whether their behaviour still matches, or shows you the first state where they disagree.',
+          text: "Take the transaction manager from two-phase commit. It keeps the set of resource managers that have prepared, and commits once everyone is in it. Here it is with two RMs, a `votes` counter beside the set, and a network that may deliver the same `Prepared` message twice:",
         },
         {
           kind: 'code',
           lang: 'spock',
-          caption: 'old.spock',
-          code: before,
+          caption: "set.spock: commit when every RM is in the prepared set",
+          code: setSpec,
+        },
+        {
+          kind: 'p',
+          text: "Since `votes` is already there, `count.spock` simplifies the guard in `commit` from `all rm: RM { rm in self.prepared }` to `self.votes == 2`. Everything else stays the same:",
         },
         {
           kind: 'code',
           lang: 'terminal',
-          caption: 'Compare the old and new specs',
-          code: `$ spock diff old.spock new.spock --workers 4
-$ spock diff old.spock new.spock --json`,
+          caption: "The set-based manager refines the counting one, but not the other way around",
+          code: `$ spock diff set.spock count.spock
+set.spock (two_rms)  <->  count.spock (two_rms)
+  verdict: refines_a_b
+  a: 7 states, depth 4, 0 deadlocks
+  b: 9 states, depth 4, 0 deadlocks
+  actions: +[] -[] ~[TM::commit]
+    TM::commit guards: all rm in RM { (rm in self.prepared) } -> (self.votes == 2)
+  note: every observable behavior of a is simulated by b over field(s): committed, prepared, votes`,
+        },
+        {
+          kind: 'p',
+          text: "`count.spock` can do everything `set.spock` can, plus reach two more states. In those, `r1` or `r2` was counted twice and the manager committed without hearing from the other. If delivery is deduplicated, the rewrite is fine: add `require !(rm in self.prepared);` to `on_prepared` in both files and the verdict is `identical`, with five states on each side.",
+        },
+        {
+          kind: 'p',
+          text: "With no arguments, `spock diff` compares the specs changed on your branch and in your working tree against `origin/main`. Each verdict has its own exit code, and `--json` prints one object per model pair, so it fits in CI:",
+        },
+        {
+          kind: 'code',
+          lang: 'terminal',
+          caption: "Compare your branch, pick another base, or explore both sides in parallel",
+          code: `$ spock diff
+$ spock diff --base HEAD~1 --json
+$ spock diff set.spock count.spock --workers 4`,
         },
         {
           kind: 'bullets',
           items: [
-            '**Parallel exploration.** `--workers N` runs sides A and B concurrently while keeping JSON output and error precedence byte-identical to `--workers 1`.',
-            '**Migration cache.** Migrated TLA+/Quint output is cached by content, options and binary build, including transitive imports and negative missing-path probes. Use `--no-cache` to bypass it, or `SPOCK_TIMINGS=1` for phase timings.',
-            '**Verified solvers.** Isomorphism uses color refinement with twin/component reduction and verified automorphism orbits; bisimulation uses Paige–Tarjan partition refinement; simulation shares verified quotients with lazy watched-support exploration and compact HML witnesses. Every search has checked state and memory budgets.',
+            "*What the verdicts cover:* `identical` is a bijection between the two explored graphs, up to renaming fields and values. Bisimulation and refinement compare the fields both specs share. If a state or search budget runs out before there’s an answer, the verdict is `unknown`.",
+            "*Parallel exploration:* `--workers N` explores both sides concurrently when `N` is at least 2. JSON output and error precedence are byte-identical to `--workers 1`.",
+            "*Migration cache:* migrated TLA+ and Quint output is cached by content, options, and binary build, including transitive imports and paths that were probed and missing. `--no-cache` bypasses it, and `SPOCK_TIMINGS=1` prints phase timings.",
+            "*Solvers:* isomorphism uses color refinement with twin/component reduction and verified automorphism orbits, bisimulation uses Paige–Tarjan partition refinement, and simulation explores lazily over shared quotients and produces compact HML witnesses. All of them run under checked state and memory budgets.",
           ],
         },
         {
           kind: 'p',
-          text: 'See the [semantic diff guide](https://spocklang.dev/diff.md) and [RFD0028](https://github.com/leostera/spock/blob/v0.22.0/docs/rfds/RFD0028-diff.md) for the verdict rules and soundness scope.',
+          text: "The [semantic diff guide](https://spocklang.dev/diff.md) has the full verdict and exit-code table, and [RFD0028](https://github.com/leostera/spock/blob/v0.22.0/docs/rfds/RFD0028-diff.md) covers the soundness scope.",
         },
       ],
     },
     {
       id: 'migration',
-      heading: 'Bring the real world over from TLA+ and Quint',
+      heading: "Bring more TLA+ and Quint specs across",
       blocks: [
         {
           kind: 'p',
-          text: 'The real-world corpus is 1,336 TLA+ configurations across 60 repositories. Migration coverage rose from **1,135 to 1,270 of 1,336** configurations in the latest recheck, with the remaining 66 failures classified in the [triage notes](https://github.com/leostera/spock/blob/v0.22.0/docs/notes/migrate-triage-121.md) (one is a genuinely missing root module). Issue #121 stays open as a follow-up for the remaining classes.',
+          text: "Our real-world corpus has 1,336 TLA+ configurations from 60 repositories. **1,270** of them now migrate, up from 1,135. The other 66 are classified in the [triage notes](https://github.com/leostera/spock/blob/v0.22.0/docs/notes/migrate-triage-121.md), including one whose root module is missing from its repository, and [#121](https://github.com/leostera/spock/issues/121) stays open for them.",
         },
         {
           kind: 'p',
-          text: 'The importer now resolves repository-scoped and sibling imports, reads TLC’s configured deadlock flag without inventing runtime settings, lifts finite powersets with optional quorums, preserves tagged records and message variants, and handles sequence/map/domain inference, symbolic function domains, fairness, `UNCHANGED`, and `EXCEPT` more faithfully.',
+          text: "Much of the work went into how real repositories are laid out and configured. The importer resolves sibling and repository-scoped modules, reads TLC’s configured deadlock flag, lifts finite powersets with optional quorums, and preserves tagged records and message variants. Sequence, map, and domain inference, symbolic function domains, fairness, `UNCHANGED`, and `EXCEPT` are handled more faithfully too.",
         },
         {
           kind: 'p',
-          text: 'Every migrated model is also a self-consistency test for `spock diff`: when a model finishes exploration within the state cap, its migrated Spock form is proven identical to the source. Across the corpus there were **0 `differs` verdicts**.',
+          text: "For example, here is `TwoPhase.tla` from [tlaplus/Examples](https://github.com/tlaplus/Examples/tree/master/specifications/transaction_commit), migrated and then compared with the result:",
         },
         {
           kind: 'code',
           lang: 'terminal',
-          caption: 'Migrate a TLA+ spec and check that the result behaves the same',
-          code: `$ spock migrate Spec.tla Spec.cfg -o Spec.spock
-$ spock diff Spec.tla Spec.cfg Spec.spock --max-states 100000`,
+          caption: "Migrate two-phase commit and compare both files (migration log omitted)",
+          code: `$ spock migrate TwoPhase.tla TwoPhase.cfg -o TwoPhase.spock
+$ spock diff TwoPhase.tla TwoPhase.cfg TwoPhase.spock --max-states 100000
+TwoPhase.tla (two_phase)  <->  TwoPhase.spock (two_phase)
+  verdict: identical
+  a: 288 states, depth 11, 0 deadlocks
+  b: 288 states, depth 11, 0 deadlocks
+  property verdicts:
+    State::tp_type_ok (invariant): a=pass, b=pass`,
         },
         {
           kind: 'p',
-          text: 'Read the [TLA+ migration guide](https://spocklang.dev/migrate_from_tla.md), [Quint migration guide](https://spocklang.dev/migrate_from_quint.md), [corpus notes](https://github.com/leostera/spock/blob/v0.22.0/docs/notes/diff-realworld.md), and [remaining-failure triage](https://github.com/leostera/spock/blob/v0.22.0/docs/notes/migrate-triage-121.md).',
+          text: "`spock diff` reads the TLA+ side through the same importer, so this checks that the two agree with each other; it isn’t an independent proof of the translation. We ran the same self-check over the 1,135 configurations that migrated originally, with a cap of 50,000 states per side: **623 were `identical`, 506 hit the cap and returned `unknown`, 6 stopped on evaluation errors, and none returned `differs`**. The [corpus notes](https://github.com/leostera/spock/blob/v0.22.0/docs/notes/diff-realworld.md) have the details.",
+        },
+        {
+          kind: 'p',
+          text: "Once you start editing the port, the same command tells you when it stops matching the original. See the [TLA+](https://spocklang.dev/migrate_from_tla.md) and [Quint](https://spocklang.dev/migrate_from_quint.md) migration guides for the supported subset.",
         },
       ],
     },
     {
       id: 'speed',
-      heading: 'Check faster on every core',
+      heading: "Explore large models with a more compact, parallel engine",
       blocks: [
         {
           kind: 'p',
-          text: 'The exact-state engine now stores compact encoded words and CSR adjacency in `ExploredGraph` with lazy decoding, runs deterministic parallel BFS across workers, uses a single-writer Store that reclaims retired slot tables at quiescent barriers, and tiers JIT code up automatically per state.',
+          text: "The exact-state engine now keeps explored graphs as compact encoded words with CSR adjacency, and decodes states only when something needs them. Graph exploration is a deterministic parallel BFS, the single-writer store reclaims retired slot tables at quiescent barriers, and JIT code tiers up automatically per state.",
         },
         {
           kind: 'p',
-          text: 'The compiler and lowerings got sharper too: lazy `min`/`max`, unified emptiness and disjointness checks, filtered identity set counting, streamed domains and Pascal rank-interval subset slicing, narrowed guarded maps, hoisted/cached lets, invariant-guard loop breaks, and zero-argument memoization. `Op2::Disjoint` checks built-set `(A & B).is_empty()` in one operation without materializing the intersection.',
+          text: "The compiler also avoids building values it only needs to inspect. `(A & B).is_empty()` on built sets is now one operation that never materializes the intersection. `min` and `max` are lazy, set domains are streamed, filtered identity sets are counted directly, guarded maps are narrowed, and zero-argument functions are memoized.",
+        },
+        {
+          kind: 'code',
+          lang: 'terminal',
+          caption: "Check the medium Slush model (9,886,336 distinct states) without the report cache",
+          code: `$ spock check specs/slush.spock --model medium --no-cache`,
         },
         {
           kind: 'p',
-          text: 'On the four homepage models, Spock is fastest on all four on both hosts. On an Apple M4 Pro (12 cores, Metal), Spock is **1.24–1.59× faster** than the fastest other checker, **50–241× faster** than TLC, and **171–487× faster** than Quint. On a Threadripper 2990WX (64 cores, RTX 2080 Ti CUDA), it is **2.43–7.86× faster** than the fastest other checker, **140–529× faster** than TLC, and **193–807× faster** than Quint.',
+          text: "On the four homepage models, Spock had the fastest time on both of our benchmark machines. On an Apple M4 Pro with Metal, it was **1.24–1.59× faster** than the next-fastest checker, 50–241× faster than TLC, and 171–487× faster than Quint. On a Threadripper 2990WX with an RTX 2080 Ti, it was **2.43–7.86× faster** than the next-fastest checker, 140–529× faster than TLC, and 193–807× faster than Quint.",
         },
         {
           kind: 'table',
@@ -130,48 +184,69 @@ $ spock diff Spec.tla Spec.cfg Spec.spock --max-states 100000`,
         },
         {
           kind: 'p',
-          text: 'Comparisons are same-host only, and every tool above ran on its GPU path on both hosts, including warpspec 0.5.0 with `--gpu`. Spock uses a warm compiled-kernel cache with the report store cleared before every launch; cold-cache CUDA launches are slower, as recorded on the benchmarks page. In the earlier-runs group below, warpspec 0.5.0\'s Metal path fails or hangs on four of the five re-measured models (cf1s-folklore-4, boulanger-3, slush-medium, dijkstra-mutex-4), so those four entries ran on CPU; two-phase-10 checked on Metal. Every winning time comes from a completed run that matched the exact state count; see the [benchmarks page](https://spocklang.dev/benchmarks) and [raw timings](https://github.com/leostera/spock/blob/v0.22.0/bench/results/2026-12-31-checkers.json).',
-        },
-        {
-          kind: 'code',
-          lang: 'terminal',
-          caption: 'Try a check with all cores and no cache',
-          code: '$ spock check specs/slush.spock --model medium --workers 20 --no-cache',
+          text: "Compare times within a host only. Each cell is the fastest verified launch and matched the exact state count. Spock ran with `--gpu`, a warm compiled-kernel cache, and its report store cleared before every launch; cold-cache CUDA launches are slower. Other checkers used all cores, and their GPU path where they had a usable one; ttla fell back to CPU on these models. The timings come from a 0.22.0 development build (`ff76c531`). The [benchmarks page](https://spocklang.dev/benchmarks) has the full matrix, and the [raw timings](https://github.com/leostera/spock/blob/v0.22.0/bench/results/2026-12-31-checkers.json) include versions and commands.",
         },
       ],
     },
     {
       id: 'gpu',
-      heading: 'Use the GPU on Linux',
+      heading: "Check on NVIDIA GPUs with the Linux release builds",
       blocks: [
         {
           kind: 'p',
-          text: 'Release archives now include CUDA-capable GNU Linux builds alongside the portable musl builds. On Linux, `install.sh` accepts `SPOCK_CUDA=1` for a verified CUDA build, and `spock upgrade` keeps the installed Linux ABI and verifies the staged version. The installer also warns when another `spock` earlier on `PATH` is masking the CUDA build.',
-        },
-        {
-          kind: 'p',
-          text: 'On CUDA, Spock records exact graphs, checks temporal properties on device, and runs product reachability and fair SCC decomposition on the GPU. A supervised resident CUDA worker and a thread-bound check session keep the GPU warm between checks. GPU checking is opt-in with `--gpu` (or `[check].gpu = true` in `spock.toml`); CPU remains the default for `spock check`. When GPU checking is opted in through config, a 50 ms CPU-before-GPU probe keeps small models on CPU; explicit `--gpu` still exercises the GPU.',
+          text: "Linux releases now include CUDA-capable GNU builds alongside the portable musl ones. Set `SPOCK_CUDA=1` when you install to get a verified CUDA build; `spock upgrade` then stays on the same Linux ABI and verifies the new version before switching. If another `spock` earlier on your `PATH` hides the CUDA build, the installer warns you.",
         },
         {
           kind: 'code',
           lang: 'terminal',
-          caption: 'Install the CUDA build on Linux',
-          code: '$ curl -fsSL https://spocklang.dev/install.sh | SPOCK_CUDA=1 sh',
+          caption: "Install the CUDA build, then check a model on the GPU",
+          code: `$ curl -fsSL https://spocklang.dev/install.sh | SPOCK_CUDA=1 sh
+$ spock check specs/two_phase.spock --gpu`,
+        },
+        {
+          kind: 'p',
+          text: "Liveness runs there too: Spock records the exact graph, checks temporal properties, and does product reachability and fair SCC decomposition on the device. A supervised CUDA worker stays resident between checks, so later runs reuse a warm GPU session.",
+        },
+        {
+          kind: 'p',
+          text: "`spock check` still uses the CPU by default. Pass `--gpu` for a single run, or set `[check].gpu = true` in `spock.toml` for a project. With the config setting, Spock tries the CPU for 50 ms first, so small models finish without paying for a GPU launch; an explicit `--gpu` always goes to the GPU.",
         },
       ],
     },
     {
       id: 'more',
-      heading: 'A few more things to try',
+      heading: 'Fixes, guides, and proofs',
       blocks: [
         {
           kind: 'bullets',
           items: [
-            '**Types and proofs.** Ambiguous trait implementation specialization, record indexing by a variant that names its fields, `Cardinality` and `Len` typing, and strong-fairness projection evaluation are fixed. `spock prove` now handles quantified cvc5 witnesses, fresher quantifier/lambda binders, checked rational constants, conflicting extensional reads/calls, and reports truncated witnesses by search depth.',
-            '**Engine and traces.** Restored the fold depth limit and `match` exhaustiveness validation; preserved overflow and error order in recursive set folds, ghost dependencies for fallible indexed updates, and simultaneous assignment in tail-call loops; fixed partial-spawn/GrowGate deadlocks and retired-table reclamation; fixed trace logger/action/field merging and malformed DST control replies.',
-            '**Progressive guides.** Install, syntax, TLA+/Quint migration, daemon upkeep, bug hunting, and semantic diff guides are served as Markdown at `spocklang.dev/*.md`. User guides now live in `sites/spocklang.dev/content/`, papers in `docs/papers/`, and the coding-agent skill in `skills/spock/SKILL.md`.',
-            '**Formal scope.** The Lean development now covers finite collection domains and powerset masks, sequential breadth-first sleep sets, Store quiescent-barrier reclamation safety, parallel `explore_graph` determinism and error ordering, and migration-cache soundness. `formal/TypedTLA/PROOF_SCOPE.md` states exactly what is proved about the verifier specifications and models.',
+            '*Types and proofs:* ambiguous trait implementation specialization, record indexing by a variant that names its fields, `Cardinality` and `Len` typing, and strong-fairness projection evaluation are fixed. `spock prove` now handles quantified cvc5 witnesses, fresher quantifier/lambda binders, checked rational constants, conflicting extensional reads/calls, and reports truncated witnesses by search depth.',
+            '*Engine and traces:* restored the fold depth limit and `match` exhaustiveness validation; preserved overflow and error order in recursive set folds, ghost dependencies for fallible indexed updates, and simultaneous assignment in tail-call loops; fixed partial-spawn/GrowGate deadlocks and retired-table reclamation; fixed trace logger/action/field merging and malformed DST control replies.',
+            '*Progressive guides:* install, syntax, TLA+/Quint migration, daemon upkeep, bug hunting, and semantic diff guides are served as Markdown at `spocklang.dev/*.md`. User guides now live in `sites/spocklang.dev/content/`, papers in `docs/papers/`, and the coding-agent skill in `skills/spock/SKILL.md`.',
+            '*Formal scope:* the Lean development now covers finite collection domains and powerset masks, sequential breadth-first sleep sets, Store quiescent-barrier reclamation safety, parallel `explore_graph` determinism and error ordering, and migration-cache soundness. `formal/TypedTLA/PROOF_SCOPE.md` states exactly what is proved about the verifier specifications and models.',
           ],
+        },
+      ],
+    },
+    {
+      id: 'upgrading',
+      heading: "Upgrading to 0.22.0",
+      blocks: [
+        {
+          kind: 'p',
+          text: "From 0.19 or later, `spock upgrade` is all you need. The shell installer, Cargo, and npm work as before:",
+        },
+        {
+          kind: 'code',
+          lang: 'terminal',
+          caption: "Upgrade in place, or install with Cargo or npm",
+          code: `$ spock upgrade
+
+# Cargo
+$ cargo install --locked spock-cli --version 0.22.0
+
+# npm
+$ npm install -D spock-cli@0.22.0`,
         },
       ],
     },
@@ -185,7 +260,7 @@ $ spock diff Spec.tla Spec.cfg Spec.spock --max-states 100000`,
         },
         {
           kind: 'p',
-          text: 'If you find a spec that migrates differently, or a diff verdict that looks wrong, open an issue with the smallest reproducer you can share. Happy bug hunting!',
+          text: 'If you find a spec that migrates differently, or a diff verdict that looks wrong, open an issue with the smallest reproducer you can share.',
         },
       ],
     },
