@@ -102,3 +102,33 @@ fn actual_choices_and_cardinality_still_demand_enumeration() {
         }
     }
 }
+
+#[test]
+fn shared_named_union_in_sequence_invariant_keeps_its_type() {
+    let src = r#"---- MODULE SharedSeq ----
+EXTENDS Integers, Sequences
+VARIABLE msgs, chan
+Messages ==
+    [type: {"a"}, ts: Nat]
+    \cup
+    [type: {"b"}, ts: Nat]
+Init == /\ msgs = << >>
+        /\ chan = << >>
+Next == UNCHANGED <<msgs, chan>>
+TypeOK ==
+    /\ msgs \in Seq(Messages)
+    /\ chan \in Seq(Messages)
+===="#;
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT TypeOK\nCHECK_DEADLOCK FALSE\n";
+    for optimize in [true, false] {
+        let opts = MigrateOptions { optimize, ..Default::default() };
+        let out = migrate_str(src, Some(cfg), &opts).unwrap();
+        assert!(out.typecheck_errors.is_empty(), "{}\n{out:?}", out.code);
+        assert!(out.code.contains("chan: Seq<Messages>"), "{}", out.code);
+        assert!(!out.code.contains("type Chan"), "{}", out.code);
+        let p = spock_types::load("shared_seq.spock", &out.code, None).unwrap();
+        let report = check(&p, &Options { workers: 1, ..Options::exact() });
+        assert!(report.unchecked.is_empty(), "{report:?}");
+        assert_eq!(report.outcome, Outcome::Ok, "{}", out.code);
+    }
+}

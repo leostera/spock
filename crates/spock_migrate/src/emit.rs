@@ -19243,7 +19243,7 @@ fn needs_sequence(e: &Expr, name: &str, env: &TypeEnv) -> bool {
     found
 }
 
-pub(super) fn visit_expr_children(expr: &Expr, f: &mut impl FnMut(&Expr)) {
+pub(crate) fn visit_expr_children(expr: &Expr, f: &mut impl FnMut(&Expr)) {
     match &expr.kind {
         ExprKind::Bool(_)
         | ExprKind::Int(_)
