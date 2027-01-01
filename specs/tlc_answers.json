@@ -1,6 +1,6 @@
 {
   "tlc": "TLC2 Version 2026.12.11.005309 (rev: 6926ea7)",
-  "examples": "efba04f0a2b0bafea3959d7564c0a3d4019b1cea",
+  "examples": "edebd2a47f09eb49e8c5a2fe6ea02259bed252f2",
   "answers": [
     {
       "spock": "specs/die_hard.spock",
@@ -347,8 +347,8 @@
         "kind": "ok",
         "name": null,
         "message": null,
-        "distinct": 2057174,
-        "generated": 22438432,
+        "distinct": 2620786,
+        "generated": 28134008,
         "depth": 25,
         "trace": null,
         "unchecked": []

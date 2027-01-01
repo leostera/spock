@@ -58,9 +58,7 @@ impl State {
     }
 
     // A process turns Byzantine, and the proposal it was about to make counts as a faulty
-    // one. For a V1 process TLA+ sets nSnt0F' to nSnt1F + 1 where it means nSnt1F', so the
-    // step needs nSnt0F = nSnt1F + 1 and leaves nSnt1F free. The port keeps that guard and
-    // nSnt1F. With F = 1 the guard never holds.
+    // one. A V1 process adds one to nSnt1F, as tlaplus/Examples #260 fixed the counter.
     action faulty(self, i: Proc) -> State {
         require self.n_faulty < F && self.pc[i] != Byz;
         let next = Self {
@@ -73,9 +71,9 @@ impl State {
                 ..next,
                 n_snt0f: self.n_snt0f + 1,
             },
-            V1 => {
-                require self.n_snt0f == self.n_snt1f + 1;
-                next
+            V1 => Self {
+                ..next,
+                n_snt1f: self.n_snt1f + 1,
             },
             _ => next,
         }
