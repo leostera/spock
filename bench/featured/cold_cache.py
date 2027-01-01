@@ -75,6 +75,38 @@ def cell(samples, case, count, label):
     return [round(s, 6) for s in chosen]
 
 
+def load_first_launch(path, label, gate):
+    """Return (meta, [wall_s, ...]) for a first-launch run with no GPU worker.
+
+    Each trial kills the worker and launches cold, so the first launch pays the one-time
+    worker start. The trials are kept so the cell is the same statistic as every other
+    cell (the fastest of the last `--samples` trials).
+    """
+    meta = None
+    trials = []
+    for line in Path(path).read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        record = json.loads(line)
+        if "meta" in record:
+            if meta is not None:
+                sys.exit(f"{label}: {path} has more than one meta line")
+            meta = record["meta"]
+        elif record.get("kind") == "first_launch_no_worker":
+            if record.get("rc", 0) != 0:
+                sys.exit(f"{label}: {path} trial {record.get('trial')} exited {record.get('rc')}")
+            load = max(record.get("load_before", 0.0), record.get("load_after", 0.0))
+            if load > gate:
+                sys.exit(f"{label}: {path} trial {record.get('trial')} ran at load {load} above the {gate} gate")
+            trials.append(record["wall_s"])
+    if meta is None:
+        sys.exit(f"{label}: {path} has no meta line")
+    if not trials:
+        sys.exit(f"{label}: {path} has no first_launch_no_worker trials")
+    return meta, trials
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cold", action="append", default=[], metavar="PLATFORM=FILE")
@@ -90,12 +122,19 @@ def main():
         "--first-launch",
         action="append",
         default=[],
-        metavar="PLATFORM=SECONDS",
-        help="wall time of the very first launch with no GPU worker running (it starts one)",
+        metavar="PLATFORM=FILE",
+        help="raw JSONL of a launch with no GPU worker running (it starts one); the cell is the fastest trial",
     )
     ap.add_argument("--samples", type=int, default=3, help="timed launches per cell (a warmup is dropped)")
     ap.add_argument("--gate", type=float, default=4.0, help="refuse a run above this 1-minute load average")
     ap.add_argument("--spock-version", required=True)
+    ap.add_argument(
+        "--platform-version",
+        action="append",
+        default=[],
+        metavar="PLATFORM=VERSION",
+        help="version of the binary measured on one host, when the hosts ran different builds",
+    )
     ap.add_argument(
         "--commit",
         action="append",
@@ -132,12 +171,12 @@ def main():
     no_daemon_files = pairs(a.no_daemon, "no-daemon")
     if no_daemon_files and not set(no_daemon_files) <= set(cold_files):
         sys.exit("--no-daemon needs the same platform as --cold")
-    first_launch = {}
-    for item in a.first_launch:
-        platform, _, value = item.partition("=")
-        if platform not in PLATFORM_LABELS or not value:
-            sys.exit("--first-launch needs PLATFORM=SECONDS")
-        first_launch[platform] = round(float(value), 3)
+    first_launch_files = pairs(a.first_launch, "first-launch")
+    if first_launch_files and not set(first_launch_files) <= set(cold_files):
+        sys.exit("--first-launch needs the same platform as --cold")
+    platform_versions = pairs(a.platform_version, "platform-version")
+    if platform_versions and not set(platform_versions) <= set(cold_files):
+        sys.exit("--platform-version needs the same platform as --cold")
 
     platforms = {}
     for platform, cold_path in cold_files.items():
@@ -183,8 +222,18 @@ def main():
                 chosen = cell(nod.get(case, []), case, a.samples, f"{label} no-daemon")
                 platform_block["no_daemon_samples_s"][case] = chosen
                 platform_block["no_daemon_s"][case] = min(chosen)
-        if platform in first_launch:
-            platform_block["first_launch_s"] = first_launch[platform]
+        if platform in first_launch_files:
+            fl_meta, fl_trials = load_first_launch(first_launch_files[platform], f"{label} first launch", a.gate)
+            if fl_meta["spock_sha256_16"] != cold_meta["spock_sha256_16"]:
+                sys.exit(f"{label}: cold is {cold_meta['spock_sha256_16']} but first-launch is "
+                         f"{fl_meta['spock_sha256_16']}; they must be the same binary")
+            chosen = fl_trials[-a.samples:]
+            if len(chosen) != a.samples:
+                sys.exit(f"{label} first launch: {len(chosen)} trials, need {a.samples}")
+            platform_block["first_launch_samples_s"] = [round(s, 6) for s in chosen]
+            platform_block["first_launch_s"] = min(round(s, 6) for s in chosen)
+        if platform in platform_versions:
+            platform_block["spock_version"] = platform_versions[platform]
         platforms[platform] = platform_block
     versions = {}
     if a.versions:

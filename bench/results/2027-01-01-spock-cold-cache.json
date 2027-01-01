@@ -3,7 +3,7 @@
   "timeout_s": 120,
   "method": "Cold: a fresh SPOCK_CACHE_DIR per launch, no warmup and no --no-cache, so the PTX or Metal kernel compiles and the report store is empty (a first-time user). Warm: the compiled-kernel cache is kept and only the report store is cleared per launch. Each host was gated on a 1-minute load average below 4.0; the fastest of 3 launches is shown and all samples are kept.",
   "versions": {
-    "spock": "0.22.0-dev (4b62360b)",
+    "spock": "0.22.0 (6cf58e0a)",
     "sTLA+": "1.47.0",
     "warpspec": "0.5.0",
     "manyan": "0.39.0",
@@ -78,6 +78,7 @@
         ]
       },
       "commit": "ff76c531",
+      "spock_version": "0.22.0-dev (ff76c531)",
       "fastest_other": {
         "two_phase_9": {
           "tool": "warpspec",
@@ -102,95 +103,101 @@
       "host": "starbase2",
       "os": "Linux 7.0.0-43-generic",
       "workers": "64",
-      "spock_sha256_16": "0b6347d246eb6d6b",
+      "spock_sha256_16": "a35a6e7230a34329",
       "cold_s": {
-        "two_phase_9": 0.319289,
-        "tcommit_14": 0.344369,
-        "readers_writers_4": 0.356415,
-        "ewd426_7": 0.368472
+        "two_phase_9": 0.305251,
+        "tcommit_14": 0.330364,
+        "readers_writers_4": 0.337854,
+        "ewd426_7": 0.371169
       },
       "warm_s": {
-        "two_phase_9": 0.082809,
-        "tcommit_14": 0.054716,
-        "readers_writers_4": 0.045991,
-        "ewd426_7": 0.164757
+        "two_phase_9": 0.084356,
+        "tcommit_14": 0.047461,
+        "readers_writers_4": 0.037926,
+        "ewd426_7": 0.183539
       },
       "cold_resident_worker": true,
       "warm_resident_worker": true,
       "cold_samples_s": {
         "two_phase_9": [
-          0.371169,
-          0.319289,
-          0.330669
+          0.354721,
+          0.305251,
+          0.317037
         ],
         "tcommit_14": [
-          0.366936,
-          0.372039,
-          0.344369
+          0.352307,
+          0.348606,
+          0.330364
         ],
         "readers_writers_4": [
-          0.359663,
-          0.356415,
-          0.359403
+          0.337854,
+          0.3473,
+          0.348243
         ],
         "ewd426_7": [
-          0.394506,
-          0.395814,
-          0.368472
+          0.397859,
+          0.371169,
+          0.381343
         ]
       },
       "warm_samples_s": {
         "two_phase_9": [
-          0.082809,
-          0.117612,
-          0.101324
+          0.102634,
+          0.0846,
+          0.084356
         ],
         "tcommit_14": [
-          0.054716,
-          0.076653,
-          0.07499
+          0.062332,
+          0.04884,
+          0.047461
         ],
         "readers_writers_4": [
-          0.070354,
-          0.045991,
-          0.064805
+          0.042237,
+          0.041266,
+          0.037926
         ],
         "ewd426_7": [
-          0.182941,
-          0.164757,
-          0.175471
+          0.194082,
+          0.183539,
+          0.192696
         ]
       },
-      "commit": "4b62360b",
+      "commit": "6cf58e0a",
       "no_daemon_s": {
-        "two_phase_9": 0.43305,
-        "tcommit_14": 0.435896,
-        "readers_writers_4": 0.433793,
-        "ewd426_7": 0.667532
+        "two_phase_9": 0.432753,
+        "tcommit_14": 0.454046,
+        "readers_writers_4": 0.447572,
+        "ewd426_7": 0.662603
       },
       "no_daemon_samples_s": {
         "two_phase_9": [
-          0.456247,
-          0.43305,
-          0.505731
+          0.436738,
+          0.432753,
+          0.438105
         ],
         "tcommit_14": [
-          0.450799,
-          0.437161,
-          0.435896
+          0.462612,
+          0.461854,
+          0.454046
         ],
         "readers_writers_4": [
-          0.433793,
-          0.446623,
-          0.449828
+          0.447572,
+          0.453381,
+          0.465888
         ],
         "ewd426_7": [
-          0.667532,
-          0.677692,
-          0.686148
+          0.678691,
+          0.662603,
+          0.672076
         ]
       },
-      "first_launch_s": 0.346,
+      "first_launch_samples_s": [
+        0.434002,
+        0.342176,
+        0.351222
+      ],
+      "first_launch_s": 0.342176,
+      "spock_version": "0.22.0 (6cf58e0a)",
       "fastest_other": {
         "two_phase_9": {
           "tool": "ttla",

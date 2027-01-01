@@ -798,6 +798,57 @@ describe('spocklang.dev worker', () => {
     }
   });
 
+  test('every cold-cache cell is the fastest of its own samples', async () => {
+    // The page says "the fastest of three cold samples is shown", so each cell must be the
+    // minimum of the samples kept beside it — including the first-launch cell, which used to
+    // be a hand-typed number and drifted from the raw trials.
+    const cold = JSON.parse(readFileSync(resolve(import.meta.dir, '../../../bench/results/2027-01-01-spock-cold-cache.json'), 'utf8')) as {
+      versions: { spock: string };
+      platforms: Record<string, {
+        label: string;
+        spock_sha256_16: string;
+        commit?: string;
+        cold_s: Record<string, number>;
+        cold_samples_s: Record<string, number[]>;
+        warm_s: Record<string, number>;
+        warm_samples_s: Record<string, number[]>;
+        no_daemon_s?: Record<string, number>;
+        no_daemon_samples_s?: Record<string, number[]>;
+        first_launch_s?: number;
+        first_launch_samples_s?: number[];
+      }>;
+    };
+    const pairs = [
+      ['cold_s', 'cold_samples_s'],
+      ['warm_s', 'warm_samples_s'],
+      ['no_daemon_s', 'no_daemon_samples_s'],
+    ] as const;
+    for (const [platformId, p] of Object.entries(cold.platforms)) {
+      for (const [cellKey, samplesKey] of pairs) {
+        const cells = p[cellKey];
+        if (!cells) continue;
+        const samples = p[samplesKey]!;
+        for (const [key, secs] of Object.entries(cells)) {
+          const kept = samples[key]!;
+          expect(kept.length).toBe(3);
+          expect(secs).toBe(Math.min(...kept));
+        }
+      }
+      if (p.first_launch_s !== undefined) {
+        const kept = p.first_launch_samples_s;
+        expect(kept).toBeDefined();
+        expect(kept!.length).toBe(3);
+        expect(p.first_launch_s).toBe(Math.min(...kept!));
+      }
+      // The snapshot names the binary it measured, and the commit only when it is known.
+      expect(p.spock_sha256_16).toMatch(/^[0-9a-f]{16}$/);
+      if (p.commit) expect(p.commit).toMatch(/^[0-9a-f]{8}$/);
+      expect(platformId).toBeTruthy();
+    }
+    // The release version is only claimed once the tag exists: an unreleased build says so.
+    expect(cold.versions.spock).toMatch(/^0\.22\.0(-dev)? \([0-9a-f]{8}\)$/);
+  });
+
   test('only complete samples with matching generated and distinct counts can win', () => {
     const counts = { generated: 200, distinct: 90 };
     const time = (seconds: number[]) => verifiedTime({ ...counts, seconds }, counts);

@@ -143,8 +143,10 @@ function renderColdCacheNote(): string {
     warm_s: Record<string, number>;
     no_daemon_s?: Record<string, number>;
     first_launch_s?: number;
+    first_launch_samples_s?: number[];
     cold_resident_worker?: boolean;
     fastest_other?: Record<string, { tool: string; secs: number }>;
+    spock_version?: string;
   };
   const platforms = Object.entries(coldCacheJson.platforms) as [string, ColdPlatform][];
   const cases = Object.keys(platforms[0]?.[1].cold_s ?? {});
@@ -196,6 +198,12 @@ function renderColdCacheNote(): string {
   const residentNote = resident.length
     ? `<br>On ${resident.join(' and ')} the timed cold launches reuse an already-running GPU worker, so the one-time worker start is not in these numbers.`
     : '';
+  // Each host names the build it actually measured: the two hosts can run different builds,
+  // and a development build must never be labelled as the release.
+  const versions = platforms
+    .filter(([, p]) => p.spock_version)
+    .map(([, p]) => `${p.label} ${esc(p.spock_version!)}`);
+  const versionNote = versions.length ? `<br>Builds measured: ${versions.join(', ')}.` : '';
   const noDaemon = platforms.filter(([, p]) => p.no_daemon_s).map(([, p]) => p.label);
   const noDaemonNote = noDaemon.length
     ? ` The "no worker" column is the same cold launch with no GPU worker at all (<code>SPOCK_GPU_DAEMON=0</code>), so every launch compiles and starts from scratch.`
@@ -204,7 +212,7 @@ function renderColdCacheNote(): string {
     .filter(([, p]) => p.first_launch_s !== undefined)
     .map(([, p]) => `${p.label} ${fmtTime(p.first_launch_s!)}`);
   const firstLaunchNote = firstLaunches.length
-    ? `<br>A very first launch on a fresh machine, with no worker running yet, also starts the worker: ${firstLaunches.join(', ')} (worker stopped before each trial, no warmup; one launch of ${firstLaunches.join(' / ')} on an earlier build was measured at 6.7 s with a cold compiler cache, so the worker start is not free on every machine).`
+    ? `<br>A very first launch on a fresh machine, with no worker running yet, also starts the worker: ${firstLaunches.join(', ')}. That cell is the fastest of the trials, the same rule as every other cell; the worker is stopped before each trial and there is no warmup. An earlier build measured one such launch at 6.7 s with an empty compiler cache, so the worker start is not free on every machine.`
     : '';
 
   return `<div class="umatrix-section-head" id="cold-cache">
@@ -212,7 +220,7 @@ function renderColdCacheNote(): string {
       <p>The model checker table above uses a warm compiled-kernel cache with the report store cleared per run.
         A first-time user pays a cold start instead: a fresh cache directory per launch, no warmup, no <code>--no-cache</code>,
         so the PTX or Metal kernel compiles and the report store is empty. Each host was gated on a 1-minute load average below 4.0;
-        the fastest of three cold samples is shown.${residentNote}${noDaemonNote}${firstLaunchNote}${behindNote}
+        the fastest of three cold samples is shown.${versionNote}${residentNote}${noDaemonNote}${firstLaunchNote}${behindNote}
         <a class="inline-link" href="${REPO_BLOB}bench/results/2027-01-01-spock-cold-cache.json">Raw cold timings</a></p>
     </div>
     <div class="umatrix-wrap">

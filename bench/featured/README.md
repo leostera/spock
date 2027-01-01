@@ -107,8 +107,10 @@ host.
 python3 bench/featured/cold_cache.py \
   --cold macos=cold_mac.jsonl --warm macos=warm_mac.jsonl \
   --cold linux=cold_linux.jsonl --warm linux=warm_linux.jsonl \
-  --spock-version '0.22.0-dev (ff76c531)' \
-  --commit macos=ff76c531 --commit linux=103bdc6b \
+  --no-daemon linux=cold_linux_nodaemon.jsonl \
+  --first-launch linux=first_launch_linux.jsonl \
+  --spock-version '0.22.0 (6cf58e0a)' \
+  --commit macos=ff76c531 --commit linux=6cf58e0a \
   --versions bench/results/2026-12-31-checkers.json \
   --checkers bench/results/2026-12-31-checkers.json \
   --out bench/results/2027-01-01-spock-cold-cache.json
@@ -118,6 +120,13 @@ python3 bench/featured/cold_cache.py \
 `--checkers` copies the fastest competing tool per case into `fastest_other`, so the
 page can state with numbers where a cold start is not the fastest time instead of
 leaving that to be spotted across two tables.
+
+`--no-daemon` takes a cold run with `SPOCK_GPU_DAEMON=0`, where no GPU worker is running
+and every launch starts from scratch; it must be the same binary as `--cold` and must
+not have been served by a resident worker. `--first-launch` takes a raw JSONL of a
+launch with no worker running yet (the worker is stopped before each trial), and the
+cell is the fastest of the last three trials, the same rule as every other cell. Both
+files carry a `meta` line with `spock_sha256_16`, so a mismatched binary is refused.
 
 **Compare tools only within one host.** These are same-host comparisons: the two
 machines have different core counts and GPUs, so a time from one row must not be
