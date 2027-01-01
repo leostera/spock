@@ -15,6 +15,7 @@
     "@cloudflare/vite-plugin": "2.0.0-beta.v.17",
     "@types/bun": "latest",
     "cf": "1.0.0-beta.32",
+    "marked": "18.4.5",
     "typescript": "5.9.3",
     "vite": "8.3.8"
   }

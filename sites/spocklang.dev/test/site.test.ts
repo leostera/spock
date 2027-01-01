@@ -64,7 +64,7 @@ describe('spocklang.dev worker', () => {
     expect(html).toContain('warpspec');
     expect(html).toContain('data-bench-replay');
     expect(html).toContain('href="/book"');
-    expect(html).toContain('href="/install.md">install.md</a>');
+    expect(html).toContain('href="/install">Install</a>');
     expect(html).toContain('data-copy="Fetch and follow the instructions at https://spocklang.dev/install.md to set up spock in this project."');
     expect(html).not.toContain('/llms.txt');
     expect(html).toContain('/paper.pdf');
@@ -436,7 +436,7 @@ describe('spocklang.dev worker', () => {
     expect(html.split('<footer')[0]).not.toContain('href="/book"');
     expect(html.split('<footer')[0]).not.toContain('The Little Checker');
     expect(html).toContain('href="/try"');
-    expect(html).toContain('href="/install.md"');
+    expect(html).toContain('href="/install"');
     expect(html).toContain('href="/syntax.md"');
     expect(html).toContain('href="/migrate_from_tla.md"');
     expect(html).toContain('href="/migrate_from_quint.md"');

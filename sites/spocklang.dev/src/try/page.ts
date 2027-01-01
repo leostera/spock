@@ -5,7 +5,7 @@
  * carries as JSON; the first one is already in the editor before any script runs.
  */
 import { esc } from '../html.ts';
-import { topbar } from '../ui.ts';
+import { ASSET_REV, topbar } from '../ui.ts';
 import { EXAMPLES } from './examples.ts';
 
 /** The state limits offered, as `--max-distinct`; the default is the one marked. */
@@ -42,8 +42,9 @@ export function playground(): string {
 <meta property="og:url" content="https://spocklang.dev/try">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="preload" href="/fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/try/play.css">
+<link rel="stylesheet" href="/site.css?v=${ASSET_REV}">
+<script src="/site.js?v=${ASSET_REV}" defer></script>
+<link rel="stylesheet" href="/try/play.css?v=${ASSET_REV}">
 <script type="module" src="/try/play.js"></script>
 <title>spock playground</title>
 </head>

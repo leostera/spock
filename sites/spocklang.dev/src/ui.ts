@@ -10,14 +10,13 @@
  */
 import { esc } from './html.ts';
 import { type CodeLang, highlight } from './highlight.ts';
-import { INSTALL_GUIDE_PATH } from './onboarding.ts';
 import { EXAMPLES_VERSION } from './preview.ts';
 import { paintTerminal } from './sessions.ts';
 
 export const REPO = 'https://github.com/leostera/spock';
 export const LATEST_CHANGELOG_PATH = `/changelog/v${EXAMPLES_VERSION.replace(/\.0$/, '')}`;
 /** Cache-busting revision for /site.css, /site.js, and /changelog-viz.js. */
-const ASSET_REV = '20270101b';
+export const ASSET_REV = '20270101c';
 
 export type NavSection =
   | 'home'
@@ -216,7 +215,8 @@ export function topbar(active: NavSection | 'try'): string {
       <img class="mark-sm" src="/spock.svg" width="28" height="28" alt="">
       <span>spock</span>
     </a>
-    <nav class="topnav" aria-label="Primary">
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="primary-nav" hidden>Menu</button>
+    <nav class="topnav" id="primary-nav" aria-label="Primary">
       ${links}
       <a class="topnav-github" href="${REPO}" aria-label="spock on GitHub" title="spock on GitHub"><img src="/github.svg" width="20" height="20" alt=""></a>
     </nav>
@@ -243,7 +243,7 @@ export function siteFooter(): string {
       <a href="/paper.pdf">Paper</a>
       <a href="/typed-tla.pdf">Typed TLA</a>
       <a href="/try">Playground</a>
-      <a href="${INSTALL_GUIDE_PATH}">install.md</a>
+      <a href="/install">Install</a>
     </p>
   </div>
 </footer>`;

@@ -63,6 +63,7 @@ function onboardBlock(): string {
           <span>Onboard your agent</span>
           <span class="marks" aria-hidden="true">${marks}</span>
         </button>
+        <a class="guide-link" href="/install">Install Spock →</a>
       </div>
     </div>`;
 }

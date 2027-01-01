@@ -1,3 +1,36 @@
+// Leave the links in flow until the mobile disclosure is ready (including without JS).
+function initNavigation() {
+  const toggle = document.querySelector('.nav-toggle');
+  if (!toggle) return;
+  const nav = document.getElementById(toggle.getAttribute('aria-controls'));
+  const mobile = matchMedia('(max-width: 720px)');
+  const expanded = () => toggle.getAttribute('aria-expanded') === 'true';
+  const close = () => toggle.setAttribute('aria-expanded', 'false');
+  const update = () => {
+    const focusInNav = nav.contains(document.activeElement);
+    const focusOnToggle = document.activeElement === toggle;
+    toggle.hidden = !mobile.matches;
+    close();
+    if (mobile.matches && focusInNav) toggle.focus();
+    if (!mobile.matches && focusOnToggle) nav.querySelector('a').focus();
+  };
+  toggle.addEventListener('click', () => toggle.setAttribute('aria-expanded', String(!expanded())));
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && expanded()) {
+      close();
+      toggle.focus();
+    }
+  });
+  const closeOutside = (event) => {
+    if (expanded() && !toggle.contains(event.target) && !nav.contains(event.target)) close();
+  };
+  document.addEventListener('click', closeOutside);
+  document.addEventListener('focusin', closeOutside);
+  mobile.addEventListener('change', update);
+  update();
+}
+initNavigation();
+
 // Shared live toast for all copy buttons on the landing page.
 const liveToast = document.querySelector('.live-toast');
 let toastTimer;
@@ -31,19 +64,12 @@ for (const button of document.querySelectorAll('[data-copy]')) {
   });
 }
 
-// Wall-clock replay animation for the hero benchmark chart:
-// Runs exact 1:1 real time for the first 4 seconds (so fast checkers finish in real time),
-// then smoothly accelerates any remaining long-running checkers over 2 more seconds (6 s total)
-// while showing the live time-warp multiplier.
+// Wall-clock replay for the hero benchmark dot plot: each tool's line runs along the log axis
+// until it reaches that tool's measured time. The first 4 seconds are exact real time, then any
+// remaining work is accelerated over 2 more seconds (6 s total) with the multiplier shown.
+// The dots and measured times never change, so the chart reads the same mid-replay.
 // Uses SVG presentation attributes (setAttribute) only — 100% strict CSP style-src 'self' compliant.
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-const fmtTime = (secs) =>
-  secs < 1
-    ? Math.round(secs * 1000) + ' ms'
-    : secs >= 100
-      ? Math.round(secs).toLocaleString('en-US') + ' s'
-      : secs.toFixed(secs < 10 ? 2 : 1) + ' s';
-
 const HERO_REALTIME_SECS = 4.0;
 const HERO_WARP_SECS = 2.0;
 
@@ -71,21 +97,15 @@ function replayPanel(panel) {
   const prev = activeFrames.get(panel);
   if (prev) cancelAnimationFrame(prev);
 
-  const rows = [...panel.querySelectorAll('[data-bench-row]')].flatMap((row) => {
-    const secs = Number(row.dataset.secs);
-    const rect = row.querySelector('[data-bar-rect]');
-    const targetW = Number(rect?.dataset.targetW);
-    const val = row.querySelector('[data-bar-val]');
-    if (!rect || !val) return [];
-    if (!Number.isFinite(secs) || secs <= 0 || !Number.isFinite(targetW) || targetW <= 0) {
-      val.textContent = 'no run';
-      rect.setAttribute('width', '0');
-      row.classList.remove('is-done');
-      return [];
-    }
-    return [{ row, secs, rect, targetW, val, badge: row.querySelector('[data-bar-badge]') }];
-  });
-  if (rows.length === 0) return;
+  const chart = panel.closest('[data-hero-chart]');
+  const logMin = Number(chart?.dataset.logMin);
+  const logMax = Number(chart?.dataset.logMax);
+  const rows = [...panel.querySelectorAll('[data-bench-row]')].map((row) => ({
+    row,
+    secs: Number(row.dataset.secs),
+    run: row.querySelector('[data-bar-run]'),
+  }));
+  if (rows.length === 0 || !(logMax > logMin)) return;
 
   const warpPill = panel.querySelector('[data-bench-warp]');
   const totalSecs = Math.max(...rows.map((r) => r.secs));
@@ -102,15 +122,10 @@ function replayPanel(panel) {
   };
 
   const renderAt = (elapsedSecs) => {
-    for (const { row, secs, rect, targetW, val, badge } of rows) {
-      const p = Math.min(1, elapsedSecs / secs);
-      const curW = p <= 0 ? 0 : Math.max(6, targetW * p);
-      rect.setAttribute('width', curW.toFixed(1));
-      val.textContent = fmtTime(Math.min(secs, elapsedSecs));
-      row.classList.toggle('is-done', p >= 1);
-      if (badge) {
-        badge.classList.toggle('is-pending', p < 1);
-      }
+    for (const { row, secs, run } of rows) {
+      const reached = Math.log10(Math.max(Math.min(secs, elapsedSecs), 10 ** logMin));
+      run.setAttribute('x2', (((reached - logMin) / (logMax - logMin)) * 100).toFixed(2) + '%');
+      row.classList.toggle('is-done', elapsedSecs >= secs);
     }
   };
 
@@ -122,7 +137,7 @@ function replayPanel(panel) {
 
   const start = performance.now();
   const tick = (now) => {
-    if (panel.hidden) {
+    if (panel.closest('[hidden]')) {
       setWarp(1, true);
       activeFrames.delete(panel);
       return;

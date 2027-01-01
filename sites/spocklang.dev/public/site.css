@@ -175,13 +175,23 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
   font-weight: 500;
   color: var(--ink-2);
 }
-.topnav a { text-decoration: none; transition: color 0.14s ease; }
+.wordmark, .topnav a, .nav-toggle { min-height: 44px; }
+.topnav a { display: inline-flex; align-items: center; text-decoration: none; transition: color 0.14s ease; }
+.nav-toggle {
+  padding: 0 14px;
+  font: 600 14px var(--font-sans);
+  color: var(--ink);
+  border: 1px solid var(--hair-strong);
+  background: var(--surface);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.nav-toggle[aria-expanded='true'] { background: var(--surface-tint); }
+.topbar :focus-visible, .hero-chart button:focus-visible { outline: 2px solid var(--teal); outline-offset: -3px; }
 .topnav a:hover { color: var(--ink); }
 .topnav-github {
-  display: inline-grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
+  justify-content: center;
+  width: 44px;
   border-radius: 8px;
 }
 .topnav-github:hover { background: var(--surface-tint); color: var(--ink); }
@@ -234,11 +244,43 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
   font-size: 0.89em;
 }
 
+.install-guide {
+  max-width: 800px;
+  padding-block: 36px 72px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.install-guide a { color: var(--teal); text-underline-offset: 3px; }
+.install-guide h1, .install-guide h2, .install-guide h3 { font-family: var(--font-display); line-height: 1.15; }
+.install-guide h1 { margin: 12px 0; font-size: clamp(36px, 6vw, 54px); }
+.install-guide h2 { margin: 36px 0 12px; }
+.install-guide code { font-size: 0.9em; }
+.install-guide pre, .install-guide blockquote {
+  margin: 16px 0;
+  padding: 12px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--hair-strong);
+  background: var(--surface-tint);
+}
+.install-guide pre { white-space: pre-wrap; }
+.install-guide blockquote { border-left: 3px solid var(--teal); }
+.install-guide ul, .install-guide ol { padding-left: 1.3em; }
+.install-guide li + li { margin-top: 8px; }
+.install-guide table { width: 100%; border-collapse: collapse; font-size: 0.94em; }
+.install-guide th, .install-guide td {
+  padding: 8px;
+  vertical-align: top;
+  text-align: left;
+  border-bottom: 1px solid var(--hair-strong);
+}
+.install-guide th:first-child { width: 30%; }
+
 .install-block {
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
+.hero-actions .guide-link { display: inline-flex; align-items: center; min-height: 44px; margin: 0; }
 .hero-actions {
   display: flex;
   flex-wrap: wrap;
@@ -297,6 +339,7 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
   border-bottom: 1px solid var(--hair-strong);
   background: color-mix(in srgb, var(--surface-tint) 50%, var(--surface));
 }
+.hero-platform-btn, .hero-chart-tab, .hero-replay-btn { min-height: 44px; }
 .hero-platform-btn {
   padding: 4px 10px;
   border: 1px solid var(--hair-strong);
@@ -338,6 +381,7 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
 }
 .hero-chart-panels { display: grid; }
 .hero-chart-body {
+  min-width: 0;
   grid-area: 1 / 1;
   display: flex;
   flex-direction: column;
@@ -350,7 +394,7 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 16px;
+  margin-bottom: 28px; /* Reserve the warp indicator without moving the measured rows. */
 }
 .hero-chart-head h2 {
   text-wrap: balance;
@@ -363,12 +407,16 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
 }
 .hero-chart-head p { margin: 0; font-size: 12px; color: var(--ink-3); }
 .hero-chart-controls {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   flex: none;
 }
 .hero-warp-pill {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
   padding: 4px 8px;
   border-radius: 999px;
   background: var(--teal-soft);
@@ -440,15 +488,13 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
   position: relative;
   height: 22px;
 }
-.bench-bar-svg {
-  display: block;
-  width: 100%;
-  height: 22px;
-}
-.bench-track-bg { fill: var(--bar-track); }
-.bench-fill.is-spock { fill: var(--teal); }
-.bench-fill.is-gpu { fill: var(--accent-fill); }
-.bench-fill.is-other { fill: var(--bar-other); }
+.hero-dot-plot, .hero-axis { display: block; overflow: visible; }
+.hero-grid-line { stroke: var(--hair-strong); }
+.hero-dot { fill: currentColor; }
+.hero-run { stroke: currentColor; stroke-width: 3; opacity: 0.55; }
+.hero-dot-plot .is-spock { color: var(--teal); }
+.hero-dot-plot .is-gpu { color: var(--accent-fill); }
+.hero-dot-plot .is-other { color: var(--ink-3); }
 .hero-bar-val {
   display: inline-flex;
   align-items: baseline;
@@ -472,23 +518,29 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
   color: var(--teal);
   transition: opacity 0.16s ease;
 }
-.hero-speedup.is-pending { opacity: 0; }
 .hero-axis-row {
+  container-type: inline-size;
   display: grid;
   grid-template-columns: 108px minmax(0, 1fr) 92px;
   align-items: start;
   gap: 10px;
   margin-top: 10px;
 }
-.bench-axis-ticks {
-  display: flex;
-  justify-content: space-between;
+.hero-axis {
   border-top: 1px solid var(--hair-strong);
-  padding-top: 5px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-3);
+  font: 11px var(--font-mono);
+  fill: var(--ink-2);
+}
+/* Short tracks keep every gridline but only label alternate decades. */
+@container (max-width: 460px) {
+  .hero-axis text:nth-child(even):not(:last-child) { display: none; }
+  .hero-axis { font-size: 10px; }
+}
+.hero-axis-caption {
+  margin: 2px 0 0;
+  color: var(--ink-2);
+  font-size: 12px;
+  text-align: center;
 }
 .hero-chart-foot {
   display: flex;
@@ -1344,6 +1396,8 @@ a.ui-version:hover {
   margin-top: 12px;
 }
 .cmp-verdict-box {
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: 18px 20px;
   border-radius: var(--radius);
   border: 1px solid var(--border);
@@ -1878,7 +1932,7 @@ body:not(.play) > main {
   display: flex;
   flex-direction: column;
   gap: clamp(48px, 6.5vw, 88px);
-  padding: clamp(32px, 5vw, 56px) 0 clamp(44px, 6vw, 72px);
+  padding-block: clamp(32px, 5vw, 56px) clamp(44px, 6vw, 72px);
 }
 .feat-section {
   display: grid;
@@ -2325,7 +2379,7 @@ body:not(.play) > main {
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   .works-with-track { animation: none; }
-  .onboard-btn { transition: none; }
+  .onboard-btn, .hero-bar-label .hero-bar-done { transition: none; }
 }
 
 @media (max-width: 1020px) {
@@ -2346,15 +2400,32 @@ body:not(.play) > main {
   .code-pane + .code-pane { border-left: 0; border-top: 1px solid var(--code-border); }
 }
 
+@media (max-width: 840px) {
+  .topnav { gap: 12px; font-size: 13px; }
+}
 @media (max-width: 720px) {
   .topbar-inner { gap: 8px; }
   .wordmark { gap: 6px; font-size: 16px; }
   .mark-sm, .mark-canvas { width: 24px; height: 24px; }
-  .topnav { gap: 8px; }
-  .topnav a { font-size: 12px; }
-  .topnav a[href='/benchmarks'],
-  .topnav a[href='/changelog'] { display: none; }
-  .topnav-github { margin-left: 0; }
+  .topnav {
+    position: absolute;
+    inset: 100% 0 auto;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    max-height: calc(100dvh - 59px);
+    overflow-y: auto;
+    gap: 0 8px;
+    padding: 8px 18px;
+    border-block: 1px solid var(--hair-strong);
+    background: var(--paper);
+    box-shadow: 0 8px 16px #0001;
+    font: 500 15px var(--font-sans);
+  }
+  .nav-toggle[aria-expanded='false'] + .topnav { display: none; }
+  @media (scripting: none) {
+    .topbar-inner { flex-wrap: wrap; }
+    .nav-toggle[hidden] + .topnav { display: grid; position: static; width: 100%; }
+  }
   .paper-row-top { flex-direction: column; gap: 10px; }
   .mobile-side-switch { display: inline-flex; }
   .code-split.mobile-show-left .code-pane-compiled,
@@ -2366,8 +2437,6 @@ body:not(.play) > main {
   .hero-bar-row, .hero-axis-row { grid-template-columns: 94px minmax(0, 1fr) 82px; gap: 8px; }
   .hero-chart-tab { padding-inline: 2px; font-size: clamp(11px, 3.3vw, 13px); }
   .hero-chart-body { padding-inline: 14px; }
-  .hero-chart-controls { position: relative; }
-  .hero-warp-pill { position: absolute; top: calc(100% + 4px); right: 0; }
   .hero-chart-foot { flex-direction: column; align-items: flex-start; gap: 8px; }
   .hero-chart-meta { font-size: 11px; }
 }
@@ -2378,7 +2447,9 @@ body:not(.play) > main {
   .hero-chart-head h2 { font-size: 16px; }
   .hero-chart-tab { font-size: 10.5px; }
   .hero-chart-meta { font-size: 10.5px; }
-  .bench-axis-ticks { font-size: 10px; }
+  .hero-speedup { font-size: 10px; }
+  .onboard-btn { gap: 6px; padding-inline: 10px; font-size: 14px; }
+  .hero-bar-label { gap: 2px; }
 }
 
 /* ── AlloyKit-style Unified Benchmark Matrix (/benchmarks) ──────────────── */
@@ -3268,15 +3339,18 @@ body:not(.play) > main {
   padding: 18px 20px;
 }
 
-.guide-terminal .chrome {
-  position: relative;
+.guide-terminal .chrome { height: 46px; }
+.guide-terminal .chrome span {
+  margin-right: 0;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .term-replay {
-  position: absolute;
-  right: 12px;
-  top: 50%;
-  transform: translateY(-50%);
+  min-height: 44px;
+  flex: none;
   padding: 3px 9px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.14);

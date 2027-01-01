@@ -211,7 +211,7 @@ $ npm install -D spock-cli@0.18.0`,
           kind: 'links',
           items: [
             { label: 'Explore the interactive /benchmarks matrix', href: '/benchmarks' },
-            { label: 'Read the full install & workflow guide', href: '/install.md' },
+            { label: 'Read the full install & workflow guide', href: '/install' },
             { label: 'Browse v0.18.0 on GitHub', href: 'https://github.com/leostera/spock/releases/tag/v0.18.0' },
           ],
         },

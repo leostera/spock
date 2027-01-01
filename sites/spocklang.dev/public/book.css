@@ -93,6 +93,26 @@ code {
   color: var(--paper);
 }
 
+/* Keep the draft marker out of the text column when there is no outer margin. */
+@media (max-width: 1040px) {
+  .draft-ribbon {
+    position: static;
+    width: auto;
+    height: auto;
+    padding: 12px 20px 0;
+    text-align: right;
+    line-height: 1;
+  }
+  .draft-ribbon span {
+    position: static;
+    padding: 4px 8px;
+    display: inline-block;
+    width: auto;
+    transform: none;
+    border-radius: 4px;
+  }
+}
+
 /* Centered e-reader page */
 .book {
   margin: 0 auto;

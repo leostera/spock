@@ -14,61 +14,71 @@ const fmtTime = (secs: number): string => {
   return `${secs.toFixed(secs < 10 ? 2 : 1)} s`;
 };
 
-function buildNiceAxis(rawMax: number): { axisMax: number; ticks: number[] } {
-  const target = rawMax * 1.1;
-  const roughStep = target / 3;
-  const pow = 10 ** Math.floor(Math.log10(Math.max(roughStep, 1e-6)));
-  const candidates = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map((m) => m * pow);
-  const step = candidates.find((c) => c >= roughStep) ?? 10 * pow;
-  const count = Math.max(3, Math.ceil(target / step));
-  const axisMax = step * count;
-  const ticks: number[] = [];
-  for (let i = 0; i <= count; i++) ticks.push(Number((i * step).toFixed(4)));
-  return { axisMax, ticks };
+interface LogAxis {
+  readonly lo: number;
+  readonly hi: number;
 }
 
-function fmtTick(v: number, isLast: boolean): string {
-  const num = Number.isInteger(v)
-    ? v.toLocaleString('en-US')
-    : v.toFixed(1).replace(/\.0$/, '');
-  return isLast ? `${num} s` : num;
+const isTimed = (secs: unknown): secs is number =>
+  typeof secs === 'number' && Number.isFinite(secs) && secs > 0;
+
+/** Whole decades (as powers of ten) covering every measured time in the chart. */
+function logAxis(times: readonly number[]): LogAxis {
+  if (times.length === 0) return { lo: 0, hi: 1 };
+  const lo = Math.floor(Math.log10(Math.min(...times)));
+  return { lo, hi: Math.max(lo + 1, Math.ceil(Math.log10(Math.max(...times)))) };
 }
+
+const axisPercent = (secs: number, { lo, hi }: LogAxis): string =>
+  (((Math.log10(secs) - lo) / (hi - lo)) * 100).toFixed(2);
+
+const fmtDecade = (power: number): string =>
+  power < 0 ? `${Number((10 ** (power + 3)).toPrecision(1))} ms` : `${(10 ** power).toLocaleString('en-US')} s`;
+
+const measuredTimes = (tab: HeroTab): number[] =>
+  tab.bars.flatMap(({ secs }) => (isTimed(secs) ? [secs] : []));
+
+const decades = ({ lo, hi }: LogAxis): number[] => Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
 
 const HERO_PLATFORMS: readonly HeroPlatform[] = MATRIX.heroPlatforms;
-const HERO_TABS: readonly HeroTab[] = HERO_PLATFORMS[0]?.tabs ?? MATRIX.heroTabs;
 
-function heroPanels(tabs: readonly HeroTab[], platformId: string): string {
+function heroPanels(tabs: readonly HeroTab[], platformId: string, axis: LogAxis): string {
+  const gridlines = decades(axis)
+    .map((power) => {
+      const x = axisPercent(10 ** power, axis);
+      return `<line class="hero-grid-line" x1="${x}%" x2="${x}%" y1="0" y2="100%"/>`;
+    })
+    .join('');
+  const axisLabels = decades(axis)
+    .map((power) => {
+      return `<text x="${axisPercent(10 ** power, axis)}%" y="12" text-anchor="middle">${fmtDecade(power)}</text>`;
+    })
+    .join('');
+
   return tabs.map((t, i) => {
     // A timeout or an old null sample has no duration. Keep it out of the scale and the replay.
-    const times = t.bars.flatMap(({ secs }) =>
-      typeof secs === 'number' && Number.isFinite(secs) && secs > 0 ? [secs] : [],
-    );
-    const { axisMax, ticks } = buildNiceAxis(times.length ? Math.max(...times) : 1);
+    const times = measuredTimes(t);
     const fastest = Math.min(...times);
 
     const rows = t.bars
       .map((b) => {
-        if (typeof b.secs !== 'number' || !Number.isFinite(b.secs) || b.secs <= 0) {
+        if (!isTimed(b.secs)) {
           return `<div class="hero-bar-row">
             <div class="hero-bar-label"><span class="hero-bar-done" aria-hidden="true"></span><strong>${esc(b.checker)}</strong></div>
             <span></span><span class="hero-bar-val">${esc(b.status ?? 'no run')}</span>
           </div>`;
         }
-        const w = Math.max(6, (b.secs / axisMax) * 1000);
+        const x = axisPercent(b.secs, axis);
         const showBadge = times.length > 1 && b.secs === fastest;
-        const fillClass =
-          b.kind === 'gpu'
-            ? 'bench-fill is-gpu'
-            : b.kind === 'spock'
-              ? 'bench-fill is-spock'
-              : 'bench-fill is-other';
+        const dotClass = `is-${b.kind}`;
         const rowClass = `hero-bar-row is-done${b.kind !== 'other' ? ' is-ours' : ''}`;
         return `<div class="${rowClass}" data-bench-row data-secs="${b.secs}">
             <div class="hero-bar-label"><span class="hero-bar-done" aria-hidden="true">✓</span><strong>${esc(b.checker)}</strong></div>
             <div class="hero-bar-track">
-              <svg class="bench-bar-svg" viewBox="0 0 1000 22" preserveAspectRatio="none" aria-hidden="true">
-                <rect class="bench-track-bg" x="0" y="0" width="1000" height="22" rx="4"/>
-                <rect class="${fillClass}" data-bar-rect x="0" y="0" width="${w.toFixed(1)}" height="22" rx="4" data-target-w="${w.toFixed(1)}"/>
+              <svg class="hero-dot-plot" width="100%" height="22" aria-hidden="true">
+                ${gridlines}
+                <line class="hero-run ${dotClass}" data-bar-run x1="0" x2="${x}%" y1="11" y2="11"/>
+                <circle class="hero-dot ${dotClass}" cx="${x}%" cy="11" r="6"/>
               </svg>
             </div>
             <span class="hero-bar-val">
@@ -77,10 +87,6 @@ function heroPanels(tabs: readonly HeroTab[], platformId: string): string {
           </div>`;
       })
       .join('\n          ');
-
-    const axisTicks = ticks
-      .map((tick, idx) => `<span>${esc(fmtTick(tick, idx === ticks.length - 1))}</span>`)
-      .join('');
 
     return `<div class="hero-chart-body" role="tabpanel" id="hchart-${platformId}-${t.id}" aria-labelledby="hchart-tab-${platformId}-${t.id}"${i === 0 ? '' : ' hidden'}>
         <div>
@@ -100,20 +106,25 @@ function heroPanels(tabs: readonly HeroTab[], platformId: string): string {
         </div>
         <div class="hero-axis-row" aria-hidden="true">
           <span></span>
-          <div class="bench-axis-ticks">${times.length ? axisTicks : ''}</div>
+          <svg class="hero-axis" width="100%" height="18">${times.length ? axisLabels : ''}</svg>
           <span></span>
         </div>
+        ${times.length ? '<p class="hero-axis-caption">Log scale · each gridline marks a 10× step</p>' : ''}
       </div>`;
   }).join('\n      ');
 }
 
-/** AlloyKit-style shared-scale animated benchmark chart (zero height shift across tabs). */
+/**
+ * Benchmark dot plot on one labelled log scale shared by every tab and platform, so switching
+ * never moves the axis. Measured times stay on screen throughout the replay.
+ */
 export function heroBenchChart(
   input: readonly HeroPlatform[] | readonly HeroTab[] = HERO_PLATFORMS,
 ): string {
   const list: readonly HeroPlatform[] = input.length && 'tabs' in input[0]!
     ? (input as readonly HeroPlatform[])
     : [{ id: 'default', label: 'Default', machine: '', tabs: input as readonly HeroTab[] }];
+  const axis = logAxis(list.flatMap((p) => p.tabs.flatMap(measuredTimes)));
   const platformButtons = list.map(
     (p, i) =>
       `<button type="button" class="hero-platform-btn" role="tab" id="hchart-platform-${p.id}" aria-controls="hchart-platform-panel-${p.id}" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}">${esc(p.label)}</button>`,
@@ -129,18 +140,18 @@ export function heroBenchChart(
         ${tabButtons}
       </div>
       <div class="hero-chart-panels">
-        ${heroPanels(p.tabs, p.id)}
+        ${heroPanels(p.tabs, p.id, axis)}
       </div>
     </div>`;
   }).join('\n      ');
 
-  return `<div class="hero-chart" data-hero-chart>
+  return `<div class="hero-chart" data-hero-chart data-log-min="${axis.lo}" data-log-max="${axis.hi}">
       <div class="hero-platform-switch" role="tablist" aria-label="Benchmark platform">
         ${platformButtons}
       </div>
       ${platformPanels}
       <div class="hero-chart-foot">
-        <span class="hero-chart-meta">Spock v${esc(MATRIX.version)} · Best time per tool · same-host comparison</span>
+        <span class="hero-chart-meta">Measured on Spock v${esc(MATRIX.version)} · Best time per tool · same-host comparison</span>
         <a class="hero-repro-link" href="/benchmarks">All benchmarks →</a>
       </div>
     </div>`;

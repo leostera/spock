@@ -16,6 +16,7 @@ import { featuresPage } from './features.ts';
 import { GUIDES } from './guides.ts';
 import { landing } from './landing.ts';
 import { learnPage } from './learn.ts';
+import { installPage } from './install.ts';
 import { INSTALL_GUIDE_PATH } from './onboarding.ts';
 import { researchPage } from './research.ts';
 import { playground } from './try/page.ts';
@@ -58,6 +59,7 @@ export function handle(request: Request): Response | null {
     '/compare/tla': { body: compareTlaPage, headers: HTML },
     '/compare/quint': { body: compareQuintPage, headers: HTML },
     '/compare/lemmascript': { body: compareLemmaScriptPage, headers: HTML },
+    '/install': { body: installPage, headers: HTML },
     '/learn': { body: learnPage, headers: HTML },
     '/features': { body: featuresPage, headers: HTML },
     '/research': { body: researchPage, headers: HTML },
@@ -69,6 +71,7 @@ export function handle(request: Request): Response | null {
   }
   if (
     pathname === '/try/' ||
+    pathname === '/install/' ||
     pathname === '/learn/' ||
     pathname === '/features/' ||
     pathname === '/research/' ||

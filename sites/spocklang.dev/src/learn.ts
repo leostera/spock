@@ -3,7 +3,6 @@
  * interactive Playground (/try), agent onboarding (/install.md),
  * and deep language comparisons (/compare/tla, /compare/quint, /compare/lemmascript).
  */
-import { INSTALL_GUIDE_PATH } from './onboarding.ts';
 import { EXAMPLES_VERSION } from './preview.ts';
 import { pageHero, pageShell, sectionBand } from './ui.ts';
 
@@ -31,11 +30,11 @@ export function learnPage(): string {
           <span class="cmp-index-cta">Open playground →</span>
         </a>
 
-        <a class="cmp-index-card" href="${INSTALL_GUIDE_PATH}">
+        <a class="cmp-index-card" href="/install">
           <span class="cmp-index-kicker">Coding Agents · Spock ${EXAMPLES_VERSION}</span>
           <h2>Agent onboarding guide</h2>
           <p>Point Claude, Codex, OpenCode, or Pi at <code>install.md</code> (or run <code>spock skill</code>) to set up specs, checks, proofs, and trace conformance.</p>
-          <span class="cmp-index-cta">Read install.md →</span>
+          <span class="cmp-index-cta">Read the install guide →</span>
         </a>
 
         <a class="cmp-index-card" href="/features">

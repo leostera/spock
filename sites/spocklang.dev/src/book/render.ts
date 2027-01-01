@@ -7,7 +7,7 @@
  */
 import { esc } from '../html.ts';
 import { paint } from '../sessions.ts';
-import { topbar } from '../ui.ts';
+import { ASSET_REV, topbar } from '../ui.ts';
 import { CHAPTERS } from './chapters/index.ts';
 import type { Block, Chapter, CodeBlock, QaFrame } from './types.ts';
 
@@ -67,8 +67,9 @@ function shell(opts: {
 <meta property="og:description" content="${esc(opts.description)}">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="preload" href="/fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/site.css">
-<link rel="stylesheet" href="/book.css">
+<link rel="stylesheet" href="/site.css?v=${ASSET_REV}">
+<script src="/site.js?v=${ASSET_REV}" defer></script>
+<link rel="stylesheet" href="/book.css?v=${ASSET_REV}">
 <script src="/book.js" defer></script>
 <title>${esc(opts.title)}</title>
 </head>
@@ -193,7 +194,7 @@ export function bookCover(): string {
 
   <section class="contents" aria-labelledby="contents-heading">
     <p>This draft targets <a href="https://github.com/leostera/spock/tree/v0.22.0">Spock 0.22.0</a>: <code>exists</code> for Boolean questions, the <code>Nat</code> type, rooted imports, <code>fn(...)</code> closures, and <code>spock check</code> and <code>spock prove</code> grading each model against its <code>expect</code>. Run the chapters with the 0.22.0 CLI and matching examples; the <a href="https://github.com/leostera/spock/blob/v0.22.0/docs/migration.md">migration guide</a> lists what changed since 0.13.0.</p>
-    <p>Start a project with <code>spock init</code>, then put models in <code>./spec</code> and run <code>spock</code>. The <a href="/install.md">install guide</a> covers formatting, project defaults, editor support, linting and testing; the <a href="https://github.com/leostera/spock/tree/v0.22.0/plugins">ten test-runner demos</a> show how to check independently observed implementation traces.</p>
+    <p>Start a project with <code>spock init</code>, then put models in <code>./spec</code> and run <code>spock</code>. The <a href="/install">install guide</a> covers formatting, project defaults, editor support, linting and testing; the <a href="https://github.com/leostera/spock/tree/v0.22.0/plugins">ten test-runner demos</a> show how to check independently observed implementation traces.</p>
     <h2 id="contents-heading">Contents</h2>
     <ol class="toc">
       ${rows}

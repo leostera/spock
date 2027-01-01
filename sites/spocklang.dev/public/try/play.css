@@ -86,8 +86,7 @@ body.play {
 .spec .pane-head { background: var(--editor-chrome); }
 .spec .pane-head p { flex: 1; color: var(--ink-3); }
 .spec .pane-head .quiet { flex: none; padding: 4px 9px; font-size: 12.5px; }
-#format { min-height: 30px; }
-@media (pointer: coarse) { #format { min-height: 44px; } }
+.play button, .field select { min-height: 44px; }
 #format-status { max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--ink-2); }
 
 /* The editor: a textarea over the same text painted, with line numbers beside both. */

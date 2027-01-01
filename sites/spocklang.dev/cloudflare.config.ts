@@ -18,6 +18,8 @@ export default defineConfig(({ mode }) => {
         notFoundHandling: 'none',
         runWorkerFirst: [
           '/',
+          '/install',
+          '/install/',
           '/install.md',
           '/syntax.md',
           '/migrate_from_tla.md',

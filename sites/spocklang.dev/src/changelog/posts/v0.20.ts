@@ -301,7 +301,7 @@ $ npm install -D spock-cli@0.20.0`,
         {
           kind: 'links',
           items: [
-            { label: 'Install & workflow guide', href: '/install.md' },
+            { label: 'Install & workflow guide', href: '/install' },
             { label: 'More language features', href: '/features' },
             { label: 'Papers & proofs', href: '/research' },
             { label: 'Full v0.20.0 release', href: 'https://github.com/leostera/spock/releases/tag/v0.20.0' },
