@@ -113,3 +113,31 @@ First == CHOOSE k \in KEYS : TRUE
     assert!(!code.contains("TODO: Struct"), "struct placeholder left:\n{code}");
     assert!(!code.contains("..self.stores"), "record spread on a map:\n{code}");
 }
+
+#[test]
+fn option_containers_unwrap_for_domain_index_len_and_membership() {
+    // A sentinel `None` collapses a state variable to `Option<T>`. Consumers
+    // that operate on the container (DOMAIN, indexing, Len, `\in Seq(S)`)
+    // must see the container, not the option.
+    let spec = r#"---- MODULE D ----
+EXTENDS Naturals, Sequences
+CONSTANT None
+VARIABLES log, segs
+Init == /\ log = None
+        /\ segs = [i \in 1..1 |-> None]
+Next == /\ log' = (IF Cardinality(DOMAIN log) = 0
+                  THEN [i \in 1..1 |-> [v |-> 1]]
+                  ELSE log)
+        /\ segs' = [segs EXCEPT ![1] = (IF Len(segs[1]) = 0 THEN <<1>> ELSE segs[1])]
+        /\ \E id \in DOMAIN log : id > 0
+        /\ \A s \in {segs[1]} : s \in Seq({1})
+===="#;
+    let cfg = "INIT Init\nNEXT Next\nCONSTANT None = None\n";
+    let m = migrate_str(spec, Some(cfg), &MigrateOptions::default())
+        .unwrap_or_else(|err| panic!("migrate failed: {err}"));
+    assert!(m.typecheck_errors.is_empty(), "{:?}\n{}", m.typecheck_errors, m.code);
+    assert!(!m.code.contains("has no method keys"), "{}", m.code);
+    assert!(!m.code.contains("can't be indexed"), "{}", m.code);
+    check_clean(&m.code);
+}
+

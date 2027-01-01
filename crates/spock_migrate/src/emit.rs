@@ -960,12 +960,23 @@ impl<'a> Emitter<'a> {
         }
 
         // 5b. Disjoint sum enums (`MReq \cup Val`, `Floor \cup Elevator`).
+        // A variant's payload struct may have been absorbed into a tagged enum
+        // by the clash pass (e.g. RaftBinding's `DataMsgVal`). Such a variant
+        // has no payload type to name, so drop it; a sum with no live variant
+        // has no members and is dropped too.
         for sd in self.env.sums.values() {
             let variants: Vec<String> = sd
                 .variants
                 .iter()
+                .filter(|(_, ty)| match ty {
+                    Ty::Struct(sn) => self.env.structs.contains_key(sn),
+                    _ => true,
+                })
                 .map(|(ctor, ty)| format!("| {ctor} {{ val: {} }}", ty.render()))
                 .collect();
+            if variants.is_empty() {
+                continue;
+            }
             out.push_str(&format!("type {} = {}\n\n", sd.name, variants.join(" ")));
         }
 
@@ -7901,7 +7912,10 @@ impl<'a> Emitter<'a> {
             && !matches!(exp_ty, Ty::Unknown(_))
             && !matches!(
                 expr.kind,
-                ExprKind::If { .. } | ExprKind::Case { .. } | ExprKind::Let { .. }
+                ExprKind::If { .. }
+                    | ExprKind::Case { .. }
+                    | ExprKind::Let { .. }
+                    | ExprKind::Except { .. }
             )
             && !(matches!(&expr.kind, ExprKind::Ident(n)
                 if !scope.in_state_method
@@ -8290,8 +8304,44 @@ impl<'a> Emitter<'a> {
                     if matches!(&rhs.kind, ExprKind::TupleLit(items) if items.is_empty()) {
                         return "(1..=0)".into();
                     }
+                    let mut domain_ty = self.domain_operand_ty(rhs, scope);
+                    // A sentinel-collapsed map/set/record may be an `Option<T>`
+                    // whose `None` stands for the absent container. DOMAIN on
+                    // the absent case has no keys, so unwrap before asking for
+                    // the container's keys.
+                    if let Some(Ty::Option(inner)) = &domain_ty
+                        && matches!(
+                            inner.as_ref(),
+                            Ty::Map(..)
+                                | Ty::Set(_)
+                                | Ty::Seq(_)
+                                | Ty::Struct(_)
+                                | Ty::TaggedEnum(_)
+                                | Ty::Sum(_)
+                                | Ty::Tuple(_)
+                        )
+                    {
+                        let raw = self.emit_expr(rhs, scope, None);
+                        let unwrapped = self.unwrap_option_raw(&raw, inner);
+                        let s = unwrapped;
+                        return match inner.as_ref() {
+                            Ty::Seq(_) => format!("1..={}.len()", s),
+                            Ty::Tuple(ts) => format!("1..={}", ts.len()),
+                            Ty::Struct(sn) if self.env.structs.contains_key(sn) => {
+                                let rec = &self.env.structs[sn];
+                                let keys = rec
+                                    .fields
+                                    .iter()
+                                    .map(|(name, _)| format!("{name:?}"))
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                format!("({{ let _domain_record = {s}; {{{keys}}} }})")
+                            }
+                            _ => format!("{}.keys()", s),
+                        };
+                    }
                     let s = self.emit_expr(rhs, scope, None);
-                    match self.domain_operand_ty(rhs, scope) {
+                    match domain_ty.take() {
                         Some(Ty::Seq(_)) => format!("1..={}.len()", wrap_recv(&s, rhs)),
                         Some(Ty::Tuple(ts)) => {
                             // Computing DOMAIN also demands every tuple element.
@@ -8810,9 +8860,15 @@ impl<'a> Emitter<'a> {
                     && let ExprKind::FuncApply { base, args } = &body.kind
                     && args.len() == 1
                     && matches!(&args[0].kind, ExprKind::Ident(x) if x == iv)
-                    && matches!(self.guess_expr_ty(seq_e, scope), Some(Ty::Seq(_)))
+                    && matches!(self.guess_expr_ty(seq_e, scope), Some(Ty::Seq(_) | Ty::Option(_)))
                 {
                     let ss = self.emit_expr(base, scope, None);
+                    let ss = match self.guess_expr_ty(seq_e, scope) {
+                        Some(Ty::Option(inner)) if matches!(inner.as_ref(), Ty::Seq(_)) => {
+                            self.unwrap_option_raw(&ss, &inner)
+                        }
+                        _ => ss,
+                    };
                     return format!("{}.elements()", wrap_recv(&ss, base));
                 }
                 let mut inner = scope.clone();
@@ -9048,8 +9104,21 @@ impl<'a> Emitter<'a> {
                 }
                 let projection = lazy_projection(base, args);
                 let b_raw = self.emit_expr(projection.as_ref().unwrap_or(base), scope, None);
+                let mut b_raw = b_raw;
+                let mut b_ty = self.guess_expr_ty(base, scope);
+                // Indexing a sentinel-collapsed `Option<Map<...>>` (a map that
+                // may be absent): the absent case has no keys, so unwrap the
+                // option before indexing it.
+                if let Some(Ty::Option(inner)) = &b_ty
+                    && matches!(
+                        inner.as_ref(),
+                        Ty::Map(..) | Ty::Seq(_) | Ty::Tuple(_) | Ty::Struct(_)
+                    )
+                {
+                    b_raw = self.unwrap_option_raw(&b_raw, inner);
+                    b_ty = Some((**inner).clone());
+                }
                 let b_str = wrap_recv(&b_raw, base);
-                let b_ty = self.guess_expr_ty(base, scope);
                 if let Some(Ty::Sum(sum)) = &b_ty
                     && let [arg] = args.as_slice()
                     && let ExprKind::Int(n) = arg.kind
@@ -9332,7 +9401,10 @@ impl<'a> Emitter<'a> {
                             let fty = sd_fields
                                 .as_ref()
                                 .and_then(|fs| fs.iter().find(|(k, _)| k == fk).map(|(_, t)| t));
-                            let vs = self.emit_expr(&items[0], scope, fty);
+                            let vs = match fty {
+                                Some(ft) => self.typed_field_value(&items[0], scope, ft),
+                                None => self.emit_expr(&items[0], scope, None),
+                            };
                             finits.push(format!("{sp_f}: {vs}"));
                         } else {
                             let fty = sd_fields
@@ -12476,7 +12548,12 @@ impl<'a> Emitter<'a> {
                 && self.is_builtin_call("Seq")
                 && !matches!(self.guess_expr_ty(lhs, scope), Some(Ty::Seq(_)))
             {
-                let l = self.emit_expr(lhs, scope, None);
+                let mut l = self.emit_expr(lhs, scope, None);
+                if let Some(Ty::Option(inner)) = self.guess_expr_ty(lhs, scope)
+                    && matches!(inner.as_ref(), Ty::Seq(_) | Ty::Map(..))
+                {
+                    l = self.unwrap_option_raw(&l, &inner);
+                }
                 let l_recv = wrap_recv(&l, lhs);
                 let s_dom = self.emit_set_value(&args[0], scope);
                 let check = format!("(all _e in {l_recv}.elements() {{ _e in {s_dom} }})");
@@ -12724,7 +12801,12 @@ impl<'a> Emitter<'a> {
                 && args.len() == 1
                 && self.is_builtin_call("Seq")
             {
-                let l = self.emit_expr(lhs, scope, None);
+                let mut l = self.emit_expr(lhs, scope, None);
+                if let Some(Ty::Option(inner)) = self.guess_expr_ty(lhs, scope)
+                    && matches!(inner.as_ref(), Ty::Seq(_) | Ty::Map(..))
+                {
+                    l = self.unwrap_option_raw(&l, &inner);
+                }
                 let recv = wrap_recv(&l, lhs);
                 let s_dom = self.emit_set_value(&args[0], scope);
                 let check = if matches!(self.guess_expr_ty(lhs, scope), Some(Ty::Map(_, _))) {
@@ -12974,14 +13056,34 @@ impl<'a> Emitter<'a> {
             }
             InfixOp::Concat => {
                 // Propagate `Seq` expectation into both operands so `<<a, b>> \o s` emits `[a, b] ++ s`!
+                // A sentinel-collapsed operand may be `Option<Seq<T>>`: its
+                // absent case is the empty sequence, so unwrap it first.
+                let seq_of = |t: Option<Ty>| -> Option<Ty> {
+                    match t {
+                        Some(Ty::Seq(_)) => t,
+                        Some(Ty::Option(inner)) if matches!(inner.as_ref(), Ty::Seq(_)) => {
+                            Some(*inner)
+                        }
+                        _ => None,
+                    }
+                };
                 let seq_exp = expected
                     .filter(|t| matches!(t, Ty::Seq(_)))
                     .cloned()
-                    .or_else(|| self.guess_expr_ty(lhs, scope).filter(|t| matches!(t, Ty::Seq(_))))
-                    .or_else(|| self.guess_expr_ty(rhs, scope).filter(|t| matches!(t, Ty::Seq(_))))
+                    .or_else(|| seq_of(self.guess_expr_ty(lhs, scope)))
+                    .or_else(|| seq_of(self.guess_expr_ty(rhs, scope)))
                     .unwrap_or_else(|| Ty::Seq(Box::new(Ty::Unknown("elem".into()))));
-                let ls = self.emit_expr(lhs, scope, Some(&seq_exp));
-                let rs = self.emit_expr(rhs, scope, Some(&seq_exp));
+                let operand = |this: &mut Self, e: &Expr| -> String {
+                    if let Some(Ty::Option(inner)) = this.guess_expr_ty(e, scope)
+                        && matches!(inner.as_ref(), Ty::Seq(_))
+                    {
+                        let raw = this.emit_expr(e, scope, None);
+                        return this.unwrap_option_raw(&raw, &inner);
+                    }
+                    this.emit_expr(e, scope, Some(&seq_exp))
+                };
+                let ls = operand(self, lhs);
+                let rs = operand(self, rhs);
                 if matches!(&lhs.kind, ExprKind::TupleLit(xs) if xs.is_empty())
                     && matches!(&rhs.kind, ExprKind::TupleLit(_))
                 {
@@ -14648,6 +14750,15 @@ impl<'a> Emitter<'a> {
                         return "0".into();
                     }
                     let ty = self.guess_expr_ty(&args[0], scope);
+                    // A sentinel-collapsed sequence may be `Option<Seq<T>>`;
+                    // its absent case is the empty sequence, so length is 0.
+                    if let Some(Ty::Option(inner)) = &ty
+                        && matches!(inner.as_ref(), Ty::Seq(_))
+                    {
+                        let raw = self.emit_expr(&args[0], scope, None);
+                        let unwrapped = self.unwrap_option_raw(&raw, inner);
+                        return format!("{}.len()", wrap_recv(&unwrapped, &args[0]));
+                    }
                     if let Some(Ty::Sum(sum)) = &ty
                         && let Some(arms) =
                             self.tuple_sum_arms(sum, |items| Some(items.len().to_string()))
@@ -15434,6 +15545,19 @@ impl<'a> Emitter<'a> {
         parts.join(", ")
     }
 
+    // A bare sentinel `None` in a record field needs the field's option type,
+    // because the literal itself carries no type for inference.
+    fn typed_field_value(&mut self, val: &Expr, scope: &Scope, fty: &Ty) -> String {
+        let vs = self.emit_expr(val, scope, Some(fty));
+        if vs == "None"
+            && let Ty::Option(inner) = fty
+            && !matches!(inner.as_ref(), Ty::Unknown(_) | Ty::Var(_))
+        {
+            return format!("{{ let _none: {} = None; _none }}", fty.render());
+        }
+        vs
+    }
+
     fn emit_record_lit(
         &mut self,
         fields: &[(String, Expr)],
@@ -15471,7 +15595,7 @@ impl<'a> Emitter<'a> {
                 .filter_map(|(fname, fty)| {
                     let (_, val) = fields.iter().find(|(k, _)| k == fname)?;
                     let sp_f = to_snake(fname);
-                    let vs = self.emit_expr(val, scope, Some(fty));
+                    let vs = self.typed_field_value(val, scope, fty);
                     Some(if vs == sp_f { sp_f } else { format!("{sp_f}: {vs}") })
                 })
                 .collect();
@@ -15484,7 +15608,7 @@ impl<'a> Emitter<'a> {
                 .filter_map(|(fname, fty)| {
                     let (_, val) = fields.iter().find(|(k, _)| k == fname)?;
                     let sp_f = to_snake(fname);
-                    let vs = self.emit_expr(val, scope, Some(fty));
+                    let vs = self.typed_field_value(val, scope, fty);
                     Some(if vs == sp_f { sp_f } else { format!("{sp_f}: {vs}") })
                 })
                 .collect();
@@ -15652,8 +15776,8 @@ impl<'a> Emitter<'a> {
             Ty::Option(inner) if matches!(*inner, Ty::Struct(_)) => Some(*inner),
             _ => None,
         });
-        let option_rewrap = optional_source.is_some()
-            || matches!(expected, Some(Ty::Option(inner)) if matches!(inner.as_ref(), Ty::Struct(_)));
+        let option_rewrap = matches!(expected, Some(Ty::Option(inner)) if matches!(inner.as_ref(), Ty::Struct(_)))
+            || (optional_source.is_some() && !matches!(expected, Some(Ty::Struct(_))));
         if let Some(record) = &optional_source {
             base_ty = Some(record.clone());
         }
@@ -15770,7 +15894,7 @@ impl<'a> Emitter<'a> {
             let updated = if field_assigns.is_empty() {
                 base_str
             } else {
-                format!("{sname} {{ ..{base_str}, {} }}", field_assigns.join(", "))
+                self.spread_struct(sname, &base_str, &field_assigns, scope)
             };
             return if let Some((fq, _, _)) = sum_rewrap {
                 format!("{fq} {{ val: {updated} }}")
@@ -15818,6 +15942,28 @@ impl<'a> Emitter<'a> {
             format!("Some({cur})")
         } else {
             cur
+        }
+    }
+
+    // A record update `S { ..base, f: v }` needs `base` to be a place
+    // expression. A computed base (a `match` or `if` expression) must be
+    // bound to a local first, because the update syntax rejects `..(...)`.
+    fn spread_struct(
+        &self,
+        name: &str,
+        base: &str,
+        assigns: &[String],
+        scope: &Scope,
+    ) -> String {
+        let simple = !base.is_empty()
+            && base
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'[' | b']'));
+        if simple {
+            format!("{name} {{ ..{base}, {} }}", assigns.join(", "))
+        } else {
+            let local = fresh_local_name("_upd_base", scope);
+            format!("{{ let {local} = {base}; {name} {{ ..{local}, {} }} }}", assigns.join(", "))
         }
     }
 
@@ -15870,7 +16016,7 @@ impl<'a> Emitter<'a> {
                 } else {
                     self.apply_except_path(&cur_field, fty.as_ref(), rest, val_expr, &inner_scope)
                 };
-                format!("{sn} {{ ..{base_str}, {sp_f}: {new_val} }}")
+                self.spread_struct(sn, base_str, &[format!("{sp_f}: {new_val}")], scope)
             }
             // A computed string indexes a record in TLA+. Bind both operands
             // once and evaluate the update only on the selected field. A key
@@ -16300,6 +16446,21 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    // Turn an `Option<T>` expression into a `T` for a consumer that cannot
+    // accept the option. The absent case is a well-typed placeholder; it only
+    // matters when the spec actually reads the missing value.
+    fn unwrap_option_raw(&self, raw: &str, inner: &Ty) -> String {
+        if inner.is_finite_type(self.env) {
+            format!(
+                "(match {raw} {{ Some(_opt_v) => _opt_v, None => (choose _opt_v: {} {{ false }}) }})",
+                inner.render()
+            )
+        } else {
+            let def_s = self.emit_default_val(inner);
+            format!("(match {raw} {{ Some(_opt_v) => _opt_v, None => ({def_s}) }})")
+        }
+    }
+
     fn emit_default_val(&self, ty: &Ty) -> String {
         match ty {
             Ty::Bool => "false".into(),
@@ -16691,6 +16852,7 @@ impl<'a> Emitter<'a> {
                     None
                 }
                 Ty::Option(inner) => match *inner {
+                    Ty::Map(_, v) => Some(*v),
                     Ty::Tuple(ts) => {
                         if args.len() == 1
                             && let ExprKind::Int(n) = args[0].kind
