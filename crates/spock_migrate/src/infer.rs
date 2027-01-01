@@ -5680,19 +5680,30 @@ fn infer_expr(
                         solver.unify(&arg_tys[1], &Ty::Int);
                         return st;
                     }
-                    "FoldFunction" if arg_tys.len() == 3 => {
-                        let acc_ty = solver.resolve(&arg_tys[1]);
+                    "FoldFunction" | "FoldSeq" | "FoldLeft" | "FoldRight"
+                        if builtin && arg_tys.len() == 3 && !defs.contains_key(fname.as_str()) =>
+                    {
+                        // FoldLeft(op, base, seq) calls op(acc, elem); the others
+                        // call op(elem, acc). FoldRight takes its sequence second.
+                        let (base_idx, seq_idx) =
+                            if fname == "FoldRight" { (2, 1) } else { (1, 2) };
+                        let acc_ty = solver.resolve(&arg_tys[base_idx]);
                         if let ExprKind::Lambda { params, body } = &args[0].kind
                             && params.len() == 2
                         {
-                            let elem_ty = match solver.resolve(&arg_tys[2]) {
+                            let elem_ty = match solver.resolve(&arg_tys[seq_idx]) {
                                 Ty::Seq(et) => *et,
                                 Ty::Map(_, vt) => *vt,
                                 _ => solver.fresh(),
                             };
+                            let (acc_param, elem_param) = if fname == "FoldLeft" {
+                                (&params[0], &params[1])
+                            } else {
+                                (&params[1], &params[0])
+                            };
                             let mut inner = locals.clone();
-                            inner.insert(params[0].clone(), elem_ty);
-                            inner.insert(params[1].clone(), acc_ty.clone());
+                            inner.insert(elem_param.clone(), elem_ty);
+                            inner.insert(acc_param.clone(), acc_ty.clone());
                             let bt =
                                 infer_expr(body, &mut inner, defs, op_sigs, var_set, env, solver);
                             return solver.unify(&acc_ty, &bt);

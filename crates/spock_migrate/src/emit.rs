@@ -64,6 +64,16 @@ enum SetTest {
     Factor,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FoldDirection {
+    /// Reduce a set in any order with `op(acc, elem)`.
+    Set,
+    /// Walk a sequence front to back with `op(acc, elem)`.
+    Left,
+    /// Walk a sequence back to front with `op(elem, acc)`.
+    Right,
+}
+
 struct Emitter<'a> {
     model_types: model_types::ModelTypes,
     module: &'a TlaModule,
@@ -5303,6 +5313,36 @@ impl<'a> Emitter<'a> {
             .indexed_element()
     }
 
+    // `[i \in lo..hi |-> body]` has a range of keys, so a consumer that needs
+    // a sequence can read it in ascending key order.
+    fn range_function_element(&self, e: &Expr, scope: &Scope) -> Option<Ty> {
+        let (index, body) = range_function(e)?;
+        let mut inner = scope.clone();
+        inner.local_tys.insert(index.to_string(), Ty::Int);
+        self.guess_expr_ty(body, &inner)
+    }
+
+    fn emit_range_function_sequence(&mut self, e: &Expr, elem_ty: &Ty, scope: &Scope) -> String {
+        let Some((index, body, lo, hi)) = range_function_parts(e) else {
+            return self.emit_expr(e, scope, Some(&Ty::Seq(Box::new(elem_ty.clone()))));
+        };
+        let elem_ty_str = elem_ty.render();
+        let lo_s = self.emit_expr(lo, scope, Some(&Ty::Int));
+        let hi_s = self.emit_expr(hi, scope, Some(&Ty::Int));
+        let idx = self.seq_from_helpers.len();
+        let helper = self
+            .seq_from_helpers
+            .entry(elem_ty_str)
+            .or_insert_with(|| format!("_seq_from_{idx}"))
+            .clone();
+        let j = fresh_local_name("_pos", scope);
+        let mut inner = scope.clone();
+        inner.locals.insert(index.to_string(), format!("({lo_s} + {j} - 1)"));
+        inner.local_tys.insert(index.to_string(), Ty::Int);
+        let val_s = self.emit_expr(body, &inner, Some(elem_ty));
+        format!("{helper}(({hi_s}) - ({lo_s}) + 1, fn({j}: Int) {{ {val_s} }})")
+    }
+
     // Materialize the one-based function view only for sequence layouts.
     // Keep map operands intact, especially partial maps with arbitrary keys.
     fn emit_function_table(&mut self, arg: &Expr, scope: &Scope) -> String {
@@ -10414,17 +10454,42 @@ impl<'a> Emitter<'a> {
         expected: Option<&Ty>,
         ordered: bool,
     ) -> String {
+        let direction = if ordered { FoldDirection::Left } else { FoldDirection::Set };
+        self.emit_directional_fold(op, base, set, scope, expected, direction)
+    }
+
+    // `FoldLeft(op, base, seq)` calls `op(acc, elem)` from the first element on;
+    // `FoldRight(op, seq, base)` calls `op(elem, acc)` from the last one on.
+    // `FoldSet`/`ApaFoldSet` fold a set with `op(acc, elem)` in any order.
+    fn emit_directional_fold(
+        &mut self,
+        op: &Expr,
+        base: &Expr,
+        set: &Expr,
+        scope: &Scope,
+        expected: Option<&Ty>,
+        direction: FoldDirection,
+    ) -> String {
+        let right = direction == FoldDirection::Right;
+        let ordered = direction != FoldDirection::Set;
         let acc_ty = self.guess_fold_acc_ty(op, base, set, scope, expected).unwrap_or(Ty::Int);
-        let elem_ty = if ordered {
+        let (elem_ty, range_function) = if ordered {
             match self.sequence_type(set, scope).or_else(|| self.guess_expr_ty(set, scope)) {
-                Some(Ty::Seq(elem)) => *elem,
-                Some(Ty::Tuple(items)) if !items.is_empty() => items[0].clone(),
-                _ => return self.unresolved_expr("ordered fold requires a sequence".into()),
+                Some(Ty::Seq(elem)) => (*elem, false),
+                Some(Ty::Tuple(items)) if !items.is_empty() => (items[0].clone(), false),
+                _ => match self.range_function_element(set, scope) {
+                    // `[i \in 2..n |-> f(i)]` is a function on a range of keys, so
+                    // reading it in key order is a sequence of length n - 1.
+                    Some(elem) => (elem, true),
+                    None => {
+                        return self.unresolved_expr("ordered fold requires a sequence".into());
+                    }
+                },
             }
         } else {
             match self.guess_expr_ty(set, scope) {
-                Some(Ty::Set(elem)) => *elem,
-                _ => Ty::Int,
+                Some(Ty::Set(elem)) => (*elem, false),
+                _ => (Ty::Int, false),
             }
         };
         let mut needs_state = false;
@@ -10462,11 +10527,13 @@ impl<'a> Emitter<'a> {
                         }
                     }
                 }
+                let (acc_param, elem_param) =
+                    if right { (&params[1], &params[0]) } else { (&params[0], &params[1]) };
                 let mut inner = Scope::new(needs_state);
-                inner.locals.insert(params[0].clone(), "_acc".into());
-                inner.local_tys.insert(params[0].clone(), acc_ty.clone());
-                inner.locals.insert(params[1].clone(), "_elem".into());
-                inner.local_tys.insert(params[1].clone(), elem_ty.clone());
+                inner.locals.insert(acc_param.clone(), "_acc".into());
+                inner.local_tys.insert(acc_param.clone(), acc_ty.clone());
+                inner.locals.insert(elem_param.clone(), "_elem".into());
+                inner.local_tys.insert(elem_param.clone(), elem_ty.clone());
                 for (tla_name, pname, cap_ty) in cap_tla_names {
                     inner.locals.insert(tla_name.clone(), pname);
                     inner.local_tys.insert(tla_name, cap_ty);
@@ -10476,12 +10543,13 @@ impl<'a> Emitter<'a> {
             ExprKind::Ident(name) => {
                 let eff = self.env.cfg_overrides.get(name).unwrap_or(name);
                 let sp = self.op_names.get(eff).cloned().unwrap_or_else(|| to_snake(eff));
+                let args = if right { "_elem, _acc" } else { "_acc, _elem" };
                 if scope.in_state_method && self.env.ops.get(eff).is_some_and(|sig| sig.uses_state)
                 {
                     needs_state = true;
-                    format!("self.{sp}(_acc, _elem)")
+                    format!("self.{sp}({args})")
                 } else {
-                    format!("{sp}(_acc, _elem)")
+                    format!("{sp}({args})")
                 }
             }
             _ => {
@@ -10490,10 +10558,26 @@ impl<'a> Emitter<'a> {
             }
         };
         let base_s = self.emit_expr(base, scope, Some(&acc_ty));
-        let (source, kind, build) = if ordered {
-            (self.emit_expr(set, scope, Some(&Ty::Seq(Box::new(elem_ty.clone())))), "Seq", "left")
-        } else {
-            (self.emit_set_value(set, scope), "Set", "set")
+        let (source, kind, build) = match direction {
+            FoldDirection::Set => (self.emit_set_value(set, scope), "Set", "set"),
+            FoldDirection::Left => (
+                if range_function {
+                    self.emit_range_function_sequence(set, &elem_ty, scope)
+                } else {
+                    self.emit_expr(set, scope, Some(&Ty::Seq(Box::new(elem_ty.clone()))))
+                },
+                "Seq",
+                "left",
+            ),
+            FoldDirection::Right => (
+                if range_function {
+                    self.emit_range_function_sequence(set, &elem_ty, scope)
+                } else {
+                    self.emit_expr(set, scope, Some(&Ty::Seq(Box::new(elem_ty.clone()))))
+                },
+                "Seq",
+                "right",
+            ),
         };
         let hname =
             format!("_fold_{build}_{}", self.extra_helpers.len() + self.state_extra_helpers.len());
@@ -10514,8 +10598,8 @@ impl<'a> Emitter<'a> {
         let mut rec_args: Vec<String> = captures.iter().map(|(p, _, _)| p.clone()).collect();
         let (done, pick) = if ordered {
             rec_args.push("_s".into());
-            rec_args.push("_i + 1".into());
-            ("_i >= _s.len()", "_s[_i]")
+            rec_args.push(if right { "_i - 1".into() } else { "_i + 1".into() });
+            if right { ("_i < 0", "_s[_i]") } else { ("_i >= _s.len()", "_s[_i]") }
         } else {
             rec_args.push("_s - {_elem}".to_string());
             ("_s.is_empty()", "choose _x in _s { true }")
@@ -10523,9 +10607,13 @@ impl<'a> Emitter<'a> {
         rec_args.push(step);
         let mut call_args: Vec<String> =
             captures.iter().map(|(_, outer, _)| outer.clone()).collect();
-        call_args.push(source);
+        call_args.push(source.clone());
         if ordered {
-            call_args.push("0".into());
+            call_args.push(if right {
+                format!("{}.len() - 1", wrap_recv(&source, set))
+            } else {
+                "0".into()
+            });
         }
         call_args.push(base_s);
         let (indent, rec_prefix, call_prefix) =
@@ -13706,6 +13794,28 @@ impl<'a> Emitter<'a> {
                 "FoldSet" if args.len() == 3 && !self.defs.contains_key("FoldSet") => {
                     return self.emit_fold(&args[0], &args[1], &args[2], scope, expected, false);
                 }
+                // SequencesExt folds a sequence left to right with `op(acc, elem)`
+                // and right to left with `op(elem, acc)` (its sequence is second).
+                "FoldLeft" if builtin && args.len() == 3 => {
+                    return self.emit_directional_fold(
+                        &args[0],
+                        &args[1],
+                        &args[2],
+                        scope,
+                        expected,
+                        FoldDirection::Left,
+                    );
+                }
+                "FoldRight" if builtin && args.len() == 3 => {
+                    return self.emit_directional_fold(
+                        &args[0],
+                        &args[2],
+                        &args[1],
+                        scope,
+                        expected,
+                        FoldDirection::Right,
+                    );
+                }
                 "ApaFoldSet" | "ApaFoldSeqLeft"
                     if builtin
                         && args.len() == 3
@@ -13789,10 +13899,10 @@ impl<'a> Emitter<'a> {
                     let [op, base, set] = integer_sum_args(&args[0]);
                     return self.emit_fold(&op, &base, &set, scope, Some(&Ty::Int), false);
                 }
-                "FoldFunction" | "SumFunction"
-                    if (fname == "FoldFunction"
+                "FoldFunction" | "FoldSeq" | "SumFunction"
+                    if ((fname == "FoldFunction" || fname == "FoldSeq")
                         && args.len() == 3
-                        && !self.defs.contains_key("FoldFunction"))
+                        && !self.defs.contains_key(fname.as_str()))
                         || (fname == "SumFunction" && builtin && args.len() == 1) =>
                 {
                     // SumFunction visits every key, even when values repeat.
@@ -13805,8 +13915,20 @@ impl<'a> Emitter<'a> {
                     };
                     // `FoldFunction(op, base, f)`: fold `op` over values of map or seq `f`!
                     let base = self.emit_expr(&args[1], scope, None);
-                    let f = self.emit_expr(&args[2], scope, None);
-                    let f_ty = self.guess_expr_ty(&args[2], scope);
+                    let f_ty = self
+                        .sequence_type(&args[2], scope)
+                        .or_else(|| self.guess_expr_ty(&args[2], scope))
+                        .map(|t| match t {
+                            // A tuple literal is a sequence over 1..n.
+                            Ty::Tuple(items) if !items.is_empty() => {
+                                Ty::Seq(Box::new(items[0].clone()))
+                            }
+                            other => other,
+                        });
+                    let f = match &f_ty {
+                        Some(t @ Ty::Seq(_)) => self.emit_expr(&args[2], scope, Some(t)),
+                        _ => self.emit_expr(&args[2], scope, None),
+                    };
                     let acc_ty = self.guess_expr_ty(&args[1], scope).unwrap_or(Ty::Int);
                     let acc_ty_s = acc_ty.render();
                     if matches!(&args[0].kind, ExprKind::Ident(on) if on == "Add")
@@ -16471,6 +16593,18 @@ impl<'a> Emitter<'a> {
                             return self
                                 .guess_fold_acc_ty(&args[0], &args[1], &args[2], scope, None);
                         }
+                        "FoldLeft" if builtin && args.len() == 3 => {
+                            return self
+                                .guess_fold_acc_ty(&args[0], &args[1], &args[2], scope, None);
+                        }
+                        "FoldRight" if builtin && args.len() == 3 => {
+                            return self
+                                .guess_fold_acc_ty(&args[0], &args[2], &args[1], scope, None);
+                        }
+                        "FoldSeq" if builtin && args.len() == 3 => {
+                            return self
+                                .guess_fold_acc_ty(&args[0], &args[1], &args[2], scope, None);
+                        }
                         "ToSet" if builtin && args.len() == 1 => {
                             if let Some(Ty::Seq(inner)) = self.guess_expr_ty(&args[0], scope) {
                                 return Some(Ty::Set(inner));
@@ -18497,6 +18631,22 @@ fn one_based_function(e: &Expr) -> Option<(&str, &Expr)> {
         return Some((index, body));
     }
     None
+}
+
+// `[i \in lo..hi |-> body]` with a single integer key.
+fn range_function_parts(e: &Expr) -> Option<(&str, &Expr, &Expr, &Expr)> {
+    if let ExprKind::FuncLit { bounds, body } = &e.kind
+        && let [bound] = bounds.as_slice()
+        && let [BoundPat::Ident(index)] = bound.pats.as_slice()
+        && let ExprKind::Infix(InfixOp::Range, lo, hi) = &bound.domain.kind
+    {
+        return Some((index, body, lo, hi));
+    }
+    None
+}
+
+fn range_function(e: &Expr) -> Option<(&str, &Expr)> {
+    range_function_parts(e).map(|(index, body, _, _)| (index, body))
 }
 
 fn contains_division(e: &Expr) -> bool {
