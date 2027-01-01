@@ -87,6 +87,12 @@ PTX cache and pays a 0.4–1.7 s clang++ compile per launch, so it is not used. 
 timed launch is gated on the 1-minute load average (< 4.0); raw JSONL records the load
 averages and binary hashes.
 
+Cache conditions are not identical across tools, so read the table with that in mind:
+warpspec keeps a persistent compile cache (`~/.cache/warpspec/v1`, including
+`*.metalarchive` files), so its times are warm the same way Spock's are. sTLA+,
+manyan, everystate, TLC and Quint were run with no cache flag and compile or JIT on
+each launch; ttla has an opt-in `--cache` that was not used.
+
 ## Cold and warm starts
 
 [`cold_cache.py`](cold_cache.py) builds

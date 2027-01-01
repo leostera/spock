@@ -549,6 +549,10 @@ function renderCheckerMatrix(openSlug?: string): string {
         Both generated and distinct state counts must match. We ran all seven tools on ${esc(hostList)},
         with the same tool versions on both hosts, and each run used all cores and a ${timeoutLabel}.
         Times are only comparable within one host. Spock ran with a warm compiled-kernel cache; the report store was cleared per run.
+        warpspec keeps a persistent compile cache too, so its times are warm in the same way; sTLA+, manyan,
+        everystate, TLC and Quint were run with no cache flag and compile or JIT on each launch (ttla has an
+        opt-in <code>--cache</code> that was not used).
+        The cold-start table below shows what a first-time Spock run costs instead.
         <a class="inline-link" href="${REPO_BLOB}bench/featured/README.md">Method and versions</a> ·
         <a class="inline-link" href="${REPO_BLOB}bench/results/2026-12-31-checkers.json">Raw timings</a></p>
     </div>
