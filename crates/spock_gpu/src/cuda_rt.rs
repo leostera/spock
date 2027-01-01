@@ -669,29 +669,25 @@ impl Drop for LoadedModule {
 
 // Resolve the executable itself: metadata("clang++") inspects the working
 // directory, not the PATH entry that actually compiled a cached module.
-fn clang_candidate(accept: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+// The first executable candidate is taken without running `clang++ --version`:
+// opening clang and its libraries for the probe alone costs about 50 ms of a
+// cold start, and a candidate that cannot compile fails with clang's error.
+fn clang_candidate() -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path)
         .chain(["/home/linuxbrew/.linuxbrew/bin", "/usr/bin", "/usr/local/bin"].map(PathBuf::from))
         .filter_map(|dir| std::path::absolute(dir.join("clang++")).ok())
-        .find(|cand| cand.is_file() && accept(cand))
+        .find(|cand| {
+            std::fs::metadata(cand)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
 }
 
 static CLANG: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 fn find_clang() -> Option<&'static Path> {
-    CLANG
-        .get_or_init(|| {
-            clang_candidate(|cand| {
-                Command::new(cand)
-                    .arg("--version")
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .is_ok_and(|s| s.success())
-            })
-        })
-        .as_deref()
+    CLANG.get_or_init(clang_candidate).as_deref()
 }
 
 fn ptx_cache_dir() -> Option<PathBuf> {
@@ -948,6 +944,8 @@ fn cached_ptx_skips_compiler_probe() {
         let probes = std::fs::read_to_string(dir.join("probes")).ok();
         std::fs::remove_dir_all(dir).unwrap();
         assert!(status.success());
+        // A cache hit never runs clang. A miss runs it once, without a
+        // separate `--version` probe first.
         assert_eq!(probes.as_deref(), Some("ran\n"));
         return;
     }
@@ -961,6 +959,11 @@ fn cached_ptx_skips_compiler_probe() {
     assert!(CLANG.get().is_none());
     assert!(!dir.join("probes").exists());
     assert_eq!(find_clang(), Some(clang.as_path()));
+    assert!(!dir.join("probes").exists());
+    // A miss invokes the compiler once, with no `--version` probe first.
+    let miss = compile_cuda_to_ptx("other", 7, 5, deadline, Some(dir.clone()), false).unwrap();
+    assert_eq!((miss.0.as_str(), miss.2), ("", false));
+    assert_eq!(std::fs::read_to_string(dir.join("probes")).unwrap(), "ran\n");
 }
 
 type PtxImage = (String, Option<PathBuf>, bool);
@@ -983,12 +986,11 @@ fn compile_cuda_to_ptx(
     let arch = format!("sm_{sm_major}{sm_minor}");
     let opt_flag = std::env::var("SPOCK_CUDA_OPT").unwrap_or_else(|_| "-O2".to_owned());
 
-    // Opening clang and its libraries just to ask for --version can exhaust a
-    // cold worker's entire JIT budget. A hit proves only that we have this
-    // image. Keep CLANG unset until a real probe selects a compiler on a miss.
+    // A cache hit proves only that we have this image; do not even resolve
+    // the compiler for it.
     static FIRST: OnceLock<Option<PathBuf>> = OnceLock::new();
     let first = if allow_cache && cache_dir.is_some() && CLANG.get().is_none() {
-        FIRST.get_or_init(|| clang_candidate(|_| true)).as_deref()
+        FIRST.get_or_init(clang_candidate).as_deref()
     } else {
         None
     };
@@ -1006,8 +1008,8 @@ fn compile_cuda_to_ptx(
     let Some(clang) = find_clang() else {
         return Err("clang++ not found for CUDA->PTX compilation".to_owned());
     };
-    // The probe can select another compiler, or the executable can change
-    // while it runs. Bind a new image to the post-probe metadata.
+    // The executable can change while it runs. Bind a new image to its
+    // metadata at compile time.
     let cache_path = key(clang);
     if allow_cache
         && cache_path != first_path
