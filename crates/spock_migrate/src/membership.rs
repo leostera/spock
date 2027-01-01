@@ -2,9 +2,10 @@
 //! Constructing an enum first would require a string payload to already inhabit the
 //! very domain being tested. Check exact field names and each field's value instead.
 
+mod domains;
 mod products;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::action::subst_expr;
 use crate::ast::*;
@@ -72,12 +73,32 @@ pub(crate) fn expand_record_membership(module: &mut TlaModule, cfg: &TlcConfig) 
     }
     let builtin_numbers =
         cfg.constants.is_empty() && !["Int", "Nat"].iter().any(|n| defs.contains_key(*n));
-    let mut expander =
-        Expander { defs, bound: Vec::new(), variables: &module.variables, builtin_numbers };
+    let builtin = |name: &str| {
+        !defs.contains_key(name)
+            && !module.variables.iter().any(|v| v == name)
+            && !module.constants.iter().any(|c| c.name == name)
+            && !cfg.constants.iter().any(|c| c.name == name)
+    };
+    let builtin_nat = builtin("Nat")
+        && module.extends.iter().any(|m| matches!(m.as_str(), "Naturals" | "Integers" | "Reals"));
+    let builtin_seq = builtin("Seq");
+    let predicates = domains::predicate_defs(module, cfg, &defs);
+    let shared_domains = domains::shared_domains(module);
+    let mut expander = Expander {
+        defs,
+        bound: Vec::new(),
+        variables: &module.variables,
+        builtin_numbers,
+        record_predicate: false,
+        builtin_seq,
+        shared_domains,
+    };
     for def in &mut module.defs {
+        expander.record_predicate = builtin_nat && predicates.contains(&def.name);
         expander.bound = def.params.iter().map(|p| (p.name.clone(), p.arity == 0)).collect();
         def.body = expander.walk(&def.body, 0);
     }
+    expander.record_predicate = false;
     expander.bound.clear();
     for assume in &mut module.assumes {
         assume.expr = expander.walk(&assume.expr, 0);
@@ -91,6 +112,9 @@ struct Expander<'a> {
     bound: Vec<(String, bool)>,
     variables: &'a [String],
     builtin_numbers: bool,
+    record_predicate: bool,
+    builtin_seq: bool,
+    shared_domains: HashSet<String>,
 }
 
 impl Expander<'_> {
@@ -119,6 +143,16 @@ impl Expander<'_> {
             && !self.bound.iter().any(|(n, _)| matches!(n.as_str(), "Nat" | "Int"))
             && let ExprKind::Infix(op @ (InfixOp::In | InfixOp::NotIn), value, set) = &expr.kind
             && let Some(test) = self.function_space(value, set)
+        {
+            return if matches!(op, InfixOp::NotIn) {
+                Expr::new(ExprKind::Prefix(PrefixOp::Not, Box::new(test)), expr.span)
+            } else {
+                test
+            };
+        }
+        if self.record_predicate
+            && let ExprKind::Infix(op @ (InfixOp::In | InfixOp::NotIn), value, set) = &expr.kind
+            && let Some(test) = self.record_domain_test(value, set)
         {
             return if matches!(op, InfixOp::NotIn) {
                 Expr::new(ExprKind::Prefix(PrefixOp::Not, Box::new(test)), expr.span)
