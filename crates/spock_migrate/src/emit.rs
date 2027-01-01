@@ -9292,13 +9292,34 @@ impl<'a> Emitter<'a> {
                             let fty = sd_fields
                                 .as_ref()
                                 .and_then(|fs| fs.iter().find(|(k, _)| k == fk).map(|(_, t)| t));
-                            let ds = if let Some(ft) = fty
-                                && matches!(ft, Ty::Seq(_))
-                                && matches!(fdom.kind, ExprKind::FuncSet { .. })
-                            {
-                                self.emit_expr(fdom, scope, Some(&Ty::Set(Box::new(ft.clone()))))
-                            } else {
-                                self.emit_set_value(fdom, scope)
+                            // A field typed as a sum picks its variant from the
+                            // field's type. Emit the domain in that context so a
+                            // model value shared by two sums (`global` in both
+                            // `replicas` and `slot`) gets this field's tag.
+                            let ds = match fty {
+                                Some(ft)
+                                    if matches!(ft, Ty::Seq(_))
+                                        && matches!(fdom.kind, ExprKind::FuncSet { .. }) =>
+                                {
+                                    self.emit_expr(
+                                        fdom,
+                                        scope,
+                                        Some(&Ty::Set(Box::new(ft.clone()))),
+                                    )
+                                }
+                                // A union such as `Slot \cup {global}` needs the
+                                // field's own sum type to tag its model value;
+                                // the same value can belong to another sum.
+                                Some(ft @ Ty::Sum(_))
+                                    if matches!(fdom.kind, ExprKind::Infix(InfixOp::Cup, ..)) =>
+                                {
+                                    self.emit_expr(
+                                        fdom,
+                                        scope,
+                                        Some(&Ty::Set(Box::new(ft.clone()))),
+                                    )
+                                }
+                                _ => self.emit_set_value(fdom, scope),
                             };
                             binders.push(format!("{sp_f} in {ds}"));
                             if let Some(Ty::Sum(sum_n)) = fty
