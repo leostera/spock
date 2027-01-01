@@ -578,7 +578,7 @@ const MATRIX_DEF: {
         detail: '10 RMs',
         specPath: 'specs/two_phase.spock',
         reproduceCmd: 'spock check specs/two_phase.spock --gpu --no-cache',
-        summary: '61.5M exact canonical states checked in 468 ms on Apple M4 Pro Metal GPU (1.40× faster than warpspec 0.5.0 on CPU) while TLC and Quint time out past 2 minutes.',
+        summary: '61.5M exact canonical states checked in 468 ms on Apple M4 Pro Metal GPU (1.40× faster than warpspec 0.5.0 on Metal) while TLC and Quint time out past 2 minutes.',
       },
       {
         key: 'two_phase_11',

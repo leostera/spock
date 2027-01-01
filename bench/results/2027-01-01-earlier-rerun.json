@@ -2,7 +2,7 @@
   "date": "2027-01-01",
   "machine": "Apple M4 Pro (12 cores, Metal GPU)",
   "timeout_s": 120,
-  "notes": "Rerun of the contested Earlier-runs rows on the same Apple M4 Pro with the latest tools: spock ff76c531 (reports 0.21.0; --gpu --workers 12, warm compiled-kernel cache, report store cleared per run), warpspec 0.5.0 (--cpu --threads 12 because its Metal --gpu path fails or hangs on these four models; warpspec 0.4.0 --gpu succeeds but is an older release and is kept only as evidence). cf1s_folklore_4 uses the corrected port of tlaplus/Examples #260 (distinct 2,620,786, was 2,057,174). Minimum of 3 load-gated launches (loadavg <= 4).",
+  "notes": "Rerun of the contested Earlier-runs rows on the same Apple M4 Pro with the latest tools: spock ff76c531 (reports 0.21.0; --gpu --workers 12, warm compiled-kernel cache, report store cleared per run), warpspec 0.5.0 (--gpu where it succeeds: two_phase_10 checked on Metal; --cpu --threads 12 on the four larger protocol models cf1s_folklore_4, boulanger_3, slush_medium and dijkstra_mutex_4, where its Metal --gpu path fails or hangs; warpspec 0.4.0 --gpu succeeds on those four but is an older release and is kept only as evidence). cf1s_folklore_4 uses the corrected port of tlaplus/Examples #260 (distinct 2,620,786, was 2,057,174). Minimum of 3 load-gated launches (loadavg <= 4).",
   "versions": {
     "spock": "spock ff76c531 (reports 0.21.0)",
     "warpspec": "warpspec 0.5.0"
@@ -35,7 +35,7 @@
       },
       "backend": {
         "spock": "metal",
-        "warpspec": "cpu"
+        "warpspec": "gpu"
       },
       "distinct_states": 61515776
     },

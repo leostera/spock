@@ -131,7 +131,8 @@ real-world TLA+/Quint migration support.
   and 193–807× faster than Quint. Comparisons are same-host only; Spock uses a
   warm compiled-kernel cache with the report store cleared before each launch,
   and warpspec's Metal path falls back to CPU on the four larger protocol
-  models. Raw timings: `bench/results/2026-12-31-checkers.json`.
+  models in the earlier-runs group. Raw timings:
+  `bench/results/2026-12-31-checkers.json`.
 - **Diff**: Paige–Tarjan bisimulation, twin/component and orbit pruning,
   concurrent side exploration, migration caching, and bounded simulation.
 - **CLI, daemon, and GPU**: thread-local allocation for concurrent proofs on

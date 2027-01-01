@@ -77,8 +77,9 @@ where the GPU is usable:
 Spock uses `--gpu` (Metal on macOS, CUDA on Linux), sTLA+ its native compiler,
 manyan `-jit -lncheck final`, everystate `-lncheck final`, ttla `--gpu` (which
 declines to CPU on these models), TLC `-lncheck final`, and Quint its TLC backend.
-warpspec 0.5.0's Metal path fails or hangs on the four larger protocol models in the
-earlier-runs group, so those entries ran with `--cpu --threads N`.
+warpspec 0.5.0's Metal path fails or hangs on four of the five re-measured models in
+the earlier-runs group (cf1s-folklore-4, boulanger-3, slush-medium, dijkstra-mutex-4),
+so those entries ran with `--cpu --threads N`; two-phase-10 checked on Metal with `--gpu`.
 
 Spock is timed with a warm compiled-kernel cache and no cached answers: the report
 store is cleared before every launch. On Linux, `--no-cache` also discards the CUDA

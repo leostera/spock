@@ -130,7 +130,7 @@ $ spock diff Spec.tla Spec.cfg Spec.spock --max-states 100000`,
         },
         {
           kind: 'p',
-          text: 'Comparisons are same-host only, and the featured times above run Spock with `--gpu` on each host. Spock uses a warm compiled-kernel cache with the report store cleared before every launch; cold-cache CUDA launches are slower, as recorded on the benchmarks page. warpspec 0.5.0\'s Metal path fails on the four larger protocol models, so those entries ran on CPU. Every winning time comes from a completed run that matched the exact state count; see the [benchmarks page](https://spocklang.dev/benchmarks) and [raw timings](https://github.com/leostera/spock/blob/v0.22.0/bench/results/2026-12-31-checkers.json).',
+          text: 'Comparisons are same-host only, and every tool above ran on its GPU path on both hosts, including warpspec 0.5.0 with `--gpu`. Spock uses a warm compiled-kernel cache with the report store cleared before every launch; cold-cache CUDA launches are slower, as recorded on the benchmarks page. In the earlier-runs group below, warpspec 0.5.0\'s Metal path fails or hangs on four of the five re-measured models (cf1s-folklore-4, boulanger-3, slush-medium, dijkstra-mutex-4), so those four entries ran on CPU; two-phase-10 checked on Metal. Every winning time comes from a completed run that matched the exact state count; see the [benchmarks page](https://spocklang.dev/benchmarks) and [raw timings](https://github.com/leostera/spock/blob/v0.22.0/bench/results/2026-12-31-checkers.json).',
         },
         {
           kind: 'code',
