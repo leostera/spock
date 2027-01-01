@@ -348,15 +348,16 @@ Measured on the Linux host (`starbase2`, 64 CPUs, RTX 2080 Ti, `sm_75`, 68 SMs, 
 2.5–3.9) with `spock check --gpu --workers 64 --json` on the four featured models.
 Cold starts from a fresh `SPOCK_CACHE_DIR` per launch with a resident CUDA worker and
 keeps the driver's `~/.nv/ComputeCache`; warm reuses the PTX cache and the resident
-worker; `--no-cache` sets `SPOCK_CUDA_NO_CACHE=1` and runs without the daemon. Each
-row is the median of three runs, all with the expected exact distinct counts.
+worker; `--no-cache` is the featured setting: it skips the PTX disk cache but still
+uses the resident worker, while `SPOCK_CUDA_NO_CACHE=1` runs without both. Each row is
+the median of three runs, all with the expected exact distinct counts.
 
-| Model | Distinct | Cold before (2027-01-01 00:18) | Cold now | Warm now | `--no-cache` |
-|---|---:|---:|---:|---:|---:|
-| `two_phase_9` | 10,340,352 | 0.981 s | 0.332 s | 0.097 s | 0.622 s |
-| `tcommit_14` | 4,799,352 | 1.802 s | 0.360 s | 0.081 s | 0.620 s |
-| `readers_writers_4` | 2,192,020 | 1.672 s | 0.407 s | 0.063 s | 0.682 s |
-| `ewd426_7` | 823,543 | 0.436 s | 0.396 s | 0.199 s | 0.689 s |
+| Model | Distinct | Cold before (2027-01-01 00:18) | Cold now | Warm now | `--no-cache` | No cache, no worker |
+|---|---:|---:|---:|---:|---:|---:|
+| `two_phase_9` | 10,340,352 | 0.981 s | 0.332 s | 0.097 s | 0.332 s | 0.622 s |
+| `tcommit_14` | 4,799,352 | 1.802 s | 0.360 s | 0.081 s | 0.361 s | 0.620 s |
+| `readers_writers_4` | 2,192,020 | 1.672 s | 0.407 s | 0.063 s | 0.414 s | 0.682 s |
+| `ewd426_7` | 823,543 | 0.436 s | 0.396 s | 0.199 s | 0.409 s | 0.689 s |
 
 The cold compile (`jit`) is now 247, 280, 346 and 186 ms, with BFS 63, 28, 11 and
 14 ms. `clang++ -O1` alone (stdin to stdout, one thread, `sm_75`) takes 232, 265, 328
