@@ -189,5 +189,5 @@ order fixes the error. The corrected membership tests lift a concrete node to
   values changes the model. Likewise, deterministic sampling cannot replace
   `RandomSubset` in sharding_plugin.
 - Unbounded domains used only in membership predicates need structural tests,
-  not invented finite bounds. Recursive actions, record and variant inference,
-  and sibling-module resolution remain separate work.
+  not invented finite bounds. Recursive actions and record and variant inference
+  remain open. No additional importer failures were found in the pinned layouts.
