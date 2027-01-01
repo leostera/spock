@@ -6466,6 +6466,12 @@ impl<'a> Emitter<'a> {
         // Expand inline sub-actions (like `Send(m)`) and flatten conjuncts.
         let mut flat = Vec::new();
         self.flatten_action_conjuncts(expr, &mut flat);
+        // TLC evaluates a conjunction left to right and stops at a literal
+        // FALSE: later conjuncts never run, so they must not demand values
+        // (primed reads in particular) that the disabled branch cannot supply.
+        if let Some(end) = flat.iter().position(|c| matches!(c.kind, ExprKind::Bool(false))) {
+            flat.truncate(end + 1);
+        }
 
         // Conjoined actions share a single successor. Expand through wrappers
         // too: leaving a nested action in the guard list would use it as a Bool.
