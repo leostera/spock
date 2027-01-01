@@ -8784,6 +8784,12 @@ impl<'a> Emitter<'a> {
                 {
                     return self.emit_expr(&value, scope, expected);
                 }
+                // An empty domain has no value to compute, so TLC never
+                // evaluates the body: `[x \in {} |-> 1 \div 0]` is `<<>>`.
+                if self.empty_binder(bounds) && expected.is_some() {
+                    let empty = Expr::new(ExprKind::TupleLit(Vec::new()), body.span);
+                    return self.emit_expr(&empty, scope, expected);
+                }
                 // Keep the declared domain. Replacing this comprehension with
                 // f.update(k, v) can insert k or retain keys that are outside it.
                 let v_exp = match expected {

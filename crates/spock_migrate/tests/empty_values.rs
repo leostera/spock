@@ -94,3 +94,27 @@ fn count_interval_functions_without_enumerating_their_graphs() {
         matches!(o, Outcome::Error { .. })
     });
 }
+
+#[test]
+fn an_empty_function_body_is_never_evaluated() {
+    // TLC builds `[x \in {} |-> body]` without demanding `body`, so an
+    // error in the body cannot surface from an empty domain.
+    for (init, expect_error) in [
+        (r"m = [i \in {} |-> [a |-> 1 \div x]]", false),
+        (r"m = [i \in {x} |-> [a |-> 1 \div x]]", true),
+    ] {
+        let spec = format!(
+            "---- MODULE EmptyFunction ----\nEXTENDS Integers\nVARIABLE m, x\nInit == {init} /\\ x = 1\nNext == UNCHANGED <<m, x>>\n===="
+        );
+        let out =
+            migrate_str(&spec, Some("INIT Init NEXT Next"), &MigrateOptions::default()).unwrap();
+        assert!(out.typecheck_errors.is_empty(), "{:?}\n{}", out.typecheck_errors, out.code);
+        let p = spock_types::load("empty_function.spock", &out.code, None).unwrap();
+        let r = check(&p, &Options::exact());
+        if expect_error {
+            assert!(matches!(r.outcome, Outcome::Error { .. }), "{:?}\n{}", r.outcome, out.code);
+        } else {
+            assert_eq!(r.outcome, Outcome::Ok, "{:?}\n{}", r.outcome, out.code);
+        }
+    }
+}
