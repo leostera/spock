@@ -2629,6 +2629,33 @@ impl<'a> Emitter<'a> {
             return format!("(({lhs_str}) >= {lower})");
         }
 
+        // A sum with an integer variant tested against `Nat`/`Int`
+        // (SwarmKit's `replicas \in Nat`, where `replicas: ReplicasVal`
+        // is `VInt` or a model value): only the integer variant can be a
+        // member, and the other variants are a false result, not an error.
+        if let Some(Ty::Sum(sn)) = eff_ty
+            && matches!(&rhs.kind, ExprKind::IntSet | ExprKind::NatSet)
+            && let Some(sd) = self.env.sums.get(sn).cloned()
+        {
+            let int_variants: Vec<_> = sd
+                .variants
+                .iter()
+                .filter(|(_, vt)| vt.is_int_like())
+                .collect();
+            if int_variants.len() == 1 && int_variants.len() < sd.variants.len() {
+                let (ctor, _) = int_variants[0];
+                let fq = self.env.format_ctor(sn, ctor);
+                let check = if matches!(rhs.kind, ExprKind::NatSet) {
+                    self.nat_membership("_sv")
+                } else {
+                    "true".to_string()
+                };
+                return format!(
+                    "(match {lhs_str} {{ {fq} {{ val: _sv }} => {check}, _ => false }})"
+                );
+            }
+        }
+
         // 1. Primitive infinite / built-in TLA+ sets.
         // A sentinel-collapsed `Option<Int>` is not an integer: the absent
         // value is outside `Nat`/`Int`, not a member to compare.
@@ -4300,9 +4327,46 @@ impl<'a> Emitter<'a> {
                 },
                 expr.span,
             ),
+            // A CASE guarded by actions (SwarmKit's `CASE Orchestrator ->
+            // Transitions.orchestrator`) names an action in its guards. A
+            // value CASE (guards are plain conditions) is left alone so its
+            // arms stay intact for the fairness completeness check.
+            ExprKind::Case { arms, other }
+                if arms.iter().any(|(g, _)| is_action_expr(g, self.env)) =>
+            {
+                Expr::new(
+                    ExprKind::Case {
+                        arms: arms
+                            .iter()
+                            .map(|(g, v)| {
+                                (
+                                    self.inline_step_action(g, depth),
+                                    self.inline_step_action(v, depth),
+                                )
+                            })
+                            .collect(),
+                        other: other
+                            .as_ref()
+                            .map(|o| Box::new(self.inline_step_action(o, depth))),
+                    },
+                    expr.span,
+                )
+            }
             ExprKind::Let { defs, body } => Expr::new(
                 ExprKind::Let {
-                    defs: defs.clone(),
+                    // A local definition can name an action (SwarmKit's
+                    // `LET permitted == ... CASE Orchestrator -> ...`); it must be
+                    // inlined too or the step predicate calls the action.
+                    defs: defs
+                        .iter()
+                        .map(|d| {
+                            let mut inlined = d.clone();
+                            if d.params.is_empty() && !d.is_recursive {
+                                inlined.body = self.inline_step_action(&d.body, depth);
+                            }
+                            inlined
+                        })
+                        .collect(),
                     body: Box::new(self.inline_step_action(body, depth)),
                 },
                 expr.span,
@@ -5659,13 +5723,20 @@ impl<'a> Emitter<'a> {
             for (di, ld) in eager_defs.iter().enumerate() {
                 let remaining: HashSet<&str> =
                     eager_defs[di..].iter().map(|d| d.name.as_str()).collect();
+                // Keep the source order of the guards. A guard that needs a
+                // later binding blocks the ones after it too: hoisting a
+                // demanding guard above a discriminating one changes which
+                // witness fails (e.g. `IsUp(t.node)` before the transition
+                // check would look up `unassigned` in `nodes`).
                 let mut still_pending = Vec::new();
+                let mut blocked = false;
                 for (g, refs) in pending_guards {
-                    if !refs.iter().any(|r| remaining.contains(r.as_str())) {
+                    if !blocked && !refs.iter().any(|r| remaining.contains(r.as_str())) {
                         if !(self.opts.optimize && matches!(g.kind, ExprKind::Bool(true))) {
                             stmts.push(self.emit_action_guard(&g, &inner));
                         }
                     } else {
+                        blocked = true;
                         still_pending.push((g, refs));
                     }
                 }
@@ -7079,13 +7150,20 @@ impl<'a> Emitter<'a> {
             for (di, ld) in zero_arg_defs.iter().enumerate() {
                 let remaining: HashSet<&str> =
                     zero_arg_defs[di..].iter().map(|d| d.name.as_str()).collect();
+                // Keep the source order of the guards. A guard that needs a
+                // later binding blocks the ones after it too: hoisting a
+                // demanding guard above a discriminating one changes which
+                // witness fails (e.g. `IsUp(t.node)` before the transition
+                // check would look up `unassigned` in `nodes`).
                 let mut still_pending = Vec::new();
+                let mut blocked = false;
                 for (g, refs) in pending_guards {
-                    if !refs.iter().any(|r| remaining.contains(r.as_str())) {
+                    if !blocked && !refs.iter().any(|r| remaining.contains(r.as_str())) {
                         if !(self.opts.optimize && matches!(g.kind, ExprKind::Bool(true))) {
                             stmts.push(self.emit_action_guard(&g, &inner));
                         }
                     } else {
+                        blocked = true;
                         still_pending.push((g, refs));
                     }
                 }
@@ -8151,8 +8229,12 @@ impl<'a> Emitter<'a> {
                     && (exp_elem.is_int_like() || matches!(exp_elem.as_ref(), Ty::Unknown(_)))))
         {
             let def_s = self.emit_default_val(exp_elem);
+            // Annotate the binder: the source comprehension's own element
+            // type may be absent (e.g. a field read from a sentinel-collapsed
+            // record), leaving `Some(_v)` with nothing to resolve against.
+            let ov_ty = Ty::Option(inner.clone()).render();
             return format!(
-                "{{ (match _ov {{ Some(_v) => _v, None => ({def_s}) }}) for _ov in ({raw}) }}"
+                "{{ (match _ov {{ Some(_v) => _v, None => ({def_s}) }}) for _ov in ({{ let _ovs: Set<{ov_ty}> = {raw}; _ovs }}) }}"
             );
         }
         // Auto-wrap `Set<Member>` into `Set<Sum>` via `{ Ctor { val: _sv } for _sv in raw }`!
@@ -9034,6 +9116,19 @@ impl<'a> Emitter<'a> {
                     Some(Ty::Set(e)) => Some(e.as_ref()),
                     _ => None,
                 };
+                // A sentinel-collapsed body (`{t.node : t \in running}` with
+                // `node: Option<Node>`) is unwrapped once by the set-level
+                // coercion, which knows the source set's Option type. Emit
+                // the body at that Option type so the two do not stack.
+                if let Some(e) = elem_exp
+                    && !matches!(e, Ty::Option(_))
+                    && let Some(Ty::Option(opt_inner)) = self.guess_expr_ty(body, &inner)
+                    && opt_inner.as_ref() == e
+                {
+                    let opt = Ty::Option(opt_inner);
+                    let b = self.emit_expr(body, &inner, Some(&opt));
+                    return format!("{{ {b} for {bs} }}");
+                }
                 let b = self.emit_expr(body, &inner, elem_exp);
                 format!("{{ {b} for {bs} }}")
             }
@@ -11748,7 +11843,12 @@ impl<'a> Emitter<'a> {
             && let ExprKind::Ident(tn) = &rhs.kind
             && let Some(ty) = self.env.set_def_types.get(tn)
             && self.can_enumerate_named_type(tn, ty)
-            && let Some(Ty::Set(_)) = self.guess_expr_ty(lhs, scope)
+            && let Some(Ty::Set(lhs_elem)) = self.guess_expr_ty(lhs, scope)
+            // Only when the set cannot hold values outside the named type.
+            // A sentinel-collapsed `Set<Option<T>>` (e.g. `{t.node : t \in
+            // running}` with an unassigned task) has extras, so the subset
+            // idiom would wrongly accept it.
+            && !matches!(lhs_elem.as_ref(), Ty::Option(_) | Ty::Unknown(_))
         {
             let ls = self.emit_expr(lhs, scope, None);
             let bv = to_snake(tn);
@@ -11963,6 +12063,36 @@ impl<'a> Emitter<'a> {
             let v = fresh_local_name("_int_value", scope);
             let test = format!("{{ let {v} = {value}; {v} >= 0 || {v} < 0 }}");
             return if matches!(op, InfixOp::NotIn) { format!("!({test})") } else { test };
+        }
+        // A sum tested against Nat (`replicas \in Nat` with
+        // `replicas: ReplicasVal = VInt | model value`) must not project the
+        // other variants to a demanded Int: they simply are not members.
+        if matches!(op, InfixOp::In | InfixOp::NotIn)
+            && matches!(&rhs.kind, ExprKind::NatSet)
+            && self.builtin_domain("Nat")
+            && !self.configured_nat()
+            && let Some(Ty::Sum(sn)) = self.guess_expr_ty(lhs, scope)
+            && let Some(sd) = self.env.sums.get(&sn).cloned()
+        {
+            let int_variants: Vec<_> = sd
+                .variants
+                .iter()
+                .filter(|(_, vt)| vt.is_int_like())
+                .collect();
+            if int_variants.len() == 1 && int_variants.len() < sd.variants.len() {
+                let (ctor, _) = int_variants[0];
+                let fq = self.env.format_ctor(&sn, ctor);
+                let value = self.emit_expr(lhs, scope, None);
+                let present = self.nat_membership("_sv");
+                let check = format!(
+                    "(match {value} {{ {fq} {{ val: _sv }} => {present}, _ => false }})"
+                );
+                return if matches!(op, InfixOp::NotIn) {
+                    format!("!{check}")
+                } else {
+                    check
+                };
+            }
         }
         if matches!(op, InfixOp::In | InfixOp::NotIn)
             && self.builtin_domain("Nat")
@@ -12513,6 +12643,33 @@ impl<'a> Emitter<'a> {
             let r = self.emit_set_value(rhs, scope);
             let want_opt =
                 matches!(expected, Some(Ty::Set(ee)) if matches!(ee.as_ref(), Ty::Option(_)));
+            // A sentinel-collapsed set can hold a sum whose variant is the
+            // left domain (SwarmKit's `Slot \ VSlotsOf(sid)` with
+            // `VSlotsOf: Set<Option<UnionVal2>>`): test the lifted variant and
+            // keep the result in the caller's set type.
+            if let Ty::Option(inner) = rt.as_ref()
+                && let Ty::Sum(sn) = inner.as_ref()
+                && let Some((ctor, _)) = self.env.find_sum_variant(sn, lt.as_ref())
+            {
+                let fq = self.env.format_ctor(sn, &ctor);
+                let lifted = format!("Some({fq} {{ val: _x }})");
+                let kept = match expected {
+                    Some(Ty::Set(ee)) if matches!(ee.as_ref(), Ty::Sum(_)) => {
+                        let target = ee.as_ref();
+                        if let Ty::Sum(esn) = target
+                            && let Some((ect, _)) = self.env.find_sum_variant(esn, lt.as_ref())
+                        {
+                            let efq = self.env.format_ctor(esn, &ect);
+                            format!("{efq} {{ val: _x }}")
+                        } else {
+                            "_x".to_string()
+                        }
+                    }
+                    Some(Ty::Set(ee)) if matches!(ee.as_ref(), Ty::Option(_)) => lifted.clone(),
+                    _ => "_x".to_string(),
+                };
+                return format!("{{ {kept} for _x in {l} if !({lifted} in {r}) }}");
+            }
             return if want_opt {
                 format!("{{ Some(_x) for _x in {l} if !(Some(_x) in {r}) }}")
             } else {
@@ -12991,6 +13148,28 @@ impl<'a> Emitter<'a> {
                 let r = self.emit_set_value(rhs, scope);
                 let check = format!("(match {l} {{ Some(_ov) => _ov in {r}, None => false }})");
                 return if matches!(op, InfixOp::NotIn) { format!("!{check}") } else { check };
+            }
+            // A member of a concrete type tested against a set comprehension
+            // over sentinel-collapsed values (`node \in {t.node : t \in running}`
+            // with `t.node: Option<Node>`): emit the comprehension at the
+            // member's own element type so the absent value is unwrapped.
+            if let Some(lt) = &lty
+                && !matches!(lt, Ty::Option(_) | Ty::Unknown(_))
+                && matches!(rhs.kind, ExprKind::SetMap { .. })
+                && !matches!(&rty, Some(Ty::Set(rt)) if rt.as_ref() == lt)
+                && match &rty {
+                    None => true,
+                    Some(Ty::Set(rt)) => matches!(rt.as_ref(), Ty::Option(_) | Ty::Unknown(_)),
+                    _ => false,
+                }
+            {
+                let l = self.emit_expr(lhs, scope, Some(lt));
+                let r = self.emit_expr(rhs, scope, Some(&Ty::Set(Box::new(lt.clone()))));
+                return if matches!(op, InfixOp::NotIn) {
+                    format!("!({l} in {r})")
+                } else {
+                    format!("{l} in {r}")
+                };
             }
             let elem_exp = match &rty {
                 Some(Ty::Set(e)) => Some(e.as_ref()),

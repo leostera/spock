@@ -296,3 +296,105 @@ Next == /\ slot' = IF vslot \in Slot THEN vslot ELSE unassigned
         m.code
     );
 }
+
+#[test]
+fn sentinel_collapsed_sets_and_sum_membership_model_check() {
+    // SwarmKit's shape: a sentinel-collapsed `node: Option<Node>` field in a
+    // record, a `{t.node : t \in running}` projection compared to `Node`, a
+    // sum tested against `Nat`, and `Slot \ VSlotsOf(sid)` where the vslots
+    // are `Option<Node \cup Slot \cup {unassigned}>`.
+    let spec = r#"---- MODULE M ----
+EXTENDS Naturals
+CONSTANTS n1, t1, unassigned
+Node == {n1}
+Slot == 1..2
+TaskId == {t1}
+VARIABLES tasks, services
+Task == [id: TaskId, node: Node \cup {unassigned}, slot: Slot \cup {unassigned}]
+Spec0 == [replicas: Nat \cup {unassigned}, remove: BOOLEAN]
+Replicas(sid) == services[sid].replicas \in Nat
+VSlotsOf(sid) == { t.slot : t \in { x \in tasks : x.slot /= unassigned } }
+UnusedVSlot(sid) == IF Replicas(sid) THEN Slot \ VSlotsOf(sid) ELSE Node \ VSlotsOf(sid)
+Init == /\ tasks = {}
+        /\ services = [s1 \in {"s1"} |-> [replicas |-> 1, remove |-> FALSE]]
+Add == /\ Replicas("s1") /\ services["s1"].replicas > 0
+       /\ \E slot \in UnusedVSlot("s1") :
+            \E id \in TaskId :
+              tasks' = tasks \cup {[id |-> id, node |-> unassigned, slot |-> slot]}
+       /\ services' = services
+Done == /\ tasks /= {}
+        /\ \A t \in tasks : t.node /= unassigned
+       /\ services' = services
+Next == Add \/ Done
+Inv == Replicas("s1") => services["s1"].replicas \in Nat
+===="#;
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\nCONSTANT n1 = n1\nCONSTANT t1 = t1\nCONSTANT unassigned = unassigned\n";
+    let code = migrate_clean(spec, cfg);
+    assert!(!code.contains("_unresolved_tla_expression"), "{code}");
+}
+
+#[test]
+fn desired_state_compares_the_projected_nodes_to_the_node_domain() {
+    // SwarmKit's `{ t.node : t \in runningTasks } = Node`: the projection is
+    // `Set<Option<Node>>`, so it must not become `all node: Node { node in ... }`
+    // (which would accept an unassigned task).
+    let spec = r#"---- MODULE M ----
+EXTENDS Naturals
+CONSTANTS n1, n2, t1, t2, unassigned
+Node == {n1, n2}
+TaskId == {t1, t2}
+VARIABLES tasks, n
+Task == [id: TaskId, node: Node \cup {unassigned}]
+Init == /\ tasks = {}
+        /\ n = 0
+Assign == /\ n = 0
+          /\ \E id \in TaskId :
+             \E node \in Node :
+               tasks' = tasks \cup {[id |-> id, node |-> node]}
+          /\ n' = 1
+Finish == /\ n = 1 /\ tasks' = tasks /\ n' = 2
+Next == Assign \/ Finish
+Desired == \A sid \in {"s1"} : { t.node : t \in tasks } = Node
+===="#;
+    let cfg = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\nCONSTANT n1 = n1\nCONSTANT n2 = n2\nCONSTANT t1 = t1\nCONSTANT t2 = t2\nCONSTANT unassigned = unassigned\n";
+    let m = migrate_str(spec, Some(cfg), &MigrateOptions::default())
+        .unwrap_or_else(|err| panic!("migrate failed: {err}"));
+    assert!(m.typecheck_errors.is_empty(), "{:?}\n{}", m.typecheck_errors, m.code);
+    assert!(
+        !m.code.contains("all node: Node"),
+        "projection must keep the Option element: {}",
+        m.code
+    );
+    check_clean(&m.code);
+}
+
+#[test]
+fn a_guard_that_needs_a_let_binding_keeps_later_guards_in_source_order() {
+    // SwarmKit's `ProgressTask`: the transition test needs the LET `t2`, and
+    // `IsUp(t.node)` comes after it. Hoisting `IsUp` above the transition test
+    // makes it look up `unassigned` for a task whose transition does not
+    // apply, failing the whole step.
+    let spec = r#"---- MODULE M ----
+EXTENDS Naturals
+CONSTANTS n1, unassigned
+Node == {n1}
+VARIABLES tasks, nodes
+IsUp(n) == nodes[n] = "up"
+Task == [id: Int, status: Int, node: Node \cup {unassigned}]
+Init == /\ tasks = {[id |-> 1, status |-> 5, node |-> unassigned],
+                   [id |-> 2, status |-> 0, node |-> n1]}
+        /\ nodes = [n \in Node |-> "up"]
+Progress == /\ \E t \in tasks :
+              LET t2 == [t EXCEPT !.status = t.status + 1] IN
+              /\ <<t.status, t2.status>> \in {<<0, 1>>}
+              /\ IsUp(t.node)
+              /\ tasks' = {t2}
+           /\ nodes' = nodes
+Stop == /\ UNCHANGED <<tasks, nodes>>
+Next == Progress \/ Stop
+Safe == TRUE
+===="#;
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT Safe\nCHECK_DEADLOCK FALSE\nCONSTANT n1 = n1\nCONSTANT unassigned = unassigned\n";
+    let code = migrate_clean(spec, cfg);
+    assert!(!code.contains("_unresolved_tla_expression"), "{code}");
+}
