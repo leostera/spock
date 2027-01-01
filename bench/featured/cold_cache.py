@@ -21,12 +21,44 @@ the samples themselves are kept so a reader can see the spread.
 
 import argparse
 import json
+import math
+import re
 from pathlib import Path
 import sys
 
 HERE = Path(__file__).resolve().parent
 CASES = json.loads((HERE / "cases.json").read_text())
 PLATFORM_LABELS = {"macos": "macOS", "linux": "Linux"}
+
+
+def check_meta(meta, label):
+    if not isinstance(meta, dict):
+        sys.exit(f"{label}: missing or invalid meta")
+    digest = meta.get("spock_sha256_16")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{16}", digest):
+        sys.exit(f"{label}: missing or malformed spock_sha256_16")
+    for key in ("host", "os", "workers"):
+        if not meta.get(key):
+            sys.exit(f"{label}: missing {key}")
+
+
+def match_host(cold, other, label):
+    for key in ("host", "os", "workers"):
+        if str(cold[key]) != str(other[key]):
+            sys.exit(f"{label}: {key} differs from cold run")
+
+
+def timed_seconds(record, label, gate):
+    for key in ("load_before", "load_after", "wall_s"):
+        value = record.get(key)
+        if type(value) not in (float, int) or not math.isfinite(value) or value < 0:
+            sys.exit(f"{label}: missing or invalid {key}")
+        if key != "wall_s" and value > gate:
+            sys.exit(f"{label}: {key} {value} above the {gate} gate")
+    seconds = round(record["wall_s"], 6)
+    if seconds <= 0:
+        sys.exit(f"{label}: nonpositive wall_s")
+    return seconds
 
 
 def load(path, label, gate):
@@ -42,25 +74,27 @@ def load(path, label, gate):
             if meta is not None:
                 sys.exit(f"{label}: {path} has more than one meta line")
             meta = record["meta"]
+            check_meta(meta, label)
         elif record.get("summary"):
             continue
         elif record.get("warmup"):
             continue
         else:
+            if record.get("case") not in CASES:
+                sys.exit(f"{label}: unknown case")
             rows.setdefault(record["case"], []).append(record)
     if meta is None:
         sys.exit(f"{label}: {path} has no meta line")
     for case, rs in rows.items():
         for r in rs:
-            if not r.get("ok"):
-                sys.exit(f"{label}: {path} has a failed {case} launch: {r}")
+            if r.get("ok") is not True or r.get("rc") != 0 or r.get("timed_out"):
+                sys.exit(f"{label}: {path} has a failed {case} launch")
+            if r.get("generated") != CASES[case]["generated"]:
+                sys.exit(f"{label}: {path} {case} generated count mismatch")
             expected = CASES[case]["distinct"]
             if r.get("distinct") != expected:
                 sys.exit(f"{label}: {path} {case} distinct {r.get('distinct')} != {expected}")
-            load = max(r.get("load_before", 0.0), r.get("load_after", 0.0))
-            if load > gate:
-                sys.exit(f"{label}: {path} {case} ran at load {load} above the {gate} gate")
-    samples = {case: [r["wall_s"] for r in rs] for case, rs in rows.items()}
+    samples = {case: [timed_seconds(r, f"{label} {case}", gate) for r in rs] for case, rs in rows.items()}
     # Whether the timed launches were served by an already-running GPU worker. A cold kernel
     # cache on a warm worker excludes the one-time worker start, so it is not the same thing
     # as a first launch on a fresh machine.
@@ -78,12 +112,13 @@ def cell(samples, case, count, label):
 def load_first_launch(path, label, gate):
     """Return (meta, [wall_s, ...]) for a first-launch run with no GPU worker.
 
-    Each trial kills the worker and launches cold, so the first launch pays the one-time
+    Each trial begins without a running worker, so the first launch pays the one-time
     worker start. The trials are kept so the cell is the same statistic as every other
     cell (the fastest of the last `--samples` trials).
     """
     meta = None
     trials = []
+    seen = set()
     for line in Path(path).read_text().splitlines():
         line = line.strip()
         if not line:
@@ -93,13 +128,17 @@ def load_first_launch(path, label, gate):
             if meta is not None:
                 sys.exit(f"{label}: {path} has more than one meta line")
             meta = record["meta"]
+            check_meta(meta, label)
+            if meta.get("mode") != "first-launch-no-worker" or meta.get("case") != "two_phase_9":
+                sys.exit(f"{label}: expected first-launch-no-worker on two_phase_9")
         elif record.get("kind") == "first_launch_no_worker":
-            if record.get("rc", 0) != 0:
+            trial = record.get("trial")
+            if type(trial) is not int or trial < 0 or trial in seen:
+                sys.exit(f"{label}: missing, invalid or duplicate trial")
+            seen.add(trial)
+            if record.get("rc") != 0 or record.get("timed_out") or record.get("ok") is False:
                 sys.exit(f"{label}: {path} trial {record.get('trial')} exited {record.get('rc')}")
-            load = max(record.get("load_before", 0.0), record.get("load_after", 0.0))
-            if load > gate:
-                sys.exit(f"{label}: {path} trial {record.get('trial')} ran at load {load} above the {gate} gate")
-            trials.append(record["wall_s"])
+            trials.append(timed_seconds(record, f"{label} trial {trial}", gate))
     if meta is None:
         sys.exit(f"{label}: {path} has no meta line")
     if not trials:
@@ -152,6 +191,8 @@ def main():
     ap.add_argument("--timeout", type=int, default=120)
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
+    if a.samples < 1 or not math.isfinite(a.gate) or a.gate < 0:
+        sys.exit("--samples must be positive and --gate finite and nonnegative")
 
     def pairs(items, kind):
         out = {}
@@ -159,6 +200,8 @@ def main():
             platform, _, path = item.partition("=")
             if platform not in PLATFORM_LABELS or not path:
                 sys.exit(f"--{kind} needs PLATFORM=FILE with PLATFORM in {sorted(PLATFORM_LABELS)}")
+            if platform in out:
+                sys.exit(f"duplicate --{kind} for {platform}")
             out[platform] = path
         return out
 
@@ -186,6 +229,7 @@ def main():
         if cold_meta["spock_sha256_16"] != warm_meta["spock_sha256_16"]:
             sys.exit(f"{label}: cold is {cold_meta['spock_sha256_16']} but warm is "
                      f"{warm_meta['spock_sha256_16']}; a cold and a warm cell must be the same binary")
+        match_host(cold_meta, warm_meta, f"{label} warm")
         platform_block = {
             "label": label,
             "host": cold_meta.get("host"),
@@ -214,6 +258,7 @@ def main():
             if nod_meta["spock_sha256_16"] != cold_meta["spock_sha256_16"]:
                 sys.exit(f"{label}: cold is {cold_meta['spock_sha256_16']} but no-daemon is "
                          f"{nod_meta['spock_sha256_16']}; they must be the same binary")
+            match_host(cold_meta, nod_meta, f"{label} no-daemon")
             if nod_resident:
                 sys.exit(f"{label}: no-daemon run was served by a resident worker")
             platform_block["no_daemon_s"] = {}
@@ -227,11 +272,10 @@ def main():
             if fl_meta["spock_sha256_16"] != cold_meta["spock_sha256_16"]:
                 sys.exit(f"{label}: cold is {cold_meta['spock_sha256_16']} but first-launch is "
                          f"{fl_meta['spock_sha256_16']}; they must be the same binary")
-            chosen = fl_trials[-a.samples:]
-            if len(chosen) != a.samples:
-                sys.exit(f"{label} first launch: {len(chosen)} trials, need {a.samples}")
-            platform_block["first_launch_samples_s"] = [round(s, 6) for s in chosen]
-            platform_block["first_launch_s"] = min(round(s, 6) for s in chosen)
+            match_host(cold_meta, fl_meta, f"{label} first launch")
+            chosen = cell(fl_trials, fl_meta["case"], a.samples, f"{label} first launch")
+            platform_block["first_launch_samples_s"] = chosen
+            platform_block["first_launch_s"] = min(chosen)
         if platform in platform_versions:
             platform_block["spock_version"] = platform_versions[platform]
         platforms[platform] = platform_block

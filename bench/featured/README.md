@@ -32,7 +32,7 @@ same counter pattern as `UniqueToken` in TLA+ and includes weak fairness. The st
 Both hosts used the same tool versions, taken from the latest releases on
 2026-12-31:
 
-- Spock `ff76c531` (reports 0.21.0; shipped as v0.22.0)
+- Spock development build `ff76c531` (reports 0.21.0, not the v0.22.0 release)
 - [sTLA+ 1.47.0](https://github.com/vjeux/stlaplus/releases/tag/v1.47.0)
 - warpspec 0.5.0 (commit `a2a8d54e`; no tag yet)
 - [manyan 0.39.0](https://github.com/soasme/manyan/releases/tag/v0.39.0)
@@ -75,8 +75,8 @@ where the GPU is usable:
 | Linux 7.0.0-43 | Threadripper 2990WX | 64 | RTX 2080 Ti (CUDA) |
 
 Spock uses `--gpu` (Metal on macOS, CUDA on Linux), sTLA+ its native compiler,
-manyan `-jit -lncheck final`, everystate `-lncheck final`, ttla `--gpu` (which
-declines to CPU on these models), TLC `-lncheck final`, and Quint its TLC backend.
+manyan `-jit -lncheck final`, everystate `-lncheck final`, ttla `--gpu` (CPU JIT
+fallback on macOS, CPU fallback on Linux because Metal is unavailable), TLC `-lncheck final`, and Quint its TLC backend.
 warpspec 0.5.0's Metal path fails or hangs on four of the five re-measured models in
 the earlier-runs group (cf1s-folklore-4, boulanger-3, slush-medium, dijkstra-mutex-4),
 so those entries ran with `--cpu --threads N`; two-phase-10 checked on Metal with `--gpu`.
@@ -135,6 +135,19 @@ not have been served by a resident worker. `--first-launch` takes a raw JSONL of
 launch with no worker running yet (the worker is stopped before each trial), and the
 cell is the fastest of the last three trials, the same rule as every other cell. Both
 files carry a `meta` line with `spock_sha256_16`, so a mismatched binary is refused.
+
+The Linux TwoPhase (9 RMs) worker-start cell uses the **first complete load-recorded
+series** on 2027-01-01, not the fastest series. The driver cache
+(`~/.nv/ComputeCache`) was not cleared. These are whole checks, not isolated startup times.
+The three captures are retained separately; only the first row enters the snapshot.
+
+| Capture | First launches in order (ms) | Reason |
+| --- | --- | --- |
+| rel3, 13:58:15 UTC | 434.002, 342.176, 351.222 | First trio with binary identity and loads; minimum 342.176 ms |
+| rel3b, 13:58:21 UTC | 356.141, 353.557, 360.093 | Later confirmation, excluded |
+| Earlier uninstrumented rel3 | 343.734, 347.581, 346.507 | No hash or loads; excluded (median 346.507 ms) |
+
+Test the generator offline with `python3 -m unittest discover -s bench/featured -p test_cold_cache.py`.
 
 **Compare tools only within one host.** These are same-host comparisons: the two
 machines have different core counts and GPUs, so a time from one row must not be
