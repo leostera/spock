@@ -33,13 +33,69 @@ fn nullary_boolean_overrides_keep_both_truth_values() {
     }
 }
 
+fn outcome(code: &str) -> Outcome {
+    let program = spock_types::load("toggle.spock", code, None).unwrap();
+    let r = check(&program, &Options { workers: 1, ..Options::exact() });
+    assert!(r.unchecked.is_empty(), "{:?}", r.unchecked);
+    r.outcome
+}
+
 #[test]
-fn boolean_override_requires_a_declared_value_constant() {
-    let cfg = "CONSTANT Flag <- FALSE\nINIT Init NEXT Next";
-    for decl in ["CONSTANT Flag(_)", ""] {
-        let src = SOURCE.replace("CONSTANT Flag", decl).replace("b = Flag", "b = TRUE");
-        assert!(migrate_str(&src, Some(cfg), &MigrateOptions::default()).is_err());
+fn boolean_override_replaces_parameterized_calls_without_evaluating_arguments() {
+    let src = r"---- MODULE Pick ----
+EXTENDS Integers
+CONSTANT Flag(_)
+VARIABLE x
+Init == x = 0
+Next == x' = IF Flag(1 \div 0) THEN 1 ELSE 2
+Inv == x \in {0, 1}
+====";
+    for flag in ["TRUE", "FALSE"] {
+        let cfg = format!("CONSTANT Flag <- {flag}\nINIT Init NEXT Next INVARIANT Inv");
+        let m = migrate_str(src, Some(&cfg), &MigrateOptions::default()).unwrap();
+        assert!(m.typecheck_errors.is_empty(), "{:?}\n{}", m.typecheck_errors, m.code);
+        let outcome = outcome(&m.code);
+        if flag == "TRUE" {
+            assert!(matches!(outcome, Outcome::Ok), "{outcome:?}");
+        } else {
+            assert!(matches!(outcome, Outcome::InvariantViolated { .. }), "{outcome:?}");
+        }
     }
+}
+
+#[test]
+fn boolean_override_disables_defined_actions() {
+    let src = r"---- MODULE Store ----
+EXTENDS Integers
+VARIABLE x
+Step(n) == /\ n > 0 /\ x' = n
+Init == x = 0
+Next == \/ x' = x \/ \E n \in {1, 2} : Step(n)
+Inv == x \in {0, 1}
+====";
+    let enabled = migrate_str(
+        src,
+        Some("INIT Init NEXT Next INVARIANT Inv"),
+        &MigrateOptions::default(),
+    )
+    .unwrap();
+    assert!(matches!(outcome(&enabled.code), Outcome::InvariantViolated { .. }));
+    let disabled = migrate_str(
+        src,
+        Some("CONSTANT Step <- FALSE\nINIT Init NEXT Next INVARIANT Inv"),
+        &MigrateOptions::default(),
+    )
+    .unwrap();
+    assert!(disabled.typecheck_errors.is_empty(), "{:?}", disabled.typecheck_errors);
+    assert!(matches!(outcome(&disabled.code), Outcome::Ok));
+}
+
+#[test]
+fn boolean_override_requires_a_declared_identifier() {
+    let cfg = "CONSTANT Flag <- FALSE\nINIT Init NEXT Next";
+    let src = SOURCE.replace("CONSTANT Flag\n", "");
+    let err = migrate_str(&src, Some(cfg), &MigrateOptions::default()).err().unwrap();
+    assert!(err.contains("unknown identifier Flag"), "{err}");
 }
 
 #[test]

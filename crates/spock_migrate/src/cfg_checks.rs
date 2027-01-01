@@ -321,6 +321,37 @@ fn rewrite_calls(expr: &Expr, overrides: &[BuiltinOverride<'_>], ints: Option<&E
     Expr::new(kind, expr.span)
 }
 
+/// TLC substitutes a boolean literal for the whole operator, so call arguments
+/// are never evaluated. Spock evaluates arguments eagerly: drop them instead.
+fn rewrite_literal_calls(expr: &Expr, source: &str, arity: usize, value: bool) -> Expr {
+    // A private marker survives binder shadowing through `subst_expr`.
+    const MARKER: &str = "\u{0}cfg_literal";
+    let mut bindings = HashMap::new();
+    bindings.insert(
+        source.to_owned(),
+        Expr::new(ExprKind::Ident(MARKER.to_owned()), expr.span),
+    );
+    let substituted = crate::action::subst_expr(expr, &bindings);
+    fn walk(expr: &Expr, source: &str, arity: usize, value: bool) -> Expr {
+        match &expr.kind {
+            ExprKind::Apply { callee, .. }
+                if matches!(&callee.kind, ExprKind::Ident(n) if n == MARKER) =>
+            {
+                return Expr::new(ExprKind::Bool(value), expr.span);
+            }
+            ExprKind::Ident(n) if n == MARKER => {
+                if arity == 0 {
+                    return Expr::new(ExprKind::Bool(value), expr.span);
+                }
+                return Expr::new(ExprKind::Ident(source.to_owned()), expr.span);
+            }
+            _ => {}
+        }
+        crate::parse::map_expr_children_mut(expr, &mut |c| walk(c, source, arity, value))
+    }
+    walk(&substituted, source, arity, value)
+}
+
 fn arity(module: &TlaModule, name: &str) -> Option<usize> {
     module
         .defs
@@ -428,6 +459,8 @@ pub(super) fn apply_overrides(module: &mut TlaModule, cfg: &mut TlcConfig) -> Re
     let mut literals = Vec::new();
     let mut replace = Vec::new();
     let mut builtins = Vec::new();
+    let mut literal_calls: Vec<(String, usize, bool)> = Vec::new();
+    let mut drop_entries = HashSet::new();
     let mut ints = None;
     for (at, entry) in cfg.constants.iter().enumerate() {
         let source = &entry.name;
@@ -447,13 +480,26 @@ pub(super) fn apply_overrides(module: &mut TlaModule, cfg: &mut TlcConfig) -> Re
         }) {
             return Err(format!("chained overrides through {target} in .cfg"));
         }
-        // Treat built-in truth values as nullary operators. Delay the
-        // rewrite until all checks have seen the original override chain.
-        if matches!(target.as_str(), "TRUE" | "FALSE")
-            && entry.module.is_none()
-            && module.constants.iter().any(|c| c.name == entry.name && c.arity == 0)
-        {
-            literals.push((at, target == "TRUE"));
+        // TLC substitutes a truth value for the whole operator at any arity
+        // without evaluating arguments. Keep a nullary constant's value, and
+        // lower every other form to the literal at its call sites.
+        if matches!(target.as_str(), "TRUE" | "FALSE") && entry.module.is_none() {
+            let value = target == "TRUE";
+            if module.constants.iter().any(|c| c.name == entry.name && c.arity == 0) {
+                literals.push((at, value));
+                continue;
+            }
+            let Some(lhs) = arity(module, source) else {
+                return Err(format!("unknown identifier {source} overridden in .cfg"));
+            };
+            drop_entries.insert(at);
+            if lhs == 0
+                && let Some(index) = module.defs.iter().position(|op| &op.name == source)
+            {
+                replace.push((index, Expr::new(ExprKind::Bool(value), module.defs[index].span)));
+            } else {
+                literal_calls.push((source.clone(), lhs, value));
+            }
             continue;
         }
         let rhs = arity(module, target)
@@ -541,6 +587,19 @@ pub(super) fn apply_overrides(module: &mut TlaModule, cfg: &mut TlcConfig) -> Re
     for (index, body) in replace {
         module.defs[index].body = body;
     }
+    for (source, arity, value) in &literal_calls {
+        for def in &mut module.defs {
+            def.body = rewrite_literal_calls(&def.body, source, *arity, *value);
+        }
+        for assumption in &mut module.assumes {
+            assumption.expr = rewrite_literal_calls(&assumption.expr, source, *arity, *value);
+        }
+        for instance in &mut module.instances {
+            for (_, expr) in &mut instance.substitutions {
+                *expr = rewrite_literal_calls(expr, source, *arity, *value);
+            }
+        }
+    }
     if !builtins.is_empty() || ints.is_some() {
         for def in &mut module.defs {
             def.body = rewrite_calls(&def.body, &builtins, ints.as_ref());
@@ -551,6 +610,14 @@ pub(super) fn apply_overrides(module: &mut TlaModule, cfg: &mut TlcConfig) -> Re
     }
     for (at, value) in literals {
         cfg.constants[at].kind = AssignKind::Value(CfgVal::Bool(value));
+    }
+    if !drop_entries.is_empty() {
+        cfg.constants = std::mem::take(&mut cfg.constants)
+            .into_iter()
+            .enumerate()
+            .filter(|(at, _)| !drop_entries.contains(at))
+            .map(|(_, entry)| entry)
+            .collect();
     }
     if ints.is_some() {
         cfg.constants.retain(|entry| entry.name != "Int");
