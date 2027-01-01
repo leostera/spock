@@ -9,7 +9,7 @@ export interface VersionEdit {
   after: string;
 }
 
-const UNPUBLISHED: readonly string[] = ["spock_oracle", "spock_wasm", "spock_dst_wasm"];
+const UNPUBLISHED: readonly string[] = ["spock_oracle", "spock_wasm", "spock_dst_wasm", "spock_diff"];
 const MEMBERS: readonly string[] = [...CRATES, ...UNPUBLISHED];
 const DEPENDENCY_KINDS = ["dependencies", "dev-dependencies", "build-dependencies"];
 function read(root: string, path: string): string {

@@ -1394,7 +1394,7 @@ impl SpockMcpServer {
         if let Some(0) = args.workers {
             return Err("`workers` must be a positive integer (>= 1)".into());
         }
-        let mut opts = spock_diff::DiffOptions {
+        let mut opts = crate::diff::DiffOptions {
             depth: args.depth,
             structural_only: args.structural,
             model: args.model.clone(),
@@ -1413,7 +1413,7 @@ impl SpockMcpServer {
                     None => std::env::current_dir()
                         .map_err(|e| format!("failed to determine current directory: {e}"))?,
                 };
-                spock_diff::diff_git(&dir, args.base.as_deref(), &opts)?
+                crate::diff::diff_git(&dir, args.base.as_deref(), &opts)?
             }
             (Some(a_raw), Some(b_raw)) => {
                 if args.base.is_some() {
@@ -1431,7 +1431,7 @@ impl SpockMcpServer {
                     Some(p) => Some(self.resolve_path(p, "b_cfg")?),
                     None => None,
                 };
-                spock_diff::diff_pair_paths(
+                crate::diff::diff_pair_paths(
                     &a_path,
                     a_cfg.as_deref(),
                     &b_path,
@@ -1446,12 +1446,12 @@ impl SpockMcpServer {
             }
         };
 
-        let exit_code = spock_diff::worst_exit_code(&reports);
+        let exit_code = crate::diff::worst_exit_code(&reports);
         let verdict = reports
             .iter()
             .map(|r| r.verdict)
             .max_by_key(|v| v.severity())
-            .map_or("identical", spock_diff::Verdict::as_str);
+            .map_or("identical", crate::diff::Verdict::as_str);
 
         serde_json::to_string_pretty(&json!({
             "verdict": verdict,

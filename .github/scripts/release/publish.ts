@@ -130,7 +130,7 @@ export async function publishCrates(manifest: Manifest, io: Providers = provider
   for (const name of CRATES) if (!missing.includes(name)) args.push("--exclude", name);
   // publish --dry-run removes its .crate files. package verifies and retains the
   // exact selection for comparison; unlike publish it also selects unpublished members.
-  await io.run(["cargo", "gc", "package", ...args.slice(3), "--exclude", "spock_oracle", "--exclude", "spock_wasm", "--exclude", "spock_dst_wasm"],
+  await io.run(["cargo", "gc", "package", ...args.slice(3), "--exclude", "spock_oracle", "--exclude", "spock_wasm", "--exclude", "spock_dst_wasm", "--exclude", "spock_diff"],
     noOtherCredentials);
   // Cargo repackages during publish. Compare this exact selection BEFORE upload,
   // then verify remote bytes afterwards; never allow dirty/no-verify packing.

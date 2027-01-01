@@ -116,10 +116,11 @@ execution.
 
 The manifest and provenance stay as Actions artifacts.
 
-The twelve published crates are `spock_cache`, `spock_ir`, `spock_syntax`,
+The fifteen published crates are `spock_cache`, `spock_ir`, `spock_syntax`,
 `spock_engine`, `spock_smt`, `spock_types`, `spock_check`, `spock_gpu`,
-`spock_lsp`, `spock_report`, `spock-cli` and `spock_trace`. `spock_oracle` and
-`spock_wasm` are never published, but their lock entries move with the
+`spock_lint`, `spock_lsp`, `spock_migrate`, `spock_report`, `spock-cli`,
+`spock_trace` and `tear_spock`. `spock_oracle`, `spock_wasm`, `spock_dst_wasm`
+and `spock_diff` are never published, but their lock entries move with the
 workspace version.
 
 ### Lifecycle and failure semantics

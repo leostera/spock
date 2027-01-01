@@ -69,10 +69,10 @@ describe("release boundary parsers", () => {
     test("reject source " + JSON.stringify(invalid), () => expect(() => parseSha(invalid)).toThrow());
   }
   test("seven release archives and checksums, five bundled binaries", () => {
-    expect(CRATES).toHaveLength(16);
-    expect(CRATES).toContain("spock_diff");
+    expect(CRATES).toHaveLength(15);
     expect(CRATES).not.toContain("spock_wasm");
     expect(CRATES).not.toContain("spock_dst_wasm");
+    expect(CRATES).not.toContain("spock_diff");
     expect(NPM).toHaveLength(3);
     expect(ARCHIVES).toHaveLength(8);
     expect(Object.values(TARGETS).filter(Boolean).sort()).toEqual([
@@ -359,7 +359,7 @@ describe("successful mocked publication and retry", () => {
       const excluded = args.flatMap((a, i) => a === "--exclude" ? [args[i + 1]!] : []);
       const selected = CRATES.filter(n => !excluded.includes(n));
       if (args[2] === "package") {
-        expect(excluded).toContain("spock_oracle"); expect(excluded).toContain("spock_wasm"); expect(excluded).toContain("spock_dst_wasm");
+        expect(excluded).toContain("spock_oracle"); expect(excluded).toContain("spock_wasm"); expect(excluded).toContain("spock_dst_wasm"); expect(excluded).toContain("spock_diff");
         expect(env?.CARGO_REGISTRY_TOKEN).toBeUndefined();
         for (const name of selected) writeFileSync(join(root, `target/package/${name}-${version}.crate`), bytes);
       } else if (args[2] === "publish") {
@@ -436,7 +436,7 @@ describe("workflow permission and ordering contract", () => {
   test("stage and apply keep verified .crate files; publish --dry-run deletes them", () => {
     const text = JSON.stringify(workflow);
     expect(text).not.toContain("--dry-run");
-    expect(text.split("cargo gc package --workspace --exclude spock_oracle --exclude spock_wasm --exclude spock_dst_wasm --locked")).toHaveLength(3);
+    expect(text.split("cargo gc package --workspace --exclude spock_oracle --exclude spock_wasm --exclude spock_dst_wasm --exclude spock_diff --locked")).toHaveLength(3);
   });
   test("the release publishes packages only; the site is deployed separately", () => {
     expect(jobs.site).toBeUndefined();

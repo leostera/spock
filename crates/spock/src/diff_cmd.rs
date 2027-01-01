@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use spock_diff::{
+use crate::diff::{
     DEFAULT_MAX_STATES, DiffOptions, DiffTimings, diff_git_with_timings,
     diff_pair_paths_with_timings, format_human, worst_exit_code,
 };

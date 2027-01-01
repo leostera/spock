@@ -35,7 +35,6 @@ rmcp = { version = "3.13", default-features = false, features = ["base64", "macr
 rusqlite = { version = "0.43", features = ["bundled", "functions", "backup"] }
 spock_cache = { workspace = true }
 spock_check = { workspace = true }
-spock_diff = { workspace = true }
 spock_engine = { workspace = true }
 spock_gpu = { workspace = true }
 spock_ir = { workspace = true }

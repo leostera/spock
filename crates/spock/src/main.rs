@@ -9,6 +9,7 @@ mod cloud_cmd;
 mod cloud_node;
 mod config;
 mod daemon_cmd;
+mod diff;
 mod diff_cmd;
 mod dst_wasm;
 mod fmt_cmd;

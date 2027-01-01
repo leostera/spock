@@ -3142,7 +3142,6 @@ dependencies = [
  "sha2 0.10.9",
  "spock_cache",
  "spock_check",
- "spock_diff",
  "spock_engine",
  "spock_gpu",
  "spock_ir",
