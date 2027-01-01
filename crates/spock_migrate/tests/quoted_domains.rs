@@ -146,3 +146,52 @@ Next == member' = Absent
     let env = infer_module(&aliased, &cfg);
     assert_eq!(env.consts.get("Members").map(|c| &c.ty), Some(&Ty::Set(Box::new(Ty::Str))));
 }
+
+#[test]
+fn a_module_string_literal_outside_a_configured_set_disables_closed_enums() {
+    // `KEYS = {"key1", "key2"}` in the cfg, but the module also puts
+    // `controlKey == "controlKey"` in the same key space
+    // (leapfrog: `KEY_SPACE = KEYS \union {controlKey}`).
+    let module = parse_tla(
+        r#"---- MODULE Leapfrog ----
+CONSTANTS KEYS
+VARIABLES key_space
+controlKey == "controlKey"
+Init == key_space = KEYS \union {controlKey}
+Next == UNCHANGED key_space
+Safe == controlKey \in key_space
+===="#,
+    )
+    .unwrap();
+    let cfg = parse_cfg(r#"CONSTANTS KEYS = {"key1", "key2"}"#).unwrap();
+    let env = infer_module(&module, &cfg);
+    assert_eq!(env.vars["key_space"], Ty::Set(Box::new(Ty::Str)));
+    assert_eq!(env.consts.get("KEYS").map(|c| &c.ty), Some(&Ty::Set(Box::new(Ty::Str))));
+    let m = migrate_str(
+        r#"---- MODULE Leapfrog ----
+CONSTANTS KEYS
+VARIABLES key_space
+controlKey == "controlKey"
+Init == key_space = KEYS \union {controlKey}
+Next == UNCHANGED key_space
+Safe == controlKey \in key_space
+===="#,
+        Some(
+            r#"CONSTANTS KEYS = {"key1", "key2"}
+INIT Init
+NEXT Next
+INVARIANT Safe"#,
+        ),
+        &MigrateOptions::default(),
+    )
+    .unwrap();
+    assert!(m.typecheck_errors.is_empty(), "{:?}\n{}", m.typecheck_errors, m.code);
+    // Disjoint configured sets without module literals still keep their enums.
+    let disjoint = parse_tla(
+        "---- MODULE Disjoint ----\nCONSTANTS Keys, Values\nVARIABLES kv\nInit == kv = [k \\in Keys |-> \"v\"]\nNext == UNCHANGED kv\n====",
+    )
+    .unwrap();
+    let cfg = parse_cfg(r#"CONSTANTS Keys = {"k1", "k2"} Values = {"v1", "v2"}"#).unwrap();
+    let env = infer_module(&disjoint, &cfg);
+    assert!(matches!(env.set_def_types.get("Keys"), Some(Ty::Enum(_))));
+}
