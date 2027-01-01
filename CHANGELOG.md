@@ -41,8 +41,8 @@ real-world TLA+/Quint migration support.
 - **Progressive-disclosure guides**: new Markdown guides for install, syntax,
   TLA+/Quint migration, daemon upkeep, bug hunting, and `spock diff` are served
   at `spocklang.dev/*.md`.
-- **`spock_dst_wasm` crate**: moved from `dst/spock-dst-wasm` to
-  `crates/spock_dst_wasm` and deduplicated with the copy embedded in `spock`.
+- **`spock_dst_wasm` crate**: moved from `dst/spock-dst-wasm` into the
+  `crates/spock_dst_wasm` workspace crate.
 
 ### Changed
 

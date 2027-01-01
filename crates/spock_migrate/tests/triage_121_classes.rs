@@ -141,7 +141,6 @@ Next == /\ log' = (IF Cardinality(DOMAIN log) = 0
     check_clean(&m.code);
 }
 
-
 #[test]
 fn int_keyed_function_reads_back_into_sequence_layout() {
     // A TLA+ sequence is a function on `1..Len`; ObjWAL's

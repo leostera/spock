@@ -3143,7 +3143,6 @@ dependencies = [
  "spock_cache",
  "spock_check",
  "spock_diff",
- "spock_dst_wasm",
  "spock_engine",
  "spock_gpu",
  "spock_ir",

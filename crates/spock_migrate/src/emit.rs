@@ -16092,13 +16092,7 @@ impl<'a> Emitter<'a> {
     // A record update `S { ..base, f: v }` needs `base` to be a place
     // expression. A computed base (a `match` or `if` expression) must be
     // bound to a local first, because the update syntax rejects `..(...)`.
-    fn spread_struct(
-        &self,
-        name: &str,
-        base: &str,
-        assigns: &[String],
-        scope: &Scope,
-    ) -> String {
+    fn spread_struct(&self, name: &str, base: &str, assigns: &[String], scope: &Scope) -> String {
         let simple = !base.is_empty()
             && base
                 .bytes()
