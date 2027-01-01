@@ -15,8 +15,10 @@ import { paintTerminal } from './sessions.ts';
 
 export const REPO = 'https://github.com/leostera/spock';
 export const LATEST_CHANGELOG_PATH = `/changelog/v${EXAMPLES_VERSION.replace(/\.0$/, '')}`;
+/** Default social card: the latest release's Open Graph image. */
+export const DEFAULT_OG_IMAGE = `https://spocklang.dev/og/${LATEST_CHANGELOG_PATH.split('/').pop()}.png`;
 /** Cache-busting revision for /site.css, /site.js, and /changelog-viz.js. */
-export const ASSET_REV = '20270101d';
+export const ASSET_REV = '20270101e';
 
 export type NavSection =
   | 'home'
@@ -268,8 +270,9 @@ export function pageShell(opts: {
     .join('');
   const ogTitle = esc(opts.ogTitle ?? opts.title);
   const ogDesc = esc(opts.ogDescription ?? opts.description);
-  const ogImageTags = opts.ogImage
-    ? `\n<meta property="og:image" content="${esc(opts.ogImage)}">\n<meta property="og:image:width" content="1200">\n<meta property="og:image:height" content="630">\n<meta name="twitter:card" content="summary_large_image">\n<meta name="twitter:title" content="${ogTitle}">\n<meta name="twitter:description" content="${ogDesc}">\n<meta name="twitter:image" content="${esc(opts.ogImage)}">`
+  const ogImage = opts.ogImage ?? DEFAULT_OG_IMAGE;
+  const ogImageTags = ogImage
+    ? `\n<meta property="og:image" content="${esc(ogImage)}">\n<meta property="og:image:width" content="1200">\n<meta property="og:image:height" content="630">\n<meta name="twitter:card" content="summary_large_image">\n<meta name="twitter:title" content="${ogTitle}">\n<meta name="twitter:description" content="${ogDesc}">\n<meta name="twitter:image" content="${esc(ogImage)}">`
     : `\n<meta name="twitter:card" content="summary">\n<meta name="twitter:title" content="${ogTitle}">\n<meta name="twitter:description" content="${ogDesc}">`;
   const main = opts.wrapMain === false ? opts.body : `<main class="subpage">\n${opts.body}\n</main>`;
   return `<!doctype html>
@@ -284,6 +287,7 @@ export function pageShell(opts: {
 <meta property="og:description" content="${ogDesc}">
 <meta property="og:type" content="${opts.ogType ?? 'website'}">
 <meta property="og:url" content="${esc(opts.ogUrl)}">${ogImageTags}
+<link rel="canonical" href="${esc(opts.ogUrl)}">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="preload" href="/fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/site.css?v=${ASSET_REV}">

@@ -20,6 +20,10 @@ import { installPage } from './install.ts';
 import { INSTALL_GUIDE_PATH } from './onboarding.ts';
 import { researchPage } from './research.ts';
 import { playground } from './try/page.ts';
+import { CHAPTERS } from './book/chapters/index.ts';
+import { RELEASES } from './changelog/index.ts';
+import { GUIDE_PATHS } from './guides.ts';
+import { benchmarkSlugs } from './benchmarks.ts';
 
 const HTML = {
   'content-type': 'text/html; charset=utf-8',
@@ -40,6 +44,12 @@ const TRY = {
     "default-src 'none'; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
 
+const SITEMAP = {
+  'content-type': 'application/xml; charset=utf-8',
+  'cache-control': 'public, max-age=300',
+  'x-content-type-options': 'nosniff',
+};
+
 const MARKDOWN = {
   'content-type': 'text/markdown; charset=utf-8',
   'cache-control': 'public, max-age=300',
@@ -49,9 +59,34 @@ const MARKDOWN = {
 const GUIDE_PAGES: Record<string, { body: () => string; headers: Record<string, string> }> =
   Object.fromEntries(GUIDES.map((guide) => [guide.path, { body: () => guide.body, headers: MARKDOWN }]));
 
+/** Every indexable HTML route, for /sitemap.xml. */
+export function sitemapPaths(): string[] {
+  return [
+    '/', '/benchmarks', '/compare', '/compare/tla', '/compare/quint', '/compare/lemmascript',
+    '/install', '/learn', '/features', '/research', '/try',
+    ...benchmarkSlugs().map((slug) => `/benchmarks/${slug}`),
+    ...GUIDE_PATHS,
+    '/changelog',
+    ...RELEASES.map((post) => `/changelog/${post.slug}`),
+    '/book',
+    ...CHAPTERS.map((chapter) => `/book/${chapter.slug}`),
+  ];
+}
+
+/** A plain XML sitemap of the public pages, built from the same lists the router serves. */
+export function sitemap(): string {
+  const urls = sitemapPaths().map((path) => `  <url><loc>https://spocklang.dev${path}</loc></url>`).join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`;
+}
+
 /** The pages; null for what the static assets serve. */
 export function handle(request: Request): Response | null {
   const { pathname } = new URL(request.url);
+  if (pathname === '/sitemap.xml') {
+    if (request.method !== 'GET' && request.method !== 'HEAD')
+      return new Response('Method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
+    return new Response(request.method === 'HEAD' ? null : sitemap(), { headers: SITEMAP });
+  }
   const pages: Record<string, { body: () => string; headers: Record<string, string> }> = {
     '/': { body: landing, headers: HTML },
     '/benchmarks': { body: () => benchmarksPage(), headers: HTML },

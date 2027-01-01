@@ -29,6 +29,7 @@ export default defineConfig(({ mode }) => {
           '/migration.md',
           '/diff.md',
           '/llms.txt',
+          '/sitemap.xml',
           '/try',
           '/try/',
           '/book',

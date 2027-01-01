@@ -13,7 +13,7 @@
   --surface-tint: #ebf2f4;
   --ink: #0f1a1d;
   --ink-2: #44575d;
-  --ink-3: #64777d;
+  --ink-3: #5b6e74;
   --hair: #d8e3e6;
   --hair-strong: #bfcfd4;
   --border: var(--hair);
@@ -119,6 +119,8 @@ body {
     radial-gradient(760px 440px at 14% -6%, color-mix(in srgb, var(--teal) 10%, transparent), transparent 68%),
     radial-gradient(640px 420px at 88% 4%, color-mix(in srgb, var(--accent-fill) 9%, transparent), transparent 66%),
     var(--paper);
+  /* One document-sized wash, not a tile that Chrome re-rasters on every scroll. */
+  background-repeat: no-repeat;
 }
 a { color: inherit; text-underline-offset: 4px; }
 button, a { -webkit-tap-highlight-color: transparent; }
@@ -1216,7 +1218,7 @@ a.ui-version:hover {
 }
 .cmp-table thead th.cmp-ours {
   background: color-mix(in srgb, var(--teal) 14%, var(--surface-tint));
-  color: var(--teal);
+  color: var(--teal-deep);
 }
 .cmp-feat-link {
   color: inherit;
@@ -1548,7 +1550,7 @@ body:not(.play) > main {
 }
 .cmp-yes .cmp-sym { color: var(--teal); }
 .cmp-partial .cmp-sym { color: var(--ink-muted); }
-.cmp-no .cmp-sym { color: var(--border-strong); font-weight: 400; }
+.cmp-no .cmp-sym { color: var(--ink-3); font-weight: 400; }
 .cmp-note {
   display: block;
   margin-top: 2px;
@@ -2482,7 +2484,9 @@ body:not(.play) > main {
 .umatrix-seg-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
+  min-height: 36px;
   border: 0;
   background: transparent;
   color: var(--ink-soft);
@@ -2702,6 +2706,7 @@ body:not(.play) > main {
   align-items: center;
   gap: 10px;
   width: 100%;
+  min-height: 44px;
   padding: 0;
   border: 0;
   background: none;
@@ -2838,13 +2843,16 @@ body:not(.play) > main {
 
 .umatrix-cell-err {
   font: 600 11.5px/1 var(--font-mono);
-  color: #b45309;
+  color: #9a4a12;
+}
+
+@media (prefers-color-scheme: dark) {
+  .umatrix-cell-err { color: #f0a35e; }
 }
 
 .umatrix-cell-na {
   font: 500 11.5px/1 var(--font-mono);
-  color: var(--ink-muted);
-  opacity: 0.65;
+  color: var(--ink-3);
 }
 
 /* ── Expanded Operational Telemetry Drawer (AlloyKit-faithful) ──────────── */
@@ -3247,7 +3255,10 @@ body:not(.play) > main {
   .umatrix-row td.umatrix-col-name {
     padding-inline: 10px;
   }
-  .umatrix-disclosure { position: relative; flex-wrap: wrap; gap: 4px; min-height: 36px; }
+  .umatrix-disclosure { position: relative; flex-wrap: wrap; gap: 4px; min-height: 44px; }
+  .umatrix-seg { border-radius: 18px; max-width: 100%; }
+  .umatrix-seg-btn { min-height: 44px; min-width: 44px; padding: 0 12px; }
+  .umatrix-toolbar { margin-bottom: 16px; }
   .umatrix-disclosure .umatrix-name-stack { min-width: 0; }
   .umatrix-disclosure .umatrix-name { padding-right: 10px; }
   .umatrix-disclosure .umatrix-caret { position: absolute; right: 0; top: 6px; }
@@ -3521,3 +3532,13 @@ body:not(.play) > main {
   }
 }
 
+/* Light teal fills need dark ink, not white: #04181d on #38b2c4 is 7.2:1. */
+@media (prefers-color-scheme: dark) {
+  .steps [aria-selected='true'] .n,
+  .cmp-pill.is-active,
+  .btn-primary,
+  .paper-btn-primary:hover,
+  .feat-num,
+  .umatrix-btn-primary:hover,
+  .guide-num { color: #04181d; }
+}

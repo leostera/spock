@@ -44,6 +44,7 @@ function shell(opts: {
   description: string;
   bodyClass: string;
   body: string;
+  canonicalPath: string;
   prevHref?: string;
   nextHref?: string;
 }): string {
@@ -65,6 +66,10 @@ function shell(opts: {
 <meta name="description" content="${esc(opts.description)}">
 <meta property="og:title" content="${esc(opts.title)}">
 <meta property="og:description" content="${esc(opts.description)}">
+<meta property="og:url" content="https://spocklang.dev${esc(opts.canonicalPath)}">
+<meta property="og:image" content="https://spocklang.dev/og/v0.22.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://spocklang.dev${esc(opts.canonicalPath)}">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="preload" href="/fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/site.css?v=${ASSET_REV}">
@@ -162,6 +167,7 @@ export function bookChapter(chapter: Chapter): string {
     description: chapter.summary,
     bodyClass: 'page-chapter',
     body,
+    canonicalPath: `/book/${chapter.slug}`,
     prevHref: prev ? `/book/${prev.slug}` : '/book',
     nextHref: next ? `/book/${next.slug}` : undefined,
   });
@@ -213,6 +219,7 @@ export function bookCover(): string {
       'A little book for humans about thinking in Typed TLA — states, actions, invariants, fairness, induction, and Spock — in the spirit of The Little Schemer.',
     bodyClass: 'page-cover',
     body,
+    canonicalPath: '/book',
     nextHref: `/book/${CHAPTERS[0]!.slug}`,
   });
 }
@@ -233,5 +240,6 @@ export function bookNotFound(pathname: string): string {
     description: 'That chapter of The Little Checker does not exist.',
     bodyClass: 'page-cover',
     body,
+    canonicalPath: '/book',
   });
 }

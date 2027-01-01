@@ -268,6 +268,11 @@ export function isKnownBenchmarkSlug(slug: string): boolean {
   return ALL_SLUGS.has(slug);
 }
 
+/** Every benchmark drawer slug, for the sitemap. */
+export function benchmarkSlugs(): string[] {
+  return [...ALL_SLUGS];
+}
+
 function fmtTime(secs: number): string {
   if (secs < 0.01) return `${(secs * 1000).toFixed(1)} ms`;
   if (secs < 1) return `${Math.round(secs * 1000)} ms`;
