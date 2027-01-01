@@ -20,13 +20,18 @@ use spock_gpu::{CudaSession, GpuCheckResult, GpuStats, layout::Ineligible};
 use spock_ir::Program;
 
 use super::client::Client;
+use super::default_socket_path;
 
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 
 // One socket can outlive an upgrade or be shared between shells selecting
 // different devices. Never run a program against a different checker or GPU.
-fn identity() -> Result<String, String> {
+fn executable_id() -> Result<String, String> {
     let exe = fs::metadata("/proc/self/exe").map_err(|e| e.to_string())?;
+    Ok(format!("{}:{}", exe.dev(), exe.ino()))
+}
+
+fn identity() -> Result<String, String> {
     let mut hash = blake3::Hasher::new();
     for key in [
         "CUDA_VISIBLE_DEVICES",
@@ -48,7 +53,7 @@ fn identity() -> Result<String, String> {
         }
         hash.update(b"\0");
     }
-    Ok(format!("{}:{}:{}", exe.dev(), exe.ino(), hash.finalize().to_hex()))
+    Ok(format!("{}:{}", executable_id()?, hash.finalize().to_hex()))
 }
 
 // Send the exact lowered program being reported, including imports, bindings
@@ -110,8 +115,7 @@ fn exchange(
     client: &mut Client,
     request: Option<Check<&Program>>,
 ) -> Result<(u32, Answer), String> {
-    let peer: String = client.call("cuda.identity", &serde_json::json!({}))?;
-    if peer != identity()? {
+    if client.call::<_, String>("cuda.identity", &serde_json::json!({}))? != identity()? {
         return Err("different daemon executable or CUDA environment".into());
     }
     let frame = Frame { request: serde_json::to_string(&request).map_err(|e| e.to_string())? };
@@ -157,7 +161,26 @@ pub fn check(
     let cache = cache.map(std::path::absolute).transpose().map_err(|e| e.to_string())?;
     let job = Check { program, workers, max_distinct, coi, por, cache };
     let mut client = Client::connect_for_cuda()?;
-    let (pid, result) = exchange(&mut client, Some(job))?;
+    let (pid, result) = match exchange(&mut client, Some(job)) {
+        Err(reason) => {
+            // A daemon left over from another spock build refuses the check
+            // and would make this one run without the resident worker. Stop
+            // it and start a daemon from this executable; a different CUDA
+            // environment on the same executable still falls back.
+            let peer: String = client.call("cuda.identity", &serde_json::json!({}))?;
+            let ours = executable_id()?;
+            if !reason.contains("different daemon") || peer.starts_with(&format!("{ours}:")) {
+                return Err(reason);
+            }
+            let _: Result<Value, _> = client.call("shutdown", &serde_json::json!({}));
+            drop(client);
+            let path = default_socket_path();
+            Client::wait_gone(&path)?;
+            let mut fresh = Client::start_for_cuda(path)?;
+            exchange(&mut fresh, Some(job))?
+        }
+        Ok(ok) => ok,
+    };
     let result = match result {
         Answer::Ineligible(reason) => GpuCheckResult::Ineligible(Ineligible::new(reason)),
         Answer::Checked { report, state_words, int_bits, compile_ms, bfs_ms, replayed_on_cpu } => {

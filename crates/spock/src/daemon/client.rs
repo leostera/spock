@@ -70,6 +70,13 @@ impl Client {
         if let Ok(client) = Self::connect(Some(&path)) {
             return Ok(client);
         }
+        Self::start_for_cuda(path)
+    }
+
+    /// Start a daemon from this executable after one left over from another
+    /// build was asked to stop, waiting for it to release the socket.
+    #[cfg(all(target_os = "linux", not(target_env = "musl")))]
+    pub(super) fn start_for_cuda(path: PathBuf) -> Result<Self, String> {
         if !Path::new("/dev/nvidiactl").exists() && !Path::new("/dev/dxg").exists() {
             return Err("no local NVIDIA device".into());
         }
@@ -85,6 +92,19 @@ impl Client {
             .spawn()
             .map_err(|e| format!("failed to start GPU daemon: {e}"))?;
         Self::wait_for(path)
+    }
+
+    /// Wait until nothing is listening on `path`, after asking its daemon to stop.
+    #[cfg(all(target_os = "linux", not(target_env = "musl")))]
+    pub(super) fn wait_gone(path: &Path) -> Result<(), String> {
+        let deadline = Instant::now() + CONNECT_TIMEOUT;
+        while Instant::now() < deadline {
+            if !path.exists() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Err("timed out waiting for the previous spock daemon to stop".into())
     }
 
     fn wait_for(path: PathBuf) -> Result<Self, String> {
