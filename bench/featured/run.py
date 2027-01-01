@@ -6,8 +6,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -21,6 +23,17 @@ WORKERS = 12
 WARPSPEC_CPU = False
 
 
+def _spock_cache_root() -> Path:
+    if root := os.environ.get("SPOCK_CACHE_DIR"):
+        return Path(root)
+    if sys.platform == "darwin":
+        return Path.home() / "Library/Caches/spock"
+    return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "spock"
+
+
+CACHE_ROOT = _spock_cache_root()
+
+
 def prepare(work, key, tool):
     case = CASES[key]
     if tool == "spock":
@@ -28,6 +41,9 @@ def prepare(work, key, tool):
         file = key + ".spock"
         (work / file).write_text(source + "\n\n" + case["model"] + "\n")
         model = case["model"].split()[1]
+        # Clear the report store so the check always executes, but keep the compiled-kernel
+        # cache (metal/ or cuda-ptx/) warm: --no-cache would discard both and pay JIT.
+        shutil.rmtree(CACHE_ROOT / "v1", ignore_errors=True)
         return ["spock", "check", file, "--model", model, "--workers", str(WORKERS), "--json"]
 
     if tool == "Quint":
