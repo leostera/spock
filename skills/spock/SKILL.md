@@ -515,6 +515,7 @@ post-state; never use model predictions as observations.
 | `check` / `prove` | 0: all expectations match completely; 1: unexpected semantic answer; 15: unknown/incomplete scope; 150: source/checker/infrastructure error |
 | `fmt --check` | 0: already formatted; 1: differs; 150: selection/syntax/I/O failure |
 | `test` | 0: all selected `test` blocks match their expectation; 1: failure or coverage gate miss; 150: spec error |
+| `diff` | 0: identical, bisimilar, or refines; 1: differs; 15: unknown; 150: error |
 | Invalid command line | 2 |
 
 For raw check/prove exits, pass `--ignore-expect`: 0/actual success, 10/false assumptions,

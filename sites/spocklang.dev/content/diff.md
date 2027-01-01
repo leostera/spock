@@ -76,13 +76,18 @@ A/B exploration, comparison, and total wall time) on `stderr` without modifying 
 | Verdict | Exit code | Meaning |
 |---|---|---|
 | `identical` | `0` | Proven bijection between explored transition systems (up to renaming of fields/values). |
-| `bisimilar` | `1` | Proven observable bisimulation over shared state fields (different state counts, identical observable behaviour). |
-| `refines_a_b` / `refines_b_a` | `2` | Proven one-directional deadlock-preserving simulation over shared state fields. |
-| `differs` | `3` | Provably different, accompanied by a verified trace, shared-property, or HML modal-formula witness. |
+| `bisimilar` | `0` | Proven observable bisimulation over shared state fields (different state counts, identical observable behaviour). |
+| `refines_a_b` / `refines_b_a` | `0` | Proven one-directional deadlock-preserving simulation over shared state fields. |
+| `differs` | `1` | Provably different, accompanied by a verified trace, shared-property, or HML modal-formula witness. |
 | `unknown` | `15` | Exploration hit a cap (`--max-states` / `--depth`), `--structural` was requested, or no witness could be constructed. |
 | `error` | `150` | Parse, typecheck, TLA+ migration, or runtime evaluation error. |
 
-CLI usage errors exit with code `2`.
+All semantically good verdicts (`identical`, `bisimilar`, `refines_a_b`, `refines_b_a`) exit
+`0`; only `differs` exits `1`, so `spock diff` can be used as a CI gate. `unknown` (`15`) and
+`error` (`150`) remain non-zero. When multiple pairs are compared, the worst verdict wins
+(`identical < bisimilar < refines_* < differs < unknown < error`).
+
+CLI usage errors exit with code `2`, distinct from every semantic verdict.
 
 ### Note on `identical` and value renaming
 

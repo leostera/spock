@@ -72,7 +72,7 @@ fn guard_change_differs_with_concrete_trace_witness_and_structural_guard_diff() 
     assert_eq!(reports.len(), 1);
     let r = &reports[0];
     assert_eq!(r.verdict, Verdict::Differs);
-    assert_eq!(worst_exit_code(&reports), 3);
+    assert_eq!(worst_exit_code(&reports), 1);
 
     // Structural diff records the changed guard on State::next.
     assert_eq!(r.structural.actions.changed.len(), 1);
@@ -107,7 +107,7 @@ fn bigger_model_differs_with_witness() {
     assert_eq!(reports.len(), 1);
     let r = &reports[0];
     assert_eq!(r.verdict, Verdict::Differs);
-    assert_eq!(worst_exit_code(&reports), 3);
+    assert_eq!(worst_exit_code(&reports), 1);
     let beh = r.behaviour.as_ref().unwrap();
     assert_eq!(beh.a.states, 5);
     assert_eq!(beh.b.states, 8);
@@ -139,7 +139,7 @@ fn bisimilar_models_verdict_and_exit_code() {
     assert_eq!(reports.len(), 1);
     let r = &reports[0];
     assert_eq!(r.verdict, Verdict::Bisimilar, "notes: {:?}", r.notes);
-    assert_eq!(worst_exit_code(&reports), 1);
+    assert_eq!(worst_exit_code(&reports), 0);
     let beh = r.behaviour.as_ref().unwrap();
     assert_eq!(beh.a.states, 2);
     assert_eq!(beh.b.states, 4);
@@ -154,12 +154,12 @@ fn refinement_directions_refines_a_b_and_refines_b_a() {
     let fwd = diff_pair_paths(&concrete, None, &abstract_spec, None, &DiffOptions::default());
     assert_eq!(fwd.len(), 1);
     assert_eq!(fwd[0].verdict, Verdict::RefinesAB, "notes: {:?}", fwd[0].notes);
-    assert_eq!(worst_exit_code(&fwd), 2);
+    assert_eq!(worst_exit_code(&fwd), 0);
 
     let rev = diff_pair_paths(&abstract_spec, None, &concrete, None, &DiffOptions::default());
     assert_eq!(rev.len(), 1);
     assert_eq!(rev[0].verdict, Verdict::RefinesBA, "notes: {:?}", rev[0].notes);
-    assert_eq!(worst_exit_code(&rev), 2);
+    assert_eq!(worst_exit_code(&rev), 0);
 }
 
 #[test]
@@ -170,7 +170,7 @@ fn same_traces_different_branching_distinguished_by_verified_hml_formula() {
     assert_eq!(reports.len(), 1);
     let r = &reports[0];
     assert_eq!(r.verdict, Verdict::Differs, "notes: {:?}", r.notes);
-    assert_eq!(worst_exit_code(&reports), 3);
+    assert_eq!(worst_exit_code(&reports), 1);
     match r.witness.as_ref().expect("expected HML distinguishing formula") {
         Witness::Property { formula, side } => {
             assert!(side == "a" || side == "b");
@@ -188,7 +188,7 @@ fn shared_property_pass_vs_fail_produces_property_witness_and_table() {
     assert_eq!(reports.len(), 1);
     let r = &reports[0];
     assert_eq!(r.verdict, Verdict::Differs);
-    assert_eq!(worst_exit_code(&reports), 3);
+    assert_eq!(worst_exit_code(&reports), 1);
     match r.witness.as_ref().expect("expected property witness") {
         Witness::Property { formula, side } => {
             assert_eq!(formula, "State::safe");
@@ -323,7 +323,7 @@ fn git_mode_detects_modified_staged_untracked_and_committed_specs() {
     assert!(
         matches!(by_b_path("specs/c.spock").witness, Some(Witness::Trace { ref side, .. }) if side == "b")
     );
-    assert_eq!(worst_exit_code(&reports), 3);
+    assert_eq!(worst_exit_code(&reports), 1);
 }
 
 #[test]

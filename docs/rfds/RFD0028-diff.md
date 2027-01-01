@@ -88,12 +88,14 @@ When multiple model pairs are compared, the process exits with the code of the w
 
 | Code | Meaning |
 |---|---|
-| `0` | `identical` (or no changed specs in git mode) |
-| `1` | `bisimilar` |
-| `2` | `refines_a_b` or `refines_b_a` (also CLI usage errors) |
-| `3` | `differs` (accompanied by a verified witness) |
+| `0` | `identical`, `bisimilar`, or `refines_a_b` / `refines_b_a` (or no changed specs in git mode) |
+| `1` | `differs` (accompanied by a verified witness) |
 | `15` | `unknown` (cap hit, `--structural`, or undecided without a witness) |
 | `150` | `error` (parse, typecheck, migration, or runtime evaluation error) |
+
+CLI usage errors exit with code `2`, distinct from every semantic verdict. JSON `verdict`
+strings are unchanged (`identical`, `bisimilar`, `refines_a_b`, `refines_b_a`, `differs`,
+`unknown`, `error`).
 
 ## JSON output schema
 

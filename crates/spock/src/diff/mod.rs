@@ -220,13 +220,12 @@ impl Verdict {
     }
 
     /// Exit code per RFD0028 contract:
-    /// 0 identical; 1 bisimilar; 2 refines (one direction); 3 differs; 15 unknown; 150 error.
+    /// 0 identical, bisimilar, or refines (either direction); 1 differs; 15 unknown; 150 error.
+    /// CLI usage errors use 2 (see `diff_cmd::USAGE_ERROR`), distinct from semantic verdicts.
     pub fn exit_code(self) -> u8 {
         match self {
-            Verdict::Identical => 0,
-            Verdict::Bisimilar => 1,
-            Verdict::RefinesAB | Verdict::RefinesBA => 2,
-            Verdict::Differs => 3,
+            Verdict::Identical | Verdict::Bisimilar | Verdict::RefinesAB | Verdict::RefinesBA => 0,
+            Verdict::Differs => 1,
             Verdict::Unknown => 15,
             Verdict::Error => 150,
         }

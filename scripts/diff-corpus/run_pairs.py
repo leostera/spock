@@ -30,10 +30,10 @@ VALID_VERDICTS = {
 
 VERDICT_EXIT_CODE: dict[str, int] = {
     "identical": 0,
-    "bisimilar": 1,
-    "refines_a_b": 2,
-    "refines_b_a": 2,
-    "differs": 3,
+    "bisimilar": 0,
+    "refines_a_b": 0,
+    "refines_b_a": 0,
+    "differs": 1,
     "unknown": 15,
     "error": 150,
 }

@@ -31,36 +31,36 @@ fn cli_pair_mode_exit_codes_and_json_contract() {
     assert_eq!(v["behaviour"]["b"]["states"], 5);
     assert!(v["witness"].is_null());
 
-    // 1: bisimilar
+    // 0: bisimilar
     let out = spock()
         .args(["diff", "--json"])
         .arg(fixture("bisim_a.spock"))
         .arg(fixture("bisim_b.spock"))
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(0));
     let v: Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
     assert_eq!(v["verdict"], "bisimilar");
 
-    // 2: refines_a_b and refines_b_a
+    // 0: refines_a_b (and refines_b_a; both are semantic successes)
     let out = spock()
         .args(["diff", "--json"])
         .arg(fixture("refine_concrete.spock"))
         .arg(fixture("refine_abstract.spock"))
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(0));
     let v: Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
     assert_eq!(v["verdict"], "refines_a_b");
 
-    // 3: differs (guard change with concrete trace witness)
+    // 1: differs (guard change with concrete trace witness)
     let out = spock()
         .args(["diff", "--json"])
         .arg(fixture("counter_base.spock"))
         .arg(fixture("counter_guard_changed.spock"))
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(out.status.code(), Some(1));
     let v: Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
     assert_eq!(v["verdict"], "differs");
     assert_eq!(v["witness"]["kind"], "trace");
@@ -108,14 +108,14 @@ fn cli_tla_cfg_against_spock_and_quiet_flag() {
     assert!(v["a"]["cfg"].is_string());
     assert!(v["b"]["cfg"].is_null());
 
-    // --quiet prints nothing to stdout, still returns exit code 3 for differs.
+    // --quiet prints nothing to stdout, still returns exit code 1 for differs.
     let quiet = spock()
         .args(["diff", "--quiet"])
         .arg(fixture("counter_base.spock"))
         .arg(fixture("counter_guard_changed.spock"))
         .output()
         .unwrap();
-    assert_eq!(quiet.status.code(), Some(3));
+    assert_eq!(quiet.status.code(), Some(1));
     assert!(quiet.stdout.is_empty());
 }
 
@@ -144,7 +144,7 @@ fn cli_git_mode_in_scratch_repo() {
     fs::write(root.join("counter.spock"), &guard_src).unwrap();
 
     let out = spock().current_dir(root).args(["diff", "--json"]).output().unwrap();
-    assert_eq!(out.status.code(), Some(3), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(1), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
@@ -261,7 +261,7 @@ fn mcp_spock_diff_tool_pair_git_and_containment() {
     assert_eq!(pair_json["verdict"], "identical");
     assert_eq!(pair_json["exit_code"], 0);
 
-    // 3. Git mode via MCP (omit a and b) -> catches modified a.spock as differs (3).
+    // 3. Git mode via MCP (omit a and b) -> catches modified a.spock as differs (1).
     let git_resp = rpc(
         &mut stdin,
         &mut stdout,
@@ -278,7 +278,7 @@ fn mcp_spock_diff_tool_pair_git_and_containment() {
     let git_text = git_resp["result"]["content"][0]["text"].as_str().unwrap();
     let git_json: Value = serde_json::from_str(git_text).unwrap();
     assert_eq!(git_json["verdict"], "differs");
-    assert_eq!(git_json["exit_code"], 3);
+    assert_eq!(git_json["exit_code"], 1);
     assert_eq!(git_json["reports"][0]["witness"]["kind"], "trace");
 
     // 4. Workspace containment rejects escaping path.
@@ -355,8 +355,8 @@ fn mcp_spock_diff_tool_pair_git_and_containment() {
 fn cli_workers_flag_env_vm_parity_and_validation() {
     let pairs = [
         (fixture("counter_base.spock"), fixture("counter_renamed.spock"), 0),
-        (fixture("bisim_a.spock"), fixture("bisim_b.spock"), 1),
-        (fixture("counter_base.spock"), fixture("counter_guard_changed.spock"), 3),
+        (fixture("bisim_a.spock"), fixture("bisim_b.spock"), 0),
+        (fixture("counter_base.spock"), fixture("counter_guard_changed.spock"), 1),
     ];
 
     for (a, b, expected_code) in &pairs {
@@ -537,4 +537,121 @@ fn cli_migration_cache_timings_and_no_cache_keep_json_stdout_byte_identical() {
         env_bypassed_err.contains("cache=bypassed"),
         "expected cache=bypassed with SPOCK_NO_CACHE=1: {env_bypassed_err}"
     );
+}
+
+#[test]
+fn cli_refines_b_a_and_structural_unknown_exit_codes() {
+    // refines_b_a also exits 0 (semantic success, same as refines_a_b).
+    let out = spock()
+        .args(["diff", "--json"])
+        .arg(fixture("refine_abstract.spock"))
+        .arg(fixture("refine_concrete.spock"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
+    assert_eq!(v["verdict"], "refines_b_a");
+
+    // --structural reports unknown and keeps exit 15.
+    let out = spock()
+        .args(["diff", "--json", "--structural"])
+        .arg(fixture("counter_base.spock"))
+        .arg(fixture("counter_guard_changed.spock"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(15));
+    let v: Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
+    assert_eq!(v["verdict"], "unknown");
+}
+
+#[test]
+fn cli_git_mode_multi_pair_worst_exit_code_is_one_for_differs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    let git = |args: &[&str]| {
+        let out = Command::new("git").current_dir(root).args(args).output().unwrap();
+        assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    };
+
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "Test"]);
+
+    let base_src = fs::read_to_string(fixture("counter_base.spock")).unwrap();
+    let renamed_src = fs::read_to_string(fixture("counter_renamed.spock")).unwrap();
+    let guard_src = fs::read_to_string(fixture("counter_guard_changed.spock")).unwrap();
+
+    fs::write(root.join("a.spock"), &base_src).unwrap();
+    fs::write(root.join("b.spock"), &base_src).unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "init"]);
+
+    // One good pair (identical) and one bad pair (differs) in the same run.
+    fs::write(root.join("a.spock"), &renamed_src).unwrap();
+    fs::write(root.join("b.spock"), &guard_src).unwrap();
+
+    let out = spock().current_dir(root).args(["diff", "--json"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines.iter().any(|l| l["verdict"] == "identical"));
+    assert!(lines.iter().any(|l| l["verdict"] == "differs"));
+}
+
+#[test]
+fn cli_multi_model_pair_reports_worst_verdict_and_exit_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    // One file with two models: `same` is identical across sides, `changed` differs.
+    let src = |guard: &str| {
+        format!(
+            r#"
+struct Same {{ s: 0..=1 }}
+impl Same {{
+    action init() -> Same {{ Same {{ s: 0 }} }}
+    action next(self) -> Same {{ Same {{ s: 1 - self.s }} }}
+}}
+model same {{ init = Same::init; next = Same::next; }}
+
+struct Changed {{ x: 0..=2 }}
+impl Changed {{
+    action init() -> Changed {{ Changed {{ x: 0 }} }}
+    action next(self) -> Changed {{
+        if self.x < {guard} {{ Changed {{ x: self.x + 1 }} }} else {{ Changed {{ x: self.x }} }}
+    }}
+}}
+model changed {{ init = Changed::init; next = Changed::next; }}
+"#
+        )
+    };
+
+    let a = root.join("a.spock");
+    let b = root.join("b.spock");
+    fs::write(&a, src("2")).unwrap();
+    fs::write(&b, src("1")).unwrap();
+
+    let out = spock().args(["diff", "--json"]).arg(&a).arg(&b).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    let by_model = |name: &str| {
+        lines
+            .iter()
+            .find(|l| l["a"]["model"] == name || l["b"]["model"] == name)
+            .unwrap_or_else(|| panic!("missing model {name}: {lines:?}"))
+    };
+    assert_eq!(by_model("same")["verdict"], "identical");
+    assert_eq!(by_model("changed")["verdict"], "differs");
+
+    // Both good: exit 0.
+    let same = spock().args(["diff", "--json"]).arg(&a).arg(&a).output().unwrap();
+    assert_eq!(same.status.code(), Some(0));
 }

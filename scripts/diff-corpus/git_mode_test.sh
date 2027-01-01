@@ -5,7 +5,7 @@
 # and `beta.spock`), edits only `alpha.spock` with a divergent behavioural change,
 # runs `<bin> diff --json` (working tree) and `<bin> diff --base HEAD~1 --json`
 # (committed), and asserts only `alpha.spock` (`model alpha`) is reported with
-# verdict `differs` (exit code 3) and a trace witness.
+# verdict `differs` (exit code 1) and a trace witness.
 #
 # Usage:
 #   scripts/diff-corpus/git_mode_test.sh [--binary <path-to-spock-or-stub>]
@@ -175,8 +175,8 @@ raw = open(path, encoding="utf-8").read()
 lines = [ln for ln in raw.splitlines() if ln.strip()]
 
 errors = []
-if rc != 3:
-    errors.append(f"expected exit code 3 (differs), got {rc}")
+if rc != 1:
+    errors.append(f"expected exit code 1 (differs), got {rc}")
 if len(lines) != 1:
     errors.append(f"expected exactly 1 JSON line (only edited spec), got {len(lines)}: {lines!r}")
 else:

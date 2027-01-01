@@ -196,7 +196,7 @@
       "extra_args": [],
       "expected_verdict": "bisimilar",
       "acceptable_verdicts": ["bisimilar", "identical"],
-      "acceptance_note": "Adding `#seen_max` expands exact state space from 4 to 7 bisimilar states (`bisimilar`, exit 1). If real `spock diff` erases unread `#field` ghost state before comparison via COI, `identical` (exit 0) is also contract-valid.",
+      "acceptance_note": "Adding `#seen_max` expands exact state space from 4 to 7 bisimilar states (`bisimilar`, exit 0). If real `spock diff` erases unread `#field` ghost state before comparison via COI, `identical` (exit 0) is also contract-valid.",
       "expected_witness_kind": null,
       "expected_structural": {
         "fields_added_nonempty": true
@@ -218,7 +218,7 @@
       "extra_args": [],
       "expected_verdict": "differs",
       "acceptable_verdicts": ["differs", "refines_a_b"],
-      "acceptance_note": "Weakening a guard introduces a new reachable state/edge (`count = 4`). A real binary that reports directional trace inclusion may classify strict weakening as `refines_a_b` (exit 2) instead of `differs` (exit 3), with a trace witness on side `b`.",
+      "acceptance_note": "Weakening a guard introduces a new reachable state/edge (`count = 4`). A real binary that reports directional trace inclusion may classify strict weakening as `refines_a_b` (exit 0) instead of `differs` (exit 1), with a trace witness on side `b`.",
       "expected_witness_kind": "trace",
       "behaviour": {
         "a": {"states": 4, "depth": 4, "deadlocks": 0, "truncated": false},
@@ -247,7 +247,7 @@
       "extra_args": [],
       "expected_verdict": "differs",
       "acceptable_verdicts": ["differs", "refines_b_a"],
-      "acceptance_note": "Strengthening a guard removes reachable state `count = 3`. A real binary that reports directional trace inclusion may classify strict strengthening as `refines_b_a` (exit 2) instead of `differs` (exit 3), with a trace witness on side `a`.",
+      "acceptance_note": "Strengthening a guard removes reachable state `count = 3`. A real binary that reports directional trace inclusion may classify strict strengthening as `refines_b_a` (exit 0) instead of `differs` (exit 1), with a trace witness on side `a`.",
       "expected_witness_kind": "trace",
       "behaviour": {
         "a": {"states": 4, "depth": 4, "deadlocks": 0, "truncated": false},

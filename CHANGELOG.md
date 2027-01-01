@@ -4,6 +4,15 @@ Release posts with full walkthroughs and examples live at
 [spocklang.dev/changelog](https://spocklang.dev/changelog). This file records
 changes on `main` between releases.
 
+## Unreleased
+
+### Changed
+
+- **`spock diff` exit codes**: `identical`, `bisimilar`, and `refines_a_b` / `refines_b_a`
+  now exit `0`; `differs` exits `1`. `unknown` (`15`), `error` (`150`), CLI usage errors
+  (`2`), and JSON `verdict` strings are unchanged. When multiple model pairs are compared,
+  the worst verdict still wins (`identical < bisimilar < refines_* < differs < unknown < error`).
+
 ## 0.22.0 — 2027-01-01
 
 In two-phase commit, waiting for two votes from two resource managers works

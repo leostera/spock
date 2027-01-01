@@ -63,21 +63,24 @@ When multiple model pairs are compared, `spock diff` exits with the **worst** ve
 | Verdict | Exit code | Meaning |
 | --- | ---: | --- |
 | `identical` | `0` | Same reachable behaviour (including syntax/alpha-renames, arm reordering, unreachable arms, inlined/split helpers, and property-only changes). |
-| `bisimilar` | `1` | Behaviourally bisimilar (same observable transitions modulo auxiliary/ghost state or quotienting). |
-| `refines_a_b` | `2` | Strict one-way trace inclusion: every behaviour of A is a behaviour of B, and B has additional behaviour (witness on side `b`). |
-| `refines_b_a` | `2` | Strict one-way trace inclusion: every behaviour of B is a behaviour of A, and A has additional behaviour (witness on side `a`). |
-| `differs` | `3` | Behaviourally different (new/removed reachable states, edges, or deadlocks); includes a `trace` or `property` witness. |
+| `bisimilar` | `0` | Behaviourally bisimilar (same observable transitions modulo auxiliary/ghost state or quotienting). |
+| `refines_a_b` | `0` | Strict one-way trace inclusion: every behaviour of A is a behaviour of B, and B has additional behaviour (witness on side `b`). |
+| `refines_b_a` | `0` | Strict one-way trace inclusion: every behaviour of B is a behaviour of A, and A has additional behaviour (witness on side `a`). |
+| `differs` | `1` | Behaviourally different (new/removed reachable states, edges, or deadlocks); includes a `trace` or `property` witness. |
 | `unknown` | `15` | Undecided, e.g. state-space exploration hit `--max-states` or `--depth` (`truncated: true`). |
 | `error` | `150` | Tool/parse/type/runtime error preventing comparison. |
 | *(usage error)* | `2` | Invalid CLI arguments (message on stderr, no JSON output). |
+
+All semantically good verdicts (`identical`, `bisimilar`, `refines_a_b`, `refines_b_a`) exit
+`0`; `differs` exits `1`.
 
 ## Stub vs. Real Binary Semantics (`acceptable_verdicts`)
 
 `pairs/expectations.json` records a primary `expected_verdict` (matched by `stub_diff.py` and enforced by `--strict`) plus `acceptable_verdicts` for the few cases where the real engine's equivalence strength can legitimately vary within the contract:
 
-- **`02_field_renamed`**: Primary `identical` (exit 0); `bisimilar` (exit 1) is also accepted if the engine classifies renamed state-vector projections as graph-isomorphic bisimulation.
-- **`10_ghost_field_added`**: Primary `bisimilar` (exit 1), since `#seen_max: Bool` expands the exact state space from 4 to 7 bisimilar states. `identical` (exit 0) is also accepted if `spock diff` erases unread non-interfering `#field` ghost state via COI before comparing.
-- **`11_guard_weakened` / `12_guard_strengthened`**: Primary `differs` (exit 3) with a `trace` witness. If the real binary distinguishes strict one-way trace inclusion, `refines_a_b` (exit 2) for weakening and `refines_b_a` (exit 2) for strengthening are also accepted (with a trace witness). Pair `13_guard_diverged` changes transitions in both directions and requires strictly `differs` (exit 3).
+- **`02_field_renamed`**: Primary `identical` (exit 0); `bisimilar` (exit 0) is also accepted if the engine classifies renamed state-vector projections as graph-isomorphic bisimulation.
+- **`10_ghost_field_added`**: Primary `bisimilar` (exit 0), since `#seen_max: Bool` expands the exact state space from 4 to 7 bisimilar states. `identical` (exit 0) is also accepted if `spock diff` erases unread non-interfering `#field` ghost state via COI before comparing.
+- **`11_guard_weakened` / `12_guard_strengthened`**: Primary `differs` (exit 1) with a `trace` witness. If the real binary distinguishes strict one-way trace inclusion, `refines_a_b` (exit 0) for weakening and `refines_b_a` (exit 0) for strengthening are also accepted (with a trace witness). Pair `13_guard_diverged` changes transitions in both directions and requires strictly `differs` (exit 1).
 
 In every case, `run_pairs.py` enforces that the process exit code strictly matches the contract code for the returned verdict.
 
