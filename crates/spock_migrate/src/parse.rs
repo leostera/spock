@@ -381,6 +381,18 @@ pub(crate) fn load_resolved_module_with_observer(
     modules.expanded(&root, cfg)
 }
 
+/// Resolve the actual file-backed declaration before EXTENDS can overwrite its identity.
+pub(super) fn recorded_module(
+    path: &Path,
+    cfg: &mut crate::cfg::TlcConfig,
+    observer: &mut Option<&mut dyn MigrateObserver>,
+) -> Result<TlaModule, String> {
+    let (mut loader, root) = ModuleLoader::from_path_with_observer(path, observer)?;
+    crate::tracekit::check_origin(loader.get(&root)?, &loader.modules, cfg)?;
+    selectors::scoped::expand(&mut loader, &root, cfg);
+    loader.expanded(&root, cfg)
+}
+
 pub(crate) fn resolve_source(
     source: &str,
     cfg: &mut crate::cfg::TlcConfig,

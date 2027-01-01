@@ -3306,11 +3306,14 @@ name = "spock_migrate"
 version = "0.22.0"
 dependencies = [
  "logos",
+ "serde",
  "serde_json",
+ "sha2 0.10.9",
  "spock_engine",
  "spock_ir",
  "spock_syntax",
  "spock_types",
+ "tempfile",
  "tree-sitter",
  "tree-sitter-tlaplus",
 ]

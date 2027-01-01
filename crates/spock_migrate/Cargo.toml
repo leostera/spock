@@ -9,7 +9,9 @@ repository.workspace = true
 
 [dependencies]
 logos = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 spock_ir = { workspace = true }
 spock_syntax = { workspace = true }
 spock_types = { workspace = true }
@@ -18,3 +20,4 @@ tree-sitter-tlaplus = "1.5"
 
 [dev-dependencies]
 spock_engine = { workspace = true }
+tempfile = { workspace = true }

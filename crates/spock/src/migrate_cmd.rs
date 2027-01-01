@@ -2,6 +2,8 @@
 //! - TLA+ (`.tla` + `.cfg`) or Quint (`.qnt`) -> statically typed Spock (`.spock`)
 //! - Spock (`.spock`) -> TLA+ (`.tla` + `.cfg`) or Quint (`.qnt`)
 
+mod recording_verdict;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -41,6 +43,10 @@ pub struct MigrateArgs {
     /// Keep `TypeOK` in `invariants = [...]` even when statically enforced by `State` types.
     #[arg(long)]
     pub keep_typeok: bool,
+    /// Migrate and verify a completed TraceKit recording in memory. Asserts the file is final;
+    /// no generated model or event contents are written. Requires a TLA+ input and its config.
+    #[arg(long, value_name="NDJSON", conflicts_with_all=["output","cfg_output","model","no_opt","keep_typeok"])]
+    pub completed_recording: Option<PathBuf>,
     /// Emit machine-readable JSON report.
     #[arg(long)]
     pub json: bool,
@@ -62,6 +68,14 @@ pub fn run(args: MigrateArgs) -> ExitCode {
         }
         None => MigrateTargetArg::Spock,
     };
+
+    if let Some(recording) = &args.completed_recording {
+        if !input_ext.eq_ignore_ascii_case("tla") || target != MigrateTargetArg::Spock {
+            eprintln!("error: --completed-recording requires a TLA+ input and Spock target");
+            return ExitCode::FAILURE;
+        }
+        return run_recording(&args, recording);
+    }
 
     if input_ext.eq_ignore_ascii_case("spock") {
         let export_target = match target {
@@ -248,4 +262,68 @@ fn run_import(args: MigrateArgs) -> ExitCode {
     }
 
     if exit_ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+fn run_recording(args: &MigrateArgs, recording_path: &PathBuf) -> ExitCode {
+    use recording_verdict::Verdict;
+
+    let recording = match spock_migrate::tracekit::recording::CompletedRecording::read(recording_path)
+    {
+        Ok(recording) => recording,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let cfg_path = args.cfg.clone().unwrap_or_else(|| args.input.with_extension("cfg"));
+    let replay = match spock_migrate::tracekit::prepare(&args.input, &cfg_path, &recording) {
+        Ok(replay) => replay,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let count = recording.len();
+    let verdict = match recording_verdict::replay(
+        &replay.program,
+        &replay.cursor,
+        count,
+        &replay.observer,
+    ) {
+        Ok(verdict) => verdict,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let accepted = verdict == Verdict::Accepted;
+    let name = match verdict {
+        Verdict::Accepted => "accepted",
+        Verdict::Stalled => "stalled",
+        Verdict::Violated => "violated",
+        Verdict::Incomplete => "incomplete",
+    };
+    if args.json {
+        let payload = serde_json::json!({
+            "target": "spock",
+            "mode": "completed_recording",
+            "accepted": accepted,
+            "verdict": name,
+            "events": count,
+            "recording_sha256": recording.sha256(),
+            "source_digest": replay.source_digest,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+    } else if accepted {
+        println!(
+            "accepted: replayed {count} recorded events (recording sha256 {})",
+            recording.sha256()
+        );
+    } else {
+        eprintln!(
+            "not accepted: replay verdict {name} after {count} recorded events (recording sha256 {})",
+            recording.sha256()
+        );
+    }
+    if accepted { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
