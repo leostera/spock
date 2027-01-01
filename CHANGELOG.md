@@ -115,7 +115,16 @@ real-world TLA+/Quint migration support.
 - **Engine**: lazy set/domain streaming, filtered identity counting,
   pre-interned small domains, narrowed guarded maps, lazy `min`/`max`,
   single-op disjointness, parallel `explore_graph`, and the compact graph/store
-  stack. Benchmark numbers are refreshed on the `spocklang.dev` benchmark tabs.
+  stack.
+- **Benchmarks**: Spock is fastest on all four homepage models on both hosts.
+  On an Apple M4 Pro (12 cores, Metal), Spock is 1.24–1.59× faster than the
+  fastest other checker, 50–241× faster than TLC, and 171–487× faster than
+  Quint. On a Threadripper 2990WX (64 cores, RTX 2080 Ti CUDA), it is
+  2.43–7.86× faster than the fastest other checker, 140–529× faster than TLC,
+  and 193–807× faster than Quint. Comparisons are same-host only; Spock uses a
+  warm compiled-kernel cache with the report store cleared before each launch,
+  and warpspec's Metal path falls back to CPU on the four larger protocol
+  models. Raw timings: `bench/results/2026-12-31-checkers.json`.
 - **Diff**: Paige–Tarjan bisimulation, twin/component and orbit pruning,
   concurrent side exploration, migration caching, and bounded simulation.
 - **CLI, daemon, and GPU**: thread-local allocation for concurrent proofs on

@@ -115,7 +115,22 @@ $ spock diff Spec.tla Spec.cfg Spec.spock --max-states 100000`,
         },
         {
           kind: 'p',
-          text: 'The refreshed benchmark tabs on spocklang.dev compare Spock with TLC, sTLA+, warpspec, manyan, everystate, ttla, and Quint on the same specs. Every winning time comes from a completed run that matched the exact state count.',
+          text: 'On the four homepage models, Spock is fastest on all four on both hosts. On an Apple M4 Pro (12 cores, Metal), Spock is **1.24–1.59× faster** than the fastest other checker, **50–241× faster** than TLC, and **171–487× faster** than Quint. On a Threadripper 2990WX (64 cores, RTX 2080 Ti CUDA), it is **2.43–7.86× faster** than the fastest other checker, **140–529× faster** than TLC, and **193–807× faster** than Quint.',
+        },
+        {
+          kind: 'table',
+          caption: 'Fastest verified launch per model, same-host comparisons only',
+          headers: ['Model', 'Spock · M4 Pro', 'Fastest other · M4 Pro', 'Spock · 2990WX', 'Fastest other · 2990WX'],
+          rows: [
+            ['Two-Phase Commit (9 RMs)', '129 ms', 'warpspec 187 ms (1.45×)', '72 ms', 'ttla 526 ms (7.31×)'],
+            ['Transaction Commit (14 RMs)', '92 ms', 'warpspec 146 ms (1.59×)', '65 ms', 'ttla 412 ms (6.31×)'],
+            ['Readers-Writers (4 actors)', '76 ms', 'ttla 111 ms (1.47×)', '38 ms', 'ttla 300 ms (7.86×)'],
+            ['EWD426 Token Ring (7 nodes)', '99 ms', 'sTLA+ 124 ms (1.24×)', '177 ms', 'sTLA+ 431 ms (2.43×)'],
+          ],
+        },
+        {
+          kind: 'p',
+          text: 'Comparisons are same-host only. Spock uses a warm compiled-kernel cache with the report store cleared before every launch; cold CUDA JIT adds 0.4–1.7 s if that cache is bypassed. warpspec 0.5.0\'s Metal path fails on the four larger protocol models, so those entries ran on CPU. Every winning time comes from a completed run that matched the exact state count; see the [benchmarks page](https://spocklang.dev/benchmarks) and [raw timings](https://github.com/leostera/spock/blob/v0.22.0/bench/results/2026-12-31-checkers.json).',
         },
         {
           kind: 'code',
