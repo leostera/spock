@@ -15,6 +15,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::ast::*;
 use crate::cfg::{AssignKind, CfgVal, TlcConfig};
 
+mod quoted_domains;
+
 /// A concrete or partially-inferred Spock type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ty {
@@ -1228,11 +1230,11 @@ fn infer_layout(
     model_value_tags: bool,
 ) -> TypeEnv {
     let mut env = TypeEnv { model_value_tags, ..Default::default() };
-    let mut solver = Solver::new(string_enums);
-    solver.join_fields = shared_atoms;
-
     let defs_by_name: HashMap<String, &OpDef> =
         module.defs.iter().map(|d| (d.name.clone(), d)).collect();
+    let string_enums = string_enums && quoted_domains::compatible(cfg, &defs_by_name);
+    let mut solver = Solver::new(string_enums);
+    solver.join_fields = shared_atoms;
     for d in &module.defs {
         if d.params.is_empty()
             && let ExprKind::Str(s) = &d.body.kind
