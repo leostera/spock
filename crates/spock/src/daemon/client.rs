@@ -94,12 +94,16 @@ impl Client {
         Self::wait_for(path)
     }
 
-    /// Wait until nothing is listening on `path`, after asking its daemon to stop.
+    /// Wait until the daemon on `path` has released its socket lock, after
+    /// asking it to stop. The lock outlives the socket file while the old
+    /// daemon joins its worker threads, so a replacement started as soon as
+    /// the file is gone would exit as "already running".
     #[cfg(all(target_os = "linux", not(target_env = "musl")))]
     pub(super) fn wait_gone(path: &Path) -> Result<(), String> {
+        let lock = crate::daemon::server::socket_lock_path(path);
         let deadline = Instant::now() + CONNECT_TIMEOUT;
         while Instant::now() < deadline {
-            if !path.exists() {
+            if !path.exists() && crate::daemon::server::socket_lock_is_free(&lock) {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(10));

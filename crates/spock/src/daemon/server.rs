@@ -240,9 +240,7 @@ impl Drop for SocketLockGuard {
 
 #[cfg(unix)]
 fn acquire_socket_lock(socket_path: &Path) -> Result<SocketLockGuard, String> {
-    let mut lock_os = socket_path.as_os_str().to_os_string();
-    lock_os.push(".lock");
-    let lock_path = PathBuf::from(lock_os);
+    let lock_path = socket_lock_path(socket_path);
     if let Ok(meta) = fs::symlink_metadata(&lock_path)
         && meta.file_type().is_symlink()
     {
@@ -264,6 +262,29 @@ fn acquire_socket_lock(socket_path: &Path) -> Result<SocketLockGuard, String> {
         return Err(format!("lock daemon lockfile {}: {err}", lock_path.display()));
     }
     Ok(SocketLockGuard { _file: file, path: lock_path })
+}
+
+/// The `.lock` sibling that a serving daemon holds until its threads join.
+#[cfg(unix)]
+pub fn socket_lock_path(socket_path: &Path) -> PathBuf {
+    let mut lock_os = socket_path.as_os_str().to_os_string();
+    lock_os.push(".lock");
+    PathBuf::from(lock_os)
+}
+
+/// Whether no daemon holds the socket lock, so a replacement may start.
+#[cfg(unix)]
+pub fn socket_lock_is_free(lock_path: &Path) -> bool {
+    let Ok(file) = fs::OpenOptions::new().read(true).open(lock_path) else {
+        // No lockfile means nothing can be holding it.
+        return true;
+    };
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc == 0 {
+        let _ = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+        return true;
+    }
+    false
 }
 
 #[cfg(unix)]
@@ -2580,6 +2601,25 @@ fn spock_expr_for_value(program: &Program, ty: Ty, val: &IrValue) -> Result<Stri
 mod tests {
     use super::*;
     use notify::event::{AccessKind, AccessMode, CreateKind, ModifyKind, RemoveKind};
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_lock_outlives_the_socket_while_a_daemon_shuts_down() {
+        let tmp = tempfile::tempdir().unwrap();
+        let socket = tmp.path().join("spockd.sock");
+        let lock = socket_lock_path(&socket);
+        assert!(socket_lock_is_free(&lock), "a missing lockfile is free");
+
+        // A serving daemon holds the lock for its whole lifetime, including the
+        // window after it unlinks the socket but before its threads join.
+        let guard = acquire_socket_lock(&socket).unwrap();
+        assert!(!socket_lock_is_free(&lock));
+        let _ = fs::remove_file(&socket);
+        assert!(!socket_lock_is_free(&lock), "the lock outlives the socket file");
+
+        drop(guard);
+        assert!(socket_lock_is_free(&lock));
+    }
 
     #[test]
     fn watcher_ignores_read_access_events() {
