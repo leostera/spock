@@ -1592,32 +1592,18 @@ fn run_cuda_init(
     }
 
     if prog.layout.total_bits <= 52 {
-        if let Some(res) = run_quot32(
-            ctx,
-            &module,
-            prog,
-            init_packed,
-            init_generated,
-            max_distinct,
-            compile_ms,
-            &mut compile_budget,
-        )? {
+        if let Some(res) =
+            run_quot32(ctx, &module, prog, init_packed, init_generated, max_distinct, compile_ms)?
+        {
             return Ok(res);
         }
         let t2 = Instant::now();
         let src2 = emit_cuda_inline63(prog)?;
         let (mod2, _, _, _) = compile_and_load(ctx, &src2, &mut compile_budget)?;
         let c2 = compile_ms + t2.elapsed().as_secs_f64() * 1000.0;
-        if let Some(res) = run_inline63(
-            ctx,
-            &mod2,
-            prog,
-            init_packed,
-            init_generated,
-            max_distinct,
-            c2,
-            &mut compile_budget,
-        )? {
+        if let Some(res) =
+            run_inline63(ctx, &mod2, prog, init_packed, init_generated, max_distinct, c2)?
+        {
             return Ok(res);
         }
         let t3 = Instant::now();
@@ -1627,16 +1613,9 @@ fn run_cuda_init(
         return run_slab(ctx, &mod3, prog, init_packed, init_generated, max_distinct, c3);
     }
     if prog.layout.total_bits <= 63 {
-        if let Some(res) = run_inline63(
-            ctx,
-            &module,
-            prog,
-            init_packed,
-            init_generated,
-            max_distinct,
-            compile_ms,
-            &mut compile_budget,
-        )? {
+        if let Some(res) =
+            run_inline63(ctx, &module, prog, init_packed, init_generated, max_distinct, compile_ms)?
+        {
             return Ok(res);
         }
         let t3 = Instant::now();
@@ -1657,7 +1636,6 @@ fn run_quot32(
     init_generated: u64,
     max_distinct: Option<u64>,
     compile_ms: f64,
-    compile_budget: &mut std::time::Duration,
 ) -> Result<Option<(PackedOutcome, GpuStats)>, String> {
     let (quot_part_k, tgs_per_part) = ctx.l2_part_params(4);
 
@@ -2125,7 +2103,6 @@ fn run_inline63(
     init_generated: u64,
     max_distinct: Option<u64>,
     compile_ms: f64,
-    compile_budget: &mut std::time::Duration,
 ) -> Result<Option<(PackedOutcome, GpuStats)>, String> {
     let (i63_part_k, tgs_per_part) = ctx.l2_part_params(8);
 
