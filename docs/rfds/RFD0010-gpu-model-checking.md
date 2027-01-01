@@ -369,8 +369,13 @@ than name; the switch still visits each ground action by index.
 
 The cold compile (`jit`) is now 238, 286, 289 and 200 ms, with BFS 63, 28, 11 and 15 ms.
 `clang++ -O1` alone (stdin to stdout, one thread, `sm_75`) takes 220, 260, 200 and
-150 ms for the emitted modules (65.0, 107.3, 54.7 and 30.3 KB). The first launch after
-the previous daemon has exited adds about 0.2 s for driver and context setup.
+150 ms for the emitted modules (65.0, 107.3, 54.7 and 30.3 KB). A true first launch
+(no daemon running, fresh cache directory) used to add about 0.2 s for driver and
+context setup on top of the compile: `cuInit` is ~30 ms and the first `cuCtxCreate_v2`
+~170 ms. A resident worker now probes the driver and device attributes at startup and
+creates its context on the first check, in parallel with that check's first `clang++`
+compile; `daemon start --gpu` still waits for a current context. On `sm_75` the two
+overlap: serial 0.35 s became 0.23 s for a 55 KB module.
 `-O1` is the default because it compiles about a quarter faster than `-O2` on these
 modules and the kernels run the same; `SPOCK_CUDA_OPT` overrides it. A daemon left
 over from another spock build is now stopped and replaced rather than refusing the
