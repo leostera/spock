@@ -443,6 +443,23 @@ interface LangModJson {
 
 const arena = readJson<ArenaJson>('v0.18-arena.json');
 const checkers = readJson<CheckersJson>('2026-12-10-checkers.json');
+const earlierRerun = readJson<{
+  date: string;
+  machine: string;
+  notes: string;
+  specs: Record<
+    string,
+    {
+      wall_s: Record<string, number>;
+      samples_s?: Record<string, number[]>;
+      generated?: Record<string, number>;
+      distinct?: Record<string, number>;
+      distinct_states: number;
+      backend?: Record<string, string>;
+      warpspec_0_4_0_gpu_min_s?: number;
+    }
+  >;
+}>('2027-01-01-earlier-rerun.json');
 const proofs = readJson<ProofsJson>('proofs.json');
 const numbers = readJson<NumbersJson>('numbers.json');
 const gpuNums = readJson<GpuNumbersJson>('gpu-numbers.json');
@@ -546,7 +563,7 @@ const MATRIX_DEF: {
         detail: '10 RMs',
         specPath: 'specs/two_phase.spock',
         reproduceCmd: 'spock check specs/two_phase.spock --gpu --no-cache',
-        summary: '61.5M exact canonical states checked in 680 ms on Apple M4 Pro Metal GPU while TLC and Quint time out past 2 minutes.',
+        summary: '61.5M exact canonical states checked in 468 ms on Apple M4 Pro Metal GPU (1.40× faster than warpspec 0.5.0 on CPU) while TLC and Quint time out past 2 minutes.',
       },
       {
         key: 'two_phase_11',
@@ -555,7 +572,7 @@ const MATRIX_DEF: {
         detail: '11 RMs',
         specPath: 'specs/two_phase.spock',
         reproduceCmd: 'spock check specs/two_phase.spock --gpu --no-cache',
-        summary: '367M exact states explored in 4.06 s with zero lossy fingerprints — 1.40× faster than warpspec; every CPU-only checker times out.',
+        summary: '367M exact states explored in 4.30 s with zero lossy fingerprints — 1.03× faster than warpspec; every CPU-only checker times out.',
       },
     ],
   },
@@ -596,7 +613,7 @@ const MATRIX_DEF: {
         detail: 'four_procs · LTL',
         specPath: 'specs/cf1s_folklore.spock',
         reproduceCmd: 'spock check specs/cf1s_folklore.spock --model four_procs --no-cache',
-        summary: 'Full safety + LTL liveness verification across 2.06M states (both Spock and warpspec 0.5 check OneStep0_Ltl & OneStep1_Ltl with WF).',
+        summary: 'Full safety + LTL liveness verification across 2.62M states in 181 ms — 2.8× faster than warpspec 0.5.0 on CPU (both check OneStep0_Ltl & OneStep1_Ltl with WF).',
       },
       {
         key: 'boulanger_3',
@@ -605,7 +622,7 @@ const MATRIX_DEF: {
         detail: 'three_procs',
         specPath: 'specs/boulanger.spock',
         reproduceCmd: 'spock check specs/boulanger.spock --model three_procs --gpu --no-cache',
-        summary: '7.87M exact states in 180 ms on Apple M4 Pro Metal GPU — 1.7× faster than warpspec, 35× faster than manyan, and 194× faster than TLC.',
+        summary: '7.87M exact states in 179 ms on Apple M4 Pro Metal GPU — 4.5× faster than warpspec 0.5.0 on CPU, 26× faster than manyan, and 181× faster than TLC.',
       },
       {
         key: 'slush_medium',
@@ -614,7 +631,7 @@ const MATRIX_DEF: {
         detail: 'medium',
         specPath: 'specs/slush.spock',
         reproduceCmd: 'spock check specs/slush.spock --model medium --gpu --no-cache',
-        summary: 'Avalanche Slush consensus (9.89M exact states) in 300 ms on Metal GPU — faster than warpspec (325 ms), 17× faster than everystate, and 150× faster than TLC.',
+        summary: 'Avalanche Slush consensus (9.89M exact states) in 509 ms on Metal GPU — 1.27× faster than warpspec 0.5.0 on CPU, 8× faster than everystate, and 68× faster than TLC.',
       },
       {
         key: 'dijkstra_mutex_4',
@@ -623,7 +640,7 @@ const MATRIX_DEF: {
         detail: 'four',
         specPath: 'specs/dijkstra_mutex.spock',
         reproduceCmd: 'spock check specs/dijkstra_mutex.spock --model four --gpu --no-cache',
-        summary: '33.29M exact states in 298 ms on Apple M4 Pro Metal GPU — 296× faster than TLC.',
+        summary: '33.29M exact states in 281 ms on Apple M4 Pro Metal GPU — 151× faster than warpspec 0.5.0 on CPU and 242× faster than TLC.',
       },
       {
         key: 'ewd998_4',
@@ -660,15 +677,19 @@ const matrixGroups: CheckerMatrixGroup[] = MATRIX_DEF.map((g) => ({
   title: g.title,
   rows: g.items.map((item): CheckerMatrixRow => {
     const raw = checkers.specs[item.key]!;
-    const spockCell = rawToCell(raw.wall_s.spock, { sub: item.spockSub });
-    const warpspecCell = rawToCell(raw.wall_s.warpspec, {
-      sub: item.warpspecSub,
+    // A fresh rerun of this row supersedes the historical sample for the tools it re-measured.
+    const rerun = earlierRerun.specs[item.key];
+    const wall = rerun ? { ...raw.wall_s, ...rerun.wall_s } : raw.wall_s;
+    const distinctStates = rerun ? rerun.distinct_states : raw.distinct_states;
+    const spockCell = rawToCell(wall.spock, { sub: item.spockSub });
+    const warpspecCell = rawToCell(wall.warpspec, {
+      sub: rerun?.backend?.warpspec === 'cpu' ? 'CPU (warpspec 0.5.0 GPU path fails)' : item.warpspecSub,
       excludedFromBest: item.warpspecExcluded,
     });
-    const manyanCell = rawToCell(raw.wall_s.manyan);
-    const everystateCell = rawToCell(raw.wall_s.everystate);
-    const tlcCell = rawToCell(raw.wall_s.TLC);
-    const quintCell = rawToCell(raw.wall_s.Quint);
+    const manyanCell = rawToCell(wall.manyan);
+    const everystateCell = rawToCell(wall.everystate);
+    const tlcCell = rawToCell(wall.TLC);
+    const quintCell = rawToCell(wall.Quint);
 
     const names = ['Spock', 'warpspec', 'manyan', 'everystate', 'TLC', 'Quint'] as const;
     const allCells = [spockCell, warpspecCell, manyanCell, everystateCell, tlcCell, quintCell];
@@ -690,7 +711,7 @@ const matrixGroups: CheckerMatrixGroup[] = MATRIX_DEF.map((g) => ({
       slug: item.slug,
       rubric: item.rubric,
       detail: item.detail,
-      scale: fmtInt(raw.distinct_states),
+      scale: fmtInt(distinctStates),
       spock: spockCell,
       warpspec: warpspecCell,
       manyan: manyanCell,
@@ -701,8 +722,8 @@ const matrixGroups: CheckerMatrixGroup[] = MATRIX_DEF.map((g) => ({
       specPath: item.specPath,
       reproduceCmd: item.reproduceCmd,
       telemetry: buildTelemetryForSlug(item.slug, {
-        statesLabel: fmtInt(raw.distinct_states),
-        expectedDistinct: raw.distinct_states,
+        statesLabel: fmtInt(distinctStates),
+        expectedDistinct: distinctStates,
         spockSecs,
         barsTitle: 'Checker wall time (lower is better)',
         bars: fallbackBars,

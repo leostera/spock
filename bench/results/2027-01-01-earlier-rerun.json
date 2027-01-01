@@ -1,0 +1,194 @@
+{
+  "date": "2027-01-01",
+  "machine": "Apple M4 Pro (12 cores, Metal GPU)",
+  "timeout_s": 120,
+  "notes": "Rerun of the contested Earlier-runs rows on the same Apple M4 Pro with the latest tools: spock ff76c531 (reports 0.21.0; --gpu --workers 12, warm compiled-kernel cache, report store cleared per run), warpspec 0.5.0 (--cpu --threads 12 because its Metal --gpu path fails or hangs on these four models; warpspec 0.4.0 --gpu succeeds but is an older release and is kept only as evidence). cf1s_folklore_4 uses the corrected port of tlaplus/Examples #260 (distinct 2,620,786, was 2,057,174). Minimum of 3 load-gated launches (loadavg <= 4).",
+  "versions": {
+    "spock": "spock ff76c531 (reports 0.21.0)",
+    "warpspec": "warpspec 0.5.0"
+  },
+  "specs": {
+    "two_phase_10": {
+      "wall_s": {
+        "spock": 0.468384,
+        "warpspec": 0.654264
+      },
+      "samples_s": {
+        "spock": [
+          0.468384,
+          0.474255,
+          0.480151
+        ],
+        "warpspec": [
+          0.654264,
+          0.65897,
+          0.675684
+        ]
+      },
+      "generated": {
+        "spock": 817760258,
+        "warpspec": 817760258
+      },
+      "distinct": {
+        "spock": 61515776,
+        "warpspec": 61515776
+      },
+      "backend": {
+        "spock": "metal",
+        "warpspec": "cpu"
+      },
+      "distinct_states": 61515776
+    },
+    "cf1s_folklore_4": {
+      "wall_s": {
+        "spock": 0.181152,
+        "warpspec": 0.502403
+      },
+      "samples_s": {
+        "spock": [
+          0.181152,
+          0.182676,
+          0.185403,
+          0.185601,
+          0.194787,
+          0.203695
+        ],
+        "warpspec": [
+          0.502403,
+          0.508158,
+          0.511611
+        ]
+      },
+      "generated": {
+        "spock": 28134008,
+        "warpspec": 28134008
+      },
+      "distinct": {
+        "spock": 2620786,
+        "warpspec": 2620786
+      },
+      "backend": {
+        "spock": "metal",
+        "warpspec": "cpu"
+      },
+      "distinct_states": 2620786,
+      "warpspec_0_4_0_gpu_min_s": 0.668881,
+      "warpspec_0_4_0_gpu_samples_s": [
+        0.668881,
+        0.719916,
+        0.715579
+      ]
+    },
+    "boulanger_3": {
+      "wall_s": {
+        "spock": 0.179428,
+        "warpspec": 0.797485
+      },
+      "samples_s": {
+        "spock": [
+          0.179428,
+          0.198552,
+          0.202252
+        ],
+        "warpspec": [
+          0.797485,
+          0.810785,
+          0.829354
+        ]
+      },
+      "generated": {
+        "spock": 63482135,
+        "warpspec": 63482135
+      },
+      "distinct": {
+        "spock": 7866982,
+        "warpspec": 7866982
+      },
+      "backend": {
+        "spock": "metal",
+        "warpspec": "cpu"
+      },
+      "distinct_states": 7866982,
+      "warpspec_0_4_0_gpu_min_s": 0.737624,
+      "warpspec_0_4_0_gpu_samples_s": [
+        0.737624,
+        0.738215,
+        0.763957
+      ]
+    },
+    "slush_medium": {
+      "wall_s": {
+        "spock": 0.508946,
+        "warpspec": 0.647914
+      },
+      "samples_s": {
+        "spock": [
+          0.508946,
+          0.511319,
+          0.547146
+        ],
+        "warpspec": [
+          0.647914,
+          0.650379,
+          0.702307
+        ]
+      },
+      "generated": {
+        "spock": 65138523,
+        "warpspec": 65138523
+      },
+      "distinct": {
+        "spock": 9886336,
+        "warpspec": 9886336
+      },
+      "backend": {
+        "spock": "metal",
+        "warpspec": "cpu"
+      },
+      "distinct_states": 9886336,
+      "warpspec_0_4_0_gpu_min_s": 0.467565,
+      "warpspec_0_4_0_gpu_samples_s": [
+        0.472459,
+        0.467565,
+        0.473038
+      ]
+    },
+    "dijkstra_mutex_4": {
+      "wall_s": {
+        "spock": 0.281408,
+        "warpspec": 42.405001
+      },
+      "samples_s": {
+        "spock": [
+          0.281408,
+          0.284719,
+          0.284874
+        ],
+        "warpspec": [
+          42.405001,
+          42.615028,
+          44.020756
+        ]
+      },
+      "generated": {
+        "spock": 146157716,
+        "warpspec": 146157716
+      },
+      "distinct": {
+        "spock": 33288512,
+        "warpspec": 33288512
+      },
+      "backend": {
+        "spock": "metal",
+        "warpspec": "cpu"
+      },
+      "distinct_states": 33288512,
+      "warpspec_0_4_0_gpu_min_s": 0.698248,
+      "warpspec_0_4_0_gpu_samples_s": [
+        0.70227,
+        0.698248,
+        0.723795
+      ]
+    }
+  }
+}

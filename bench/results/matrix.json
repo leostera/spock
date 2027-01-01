@@ -1480,11 +1480,12 @@
           "scale": "61,515,776",
           "spock": {
             "kind": "ok",
-            "secs": 0.636
+            "secs": 0.468384
           },
           "warpspec": {
             "kind": "ok",
-            "secs": 0.545
+            "secs": 0.654264,
+            "sub": "CPU (warpspec 0.5.0 GPU path fails)"
           },
           "manyan": {
             "kind": "ok",
@@ -1502,7 +1503,7 @@
             "kind": "err",
             "label": "timeout >2m"
           },
-          "summary": "61.5M exact canonical states checked in 680 ms on Apple M4 Pro Metal GPU while TLC and Quint time out past 2 minutes.",
+          "summary": "61.5M exact canonical states checked in 468 ms on Apple M4 Pro Metal GPU (1.40× faster than warpspec 0.5.0 on CPU) while TLC and Quint time out past 2 minutes.",
           "specPath": "specs/two_phase.spock",
           "reproduceCmd": "spock check specs/two_phase.spock --gpu --no-cache",
           "telemetry": {
@@ -1532,27 +1533,27 @@
             "bars": [
               {
                 "label": "Spock",
-                "secs": 0.636,
+                "secs": 0.468384,
                 "ours": true,
                 "ratioLabel": "best"
               },
               {
                 "label": "warpspec",
-                "secs": 0.545,
+                "secs": 0.654264,
                 "ours": false,
-                "ratioLabel": "0.86×"
+                "ratioLabel": "1.40×"
               },
               {
                 "label": "manyan",
                 "secs": 36.511,
                 "ours": false,
-                "ratioLabel": "57.4×"
+                "ratioLabel": "78×"
               },
               {
                 "label": "everystate",
                 "secs": 25.621,
                 "ours": false,
-                "ratioLabel": "40.3×"
+                "ratioLabel": "54.7×"
               }
             ],
             "memoryPlot": {
@@ -1752,7 +1753,7 @@
             "kind": "err",
             "label": "timeout >2m"
           },
-          "summary": "367M exact states explored in 4.06 s with zero lossy fingerprints — 1.40× faster than warpspec; every CPU-only checker times out.",
+          "summary": "367M exact states explored in 4.30 s with zero lossy fingerprints — 1.03× faster than warpspec; every CPU-only checker times out.",
           "specPath": "specs/two_phase.spock",
           "reproduceCmd": "spock check specs/two_phase.spock --gpu --no-cache",
           "telemetry": {
@@ -2976,14 +2977,15 @@
           "slug": "cf1s-folklore-4",
           "rubric": "CF1S Folklore",
           "detail": "four_procs · LTL",
-          "scale": "2,057,174",
+          "scale": "2,620,786",
           "spock": {
             "kind": "ok",
-            "secs": 0.649
+            "secs": 0.181152
           },
           "warpspec": {
             "kind": "ok",
-            "secs": 0.272
+            "secs": 0.502403,
+            "sub": "CPU (warpspec 0.5.0 GPU path fails)"
           },
           "manyan": {
             "kind": "ok",
@@ -3001,7 +3003,7 @@
             "kind": "na",
             "label": "no port"
           },
-          "summary": "Full safety + LTL liveness verification across 2.06M states (both Spock and warpspec 0.5 check OneStep0_Ltl & OneStep1_Ltl with WF).",
+          "summary": "Full safety + LTL liveness verification across 2.62M states in 181 ms — 2.8× faster than warpspec 0.5.0 on CPU (both check OneStep0_Ltl & OneStep1_Ltl with WF).",
           "specPath": "specs/cf1s_folklore.spock",
           "reproduceCmd": "spock check specs/cf1s_folklore.spock --model four_procs --no-cache",
           "telemetry": {
@@ -3343,11 +3345,12 @@
           "scale": "7,866,982",
           "spock": {
             "kind": "ok",
-            "secs": 0.594
+            "secs": 0.179428
           },
           "warpspec": {
             "kind": "ok",
-            "secs": 0.223
+            "secs": 0.797485,
+            "sub": "CPU (warpspec 0.5.0 GPU path fails)"
           },
           "manyan": {
             "kind": "ok",
@@ -3365,7 +3368,7 @@
             "kind": "na",
             "label": "no port"
           },
-          "summary": "7.87M exact states in 180 ms on Apple M4 Pro Metal GPU — 1.7× faster than warpspec, 35× faster than manyan, and 194× faster than TLC.",
+          "summary": "7.87M exact states in 179 ms on Apple M4 Pro Metal GPU — 4.5× faster than warpspec 0.5.0 on CPU, 26× faster than manyan, and 181× faster than TLC.",
           "specPath": "specs/boulanger.spock",
           "reproduceCmd": "spock check specs/boulanger.spock --model three_procs --gpu --no-cache",
           "telemetry": {
@@ -3707,11 +3710,12 @@
           "scale": "9,886,336",
           "spock": {
             "kind": "ok",
-            "secs": 0.802
+            "secs": 0.508946
           },
           "warpspec": {
             "kind": "ok",
-            "secs": 0.281
+            "secs": 0.647914,
+            "sub": "CPU (warpspec 0.5.0 GPU path fails)"
           },
           "manyan": {
             "kind": "ok",
@@ -3729,7 +3733,7 @@
             "kind": "na",
             "label": "no port"
           },
-          "summary": "Avalanche Slush consensus (9.89M exact states) in 300 ms on Metal GPU — faster than warpspec (325 ms), 17× faster than everystate, and 150× faster than TLC.",
+          "summary": "Avalanche Slush consensus (9.89M exact states) in 509 ms on Metal GPU — 1.27× faster than warpspec 0.5.0 on CPU, 8× faster than everystate, and 68× faster than TLC.",
           "specPath": "specs/slush.spock",
           "reproduceCmd": "spock check specs/slush.spock --model medium --gpu --no-cache",
           "telemetry": {
@@ -4071,11 +4075,12 @@
           "scale": "33,288,512",
           "spock": {
             "kind": "ok",
-            "secs": 0.775
+            "secs": 0.281408
           },
           "warpspec": {
             "kind": "ok",
-            "secs": 0.479
+            "secs": 42.405001,
+            "sub": "CPU (warpspec 0.5.0 GPU path fails)"
           },
           "manyan": {
             "kind": "ok",
@@ -4093,7 +4098,7 @@
             "kind": "na",
             "label": "no port"
           },
-          "summary": "33.29M exact states in 298 ms on Apple M4 Pro Metal GPU — 296× faster than TLC.",
+          "summary": "33.29M exact states in 281 ms on Apple M4 Pro Metal GPU — 151× faster than warpspec 0.5.0 on CPU and 242× faster than TLC.",
           "specPath": "specs/dijkstra_mutex.spock",
           "reproduceCmd": "spock check specs/dijkstra_mutex.spock --model four --gpu --no-cache",
           "telemetry": {
