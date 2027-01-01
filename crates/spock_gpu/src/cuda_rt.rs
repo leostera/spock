@@ -1663,7 +1663,6 @@ fn run_quot32(
 
     let f_step = module.func("expand_and_insert")?;
     let f_rehash = module.func("rehash_table")?;
-    let mut scatter_funcs: Option<(CuFunction, CuFunction)> = None;
 
     let t_bfs = Instant::now();
     let w = prog.layout.words;
@@ -1938,14 +1937,8 @@ fn run_quot32(
             let lg = (u64::from(st.gen_hi) << 32) | u64::from(st.gen_lo);
             (lg, st.next_count as usize)
         } else {
-            let (f_scatter, f_insert) = match scatter_funcs {
-                Some(loaded) => loaded,
-                None => {
-                    let fs = module.func("expand_scatter")?;
-                    let fi = module.func("insert_partitions")?;
-                    scatter_funcs.insert((fs, fi));
-                }
-            };
+            let f_scatter = module.func("expand_scatter")?;
+            let f_insert = module.func("insert_partitions")?;
             if scatter_buf.is_none() {
                 let tg = Instant::now();
                 scatter_slots =
@@ -2138,7 +2131,6 @@ fn run_inline63(
 
     let f_step = module.func("expand_and_insert_i63")?;
     let f_rehash = module.func("rehash_table_i63")?;
-    let mut scatter_funcs: Option<(CuFunction, CuFunction)> = None;
 
     let t_bfs = Instant::now();
     let w = prog.layout.words;
@@ -2390,14 +2382,8 @@ fn run_inline63(
             let lg = (u64::from(st.gen_hi) << 32) | u64::from(st.gen_lo);
             (lg, st.next_count as usize)
         } else {
-            let (f_scatter, f_insert) = match scatter_funcs {
-                Some(loaded) => loaded,
-                None => {
-                    let fs = module.func("expand_scatter_i63")?;
-                    let fi = module.func("insert_partitions_i63")?;
-                    scatter_funcs.insert((fs, fi));
-                }
-            };
+            let f_scatter = module.func("expand_scatter_i63")?;
+            let f_insert = module.func("insert_partitions_i63")?;
             if scatter_buf.is_none() {
                 let tg = Instant::now();
                 scatter_slots =
