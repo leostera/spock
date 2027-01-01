@@ -179,8 +179,9 @@ pub(crate) fn emit_liveness_body(
                     continue;
                 }
                 let mut eg = ExprGen::new(use_i32);
+                eg.cse_reads = target == CodegenTarget::Cuda;
                 writeln!(live_src, "    {{ // {kind}_pred {i}");
-                let v = eg.emit(&mut live_src, pred, step, "        ");
+                let v = eg.emit_block(&mut live_src, pred, step, "        ");
                 writeln!(live_src, "        if (flags != 0u) return 0u;");
                 writeln!(live_src, "        if ({v} != Val(0)) bits |= (1u << {i}u);");
                 writeln!(live_src, "    }}");
@@ -601,8 +602,9 @@ __device__ inline void record_fault(Status* status, uint kind, uint id) {
         writeln!(s, "    if (_stutter) return -1;");
         for (pi, (name, prop)) in prog.step_properties.iter().enumerate() {
             let mut eg = ExprGen::new(use_i32);
+            eg.cse_reads = target == CodegenTarget::Cuda;
             writeln!(s, "    {{ // step_prop {pi}: {name}");
-            let v = eg.emit(&mut s, prop, true, "        ");
+            let v = eg.emit_block(&mut s, prop, true, "        ");
             writeln!(s, "        if (flags != 0u) return -1;");
             writeln!(s, "        if ({v} == Val(0)) return {pi};");
             writeln!(s, "    }}");
@@ -621,8 +623,9 @@ __device__ inline void record_fault(Status* status, uint kind, uint id) {
         }
         for (ii, (name, inv)) in prog.invariants.iter().enumerate() {
             let mut eg = ExprGen::new(use_i32);
+            eg.cse_reads = target == CodegenTarget::Cuda;
             writeln!(s, "    {{ // invariant {ii}: {name}");
-            let v = eg.emit(&mut s, inv, false, "        ");
+            let v = eg.emit_block(&mut s, inv, false, "        ");
             writeln!(s, "        if (flags != 0u) return -1;");
             writeln!(s, "        if ({v} == Val(0)) return {ii};");
             writeln!(s, "    }}");
@@ -639,8 +642,9 @@ __device__ inline void record_fault(Status* status, uint kind, uint id) {
         );
         for (ii, (name, inv)) in prog.invariants.iter().enumerate() {
             let mut eg = ExprGen::new(use_i32);
+            eg.cse_reads = target == CodegenTarget::Cuda;
             writeln!(s, "    {{ // invariant {ii}: {name}");
-            let v = eg.emit(&mut s, inv, false, "        ");
+            let v = eg.emit_block(&mut s, inv, false, "        ");
             writeln!(s, "        if (flags != 0u) return -1;");
             writeln!(s, "        if ({v} == Val(0)) return {ii};");
             writeln!(s, "    }}");
@@ -656,8 +660,9 @@ __device__ inline void record_fault(Status* status, uint kind, uint id) {
         );
         for c in &prog.constraints {
             let mut eg = ExprGen::new(use_i32);
+            eg.cse_reads = target == CodegenTarget::Cuda;
             writeln!(s, "    {{");
-            let v = eg.emit(&mut s, c, false, "        ");
+            let v = eg.emit_block(&mut s, c, false, "        ");
             writeln!(s, "        if (flags != 0u) return false;");
             writeln!(s, "        if ({v} == Val(0)) return false;");
             writeln!(s, "    }}");
@@ -673,8 +678,9 @@ __device__ inline void record_fault(Status* status, uint kind, uint id) {
         );
         for sc in &prog.step_constraints {
             let mut eg = ExprGen::new(use_i32);
+            eg.cse_reads = target == CodegenTarget::Cuda;
             writeln!(s, "    {{");
-            let v = eg.emit(&mut s, sc, true, "        ");
+            let v = eg.emit_block(&mut s, sc, true, "        ");
             writeln!(s, "        if (flags != 0u) return false;");
             writeln!(s, "        if ({v} == Val(0)) return false;");
             writeln!(s, "    }}");
@@ -686,7 +692,8 @@ __device__ inline void record_fault(Status* status, uint kind, uint id) {
     writeln!(s, "{q_fn} bool check_terminal({q_thread}const uint* cur, {q_thread}uint& flags) {{");
     if let Some(term) = &prog.terminal {
         let mut eg = ExprGen::new(use_i32);
-        let v = eg.emit(&mut s, term, false, "    ");
+        eg.cse_reads = target == CodegenTarget::Cuda;
+        let v = eg.emit_block(&mut s, term, false, "    ");
         writeln!(s, "    if (flags != 0u) return false;");
         writeln!(s, "    return {v} != Val(0);");
     } else {
@@ -753,7 +760,8 @@ __device__ inline void record_fault(Status* status, uint kind, uint id) {
                 s,
                 "// action {ai}: {name}\n{fn_attr} bool try_action_{ai}(const uint* cur, uint* next, uint& flags, uint& range_id{arg}) {{"
             );
-            s.push_str(shared[ai].as_deref().unwrap_or(body));
+            let body = shared[ai].as_deref().unwrap_or(body);
+            s.push_str(&hoist_state_reads(body));
             check_cap(&s, target)?;
         }
     }
@@ -1172,6 +1180,96 @@ fn plan_affine_sharing(bodies: &[(&str, Source)]) -> Vec<AffineGroup> {
         .collect();
     groups.sort_by_key(|group| group.members[0]);
     groups
+}
+
+/// Hoist repeated constant-offset reads of `cur` to the top of a CUDA action
+/// body. Every guard re-reads the same packed fields, so the body repeats
+/// `read_bits(cur, off, width)` dozens of times and clang spends most of its
+/// cold compile simplifying the copies. `read_bits` and `read_bitset64` are
+/// pure in `cur` (actions only write `next`), so one `const` per repeated read
+/// is exact. Grouping runs on the unhoisted bodies, which keeps affine actions
+/// sharing one function. Metal output is untouched.
+fn hoist_state_reads(body: &str) -> String {
+    let calls = state_read_calls(body);
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for &(_, _, call) in &calls {
+        match counts.iter_mut().find(|(seen, _)| *seen == call) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((call, 1)),
+        }
+    }
+    let repeated: Vec<&str> =
+        counts.iter().filter(|(_, n)| *n > 1).map(|(call, _)| *call).collect();
+    if repeated.is_empty() {
+        return body.to_owned();
+    }
+    let mut out = String::with_capacity(body.len());
+    let mut at = 0;
+    for &(start, end, call) in &calls {
+        out.push_str(&body[at..start]);
+        match repeated.iter().position(|seen| *seen == call) {
+            Some(n) => out.push_str(&format!("_rc{n}")),
+            None => out.push_str(call),
+        }
+        at = end;
+    }
+    out.push_str(&body[at..]);
+    let decls: String = repeated
+        .iter()
+        .enumerate()
+        .map(|(n, call)| {
+            let ty = if call.starts_with("read_bitset64") { "int64_t" } else { "uint" };
+            format!("    const {ty} _rc{n} = {call};\n")
+        })
+        .collect();
+    format!("{decls}{out}")
+}
+
+/// Every `read_bits(cur, ..)` / `read_bitset64(cur, ..)` call in `body`, as
+/// `(start, end, text)` byte ranges. Calls spanning lines or mentioning `flags`
+/// are skipped.
+fn state_read_calls(body: &str) -> Vec<(usize, usize, &str)> {
+    const PREFIXES: [&str; 2] = ["read_bits(cur,", "read_bitset64(cur,"];
+    let mut calls = Vec::new();
+    let mut i = 0;
+    while i < body.len() {
+        let rest = &body[i..];
+        let Some((at, prefix)) = PREFIXES
+            .iter()
+            .filter_map(|p| rest.find(p).map(|at| (at, *p)))
+            .min_by_key(|(at, _)| *at)
+        else {
+            break;
+        };
+        let start = i + at;
+        let open = start + prefix.find('(').unwrap_or(prefix.len() - 1);
+        let mut depth = 0i32;
+        let mut end = None;
+        for (k, c) in body[open..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(open + k + 1);
+                        break;
+                    }
+                }
+                '\n' => break,
+                _ => {}
+            }
+        }
+        let Some(end) = end else {
+            i = start + prefix.len();
+            continue;
+        };
+        let call = &body[start..end];
+        if !call.contains("flags") && call.len() <= 80 {
+            calls.push((start, end, call));
+        }
+        i = end;
+    }
+    calls
 }
 
 fn emit_action_body(prog: &PackedProgram, act: &crate::lower::FlatAction, use_i32: bool) -> Source {
@@ -3344,17 +3442,35 @@ fn expr_is_pure(e: &PExpr, use_i32: bool) -> bool {
 struct ExprGen {
     tmp: u32,
     use_i32: bool,
+    /// CUDA only: reuse a `cur` read already emitted in this block. Each
+    /// guard re-reads the same packed fields, and every repeated `read_bits`
+    /// is work for clang. Metal output is unchanged.
+    cse_reads: bool,
+    /// Declarations for the reused reads, emitted at the top of the block.
+    prelude: Source,
+    reads: Vec<(String, String)>,
 }
 
 impl ExprGen {
     fn new(use_i32: bool) -> Self {
-        Self { tmp: 0, use_i32 }
+        Self { tmp: 0, use_i32, cse_reads: false, prelude: Source::default(), reads: Vec::new() }
     }
 
     fn fresh(&mut self, prefix: &str) -> String {
         let id = self.tmp;
         self.tmp += 1;
         format!("_{prefix}{id}")
+    }
+
+    /// Emit `expr` into `out`, declaring reused `cur` reads first so they stay
+    /// in scope for the whole block.
+    fn emit_block(&mut self, out: &mut Source, expr: &PExpr, has_next: bool, ind: &str) -> String {
+        let mut body = Source::default();
+        let v = self.emit(&mut body, expr, has_next, ind);
+        out.push_str(&self.prelude);
+        out.push_str(&body);
+        self.prelude = Source::default();
+        v
     }
 
     fn emit(&mut self, out: &mut Source, expr: &PExpr, has_next: bool, ind: &str) -> String {
@@ -3383,6 +3499,16 @@ impl ExprGen {
                         "next"
                     }
                 };
+                if self.cse_reads && matches!(which, StateRef::Cur) {
+                    let rhs = read_rhs(buf, &format!("{bit_offset}u"), *kind);
+                    if let Some((_, name)) = self.reads.iter().find(|(seen, _)| *seen == rhs) {
+                        return name.clone();
+                    }
+                    let name = self.fresh("rc");
+                    self.prelude.push_str(&format!("{ind}Val {name} = {rhs};\n"));
+                    self.reads.push((rhs, name.clone()));
+                    return name;
+                }
                 let dst = self.fresh("r");
                 emit_read_scalar(out, &dst, buf, &format!("{bit_offset}u"), *kind, ind);
                 dst
@@ -3934,6 +4060,31 @@ fn emit_read_scalar(
     emit_read_scalar_assign(out, dst, buf, off_expr, kind, ind);
 }
 
+fn read_rhs(buf: &str, off_expr: &str, kind: ScalarKind) -> String {
+    match kind {
+        ScalarKind::Bool => format!("Val(read_bits({buf}, {off_expr}, 1u))"),
+        ScalarKind::Range { lo, bits, .. } | ScalarKind::IntervalInt { lo, bits, .. } => {
+            format!("Val({lo}) + Val(read_bits({buf}, {off_expr}, {bits}u))")
+        }
+        ScalarKind::MixedRadix { group_bits, stride, radix, lo, .. } => format!(
+            "Val({lo}) + Val((read_bits({buf}, {off_expr}, {group_bits}u) / {stride}u) % {radix}u)"
+        ),
+        ScalarKind::SignedInt { bits } => {
+            let bias = 1i64 << (bits - 1);
+            format!("Val(read_bits({buf}, {off_expr}, {bits}u)) - Val({bias})")
+        }
+        ScalarKind::UnsignedInt { bits }
+        | ScalarKind::Nat { bits }
+        | ScalarKind::Enum { bits, .. }
+        | ScalarKind::RawBits { bits } => format!("Val(read_bits({buf}, {off_expr}, {bits}u))"),
+        ScalarKind::BitSet64 { bits } => format!("Val(read_bitset64({buf}, {off_expr}, {bits}u))"),
+        ScalarKind::MaskedBitSet64 { bits, live_mask } => {
+            format!("Val(read_bitset_masked({buf}, {off_expr}, {bits}u, {live_mask}ULL))")
+        }
+        ScalarKind::RawBits64 => format!("Val(read_bitset64({buf}, {off_expr}, 64u))"),
+    }
+}
+
 fn emit_read_scalar_assign(
     out: &mut Source,
     dst: &str,
@@ -3942,42 +4093,7 @@ fn emit_read_scalar_assign(
     kind: ScalarKind,
     ind: &str,
 ) {
-    match kind {
-        ScalarKind::Bool => {
-            writeln!(out, "{ind}{dst} = Val(read_bits({buf}, {off_expr}, 1u));");
-        }
-        ScalarKind::Range { lo, bits, .. } | ScalarKind::IntervalInt { lo, bits, .. } => {
-            writeln!(out, "{ind}{dst} = Val({lo}) + Val(read_bits({buf}, {off_expr}, {bits}u));");
-        }
-        ScalarKind::MixedRadix { group_bits, stride, radix, lo, .. } => {
-            writeln!(
-                out,
-                "{ind}{dst} = Val({lo}) + Val((read_bits({buf}, {off_expr}, {group_bits}u) / {stride}u) % {radix}u);"
-            );
-        }
-        ScalarKind::SignedInt { bits } => {
-            let bias = 1i64 << (bits - 1);
-            writeln!(out, "{ind}{dst} = Val(read_bits({buf}, {off_expr}, {bits}u)) - Val({bias});");
-        }
-        ScalarKind::UnsignedInt { bits } | ScalarKind::Nat { bits } => {
-            writeln!(out, "{ind}{dst} = Val(read_bits({buf}, {off_expr}, {bits}u));");
-        }
-        ScalarKind::Enum { bits, .. } | ScalarKind::RawBits { bits } => {
-            writeln!(out, "{ind}{dst} = Val(read_bits({buf}, {off_expr}, {bits}u));");
-        }
-        ScalarKind::BitSet64 { bits } => {
-            writeln!(out, "{ind}{dst} = Val(read_bitset64({buf}, {off_expr}, {bits}u));");
-        }
-        ScalarKind::MaskedBitSet64 { bits, live_mask } => {
-            writeln!(
-                out,
-                "{ind}{dst} = Val(read_bitset_masked({buf}, {off_expr}, {bits}u, {live_mask}ULL));"
-            );
-        }
-        ScalarKind::RawBits64 => {
-            writeln!(out, "{ind}{dst} = Val(read_bitset64({buf}, {off_expr}, 64u));");
-        }
-    }
+    writeln!(out, "{ind}{dst} = {};", read_rhs(buf, off_expr, kind));
 }
 
 fn emit_write_scalar(
