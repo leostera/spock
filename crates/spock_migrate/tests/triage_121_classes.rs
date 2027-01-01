@@ -245,3 +245,29 @@ Next == CASE writer = 0 -> LET unlocked == 1
     assert!(!m.code.contains("_unresolved_tla_expression"), "{}", m.code);
     assert!(m.code.contains("table_lock"), "{}", m.code);
 }
+
+#[test]
+fn option_sum_projects_onto_a_variant_option() {
+    // SwarmKit's `node |-> IF vslot \in Node THEN vslot ELSE None` reads an
+    // `Option<Node \cup Slot>` as an `Option<Node>`.
+    let spec = r#"---- MODULE M ----
+EXTENDS Naturals
+CONSTANTS n1, unassigned
+Node == {n1}
+Slot == 1..2
+VARIABLES vslot, node
+Init == /\ vslot \in Node \cup Slot \cup {unassigned}
+        /\ node \in Node \cup {unassigned}
+Next == /\ node' = IF vslot \in Node THEN vslot ELSE unassigned
+        /\ vslot' = vslot
+===="#;
+    let cfg = "INIT Init\nNEXT Next\nCONSTANT n1 = n1\nCONSTANT unassigned = unassigned\n";
+    let m = migrate_str(spec, Some(cfg), &MigrateOptions::default())
+        .unwrap_or_else(|err| panic!("migrate failed: {err}"));
+    assert!(
+        !m.typecheck_errors.iter().any(|e| e.contains("Option<Node>")),
+        "{:?}\n{}",
+        m.typecheck_errors,
+        m.code
+    );
+}

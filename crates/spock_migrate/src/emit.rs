@@ -7976,6 +7976,22 @@ impl<'a> Emitter<'a> {
             return format!("{{ let {m}: Map<Int, {elem_ty_str}> = {raw}; {helper}({m}) }}");
         }
 
+        // Project an `Option<Sum>` onto one of its variant payloads when the
+        // consumer wants `Option<Variant>`, as SwarmKit's
+        // `node |-> IF vslot \in Node THEN vslot ELSE None` does with
+        // `vslot: Option<Node \cup Slot>`.
+        if let Some(Ty::Option(opt_inner)) = expected
+            && !matches!(opt_inner.as_ref(), Ty::Sum(_) | Ty::Option(_) | Ty::Unknown(_))
+            && !matches!(expr.kind, ExprKind::If { .. } | ExprKind::Case { .. })
+            && let Some(Ty::Option(got_inner)) = self.guess_expr_ty(expr, scope)
+            && let Ty::Sum(sn) = got_inner.as_ref()
+            && let Some((ctor, vty)) = self.env.find_sum_variant(sn, opt_inner)
+            && &vty == opt_inner.as_ref()
+        {
+            let fq = self.env.format_ctor(sn, &ctor);
+            return format!("(match {raw} {{ Some({fq} {{ val }}) => Some(val), _ => None }})");
+        }
+
         // Auto-wrap plain value into `Some(v)` when expected type is `Option<T>` and expr isn't
         // already `None` or an `Option<T>` variable!
         if let Some(Ty::Option(opt_inner)) = expected {
