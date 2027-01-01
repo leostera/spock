@@ -379,7 +379,10 @@ overlap: serial 0.35 s became 0.23 s for a 55 KB module.
 `-O1` is the default because it compiles about a quarter faster than `-O2` on these
 modules and the kernels run the same; `SPOCK_CUDA_OPT` overrides it. A daemon left
 over from another spock build is now stopped and replaced rather than refusing the
-check and silently running it in-process.
+check and silently running it in-process. The old daemon unlinks its socket before
+its worker threads join, so the replacement waits for the `.lock` flock as well as
+the socket file; without that the new daemon exited as "already running" and the
+check fell back to the in-process path after the full 6 s connect timeout.
 
 ### Paired CUDA checks of EWD998, 2026-12-28
 
