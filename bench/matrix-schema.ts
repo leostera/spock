@@ -74,6 +74,14 @@ export interface HeroTab {
   readonly bars: readonly HeroBar[];
 }
 
+/** The same four hero charts measured on one host / OS. */
+export interface HeroPlatform {
+  readonly id: string;
+  readonly label: string;
+  readonly machine: string;
+  readonly tabs: readonly HeroTab[];
+}
+
 export interface ArenaRow {
   readonly slug: string;
   readonly kind: 'arena' | 'core';
@@ -120,6 +128,8 @@ export interface CheckerMatrixRow {
 
 export interface CheckerMatrixGroup {
   readonly title: string;
+  readonly machine?: string;
+  readonly platform?: string;
   readonly rows: readonly CheckerMatrixRow[];
 }
 
@@ -147,6 +157,7 @@ export interface BenchmarkMatrix {
   readonly machine: string;
   readonly archiveMachine: string;
   readonly heroTabs: readonly HeroTab[];
+  readonly heroPlatforms: readonly HeroPlatform[];
   readonly arenaRows: readonly ArenaRow[];
   readonly matrixGroups: readonly CheckerMatrixGroup[];
   readonly proofRows: readonly CheckerMatrixRow[];

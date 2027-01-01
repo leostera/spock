@@ -11,7 +11,7 @@
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { date, featuredGroup, heroTabs, machine, version } from './featured/results.ts';
+import { date, heroPlatforms, heroTabs, machine, platformGroups, version } from './featured/results.ts';
 import type {
   ArenaRow,
   BarEntry,
@@ -919,8 +919,9 @@ const matrix: BenchmarkMatrix = {
   machine,
   archiveMachine: arena.machine,
   heroTabs,
+  heroPlatforms,
   arenaRows,
-  matrixGroups: [featuredGroup, ...matrixGroups],
+  matrixGroups: [...platformGroups, ...matrixGroups],
   proofRows,
   numericRows,
 };

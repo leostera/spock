@@ -1,6 +1,6 @@
-import type { CheckerMatrixGroup, CheckerMatrixRow, HeroBar, HeroTab, MatrixCell } from '../matrix-schema.ts';
+import type { CheckerMatrixGroup, CheckerMatrixRow, HeroBar, HeroPlatform, HeroTab, MatrixCell } from '../matrix-schema.ts';
 import cases from './cases.json';
-import snapshot from '../results/v0.21-checkers.json';
+import snapshot from '../results/2026-12-31-checkers.json';
 
 const comparisons = [
   {
@@ -28,12 +28,6 @@ const comparisons = [
 type Sample = { generated: number; distinct: number; seconds: number[] } | { status: string };
 type Counts = { generated: number; distinct: number };
 type Tool = keyof typeof snapshot.versions;
-type Run = {
-  machine: string;
-  args?: Partial<Record<Tool, string>>;
-  results: Partial<Record<keyof typeof cases, Partial<Record<Tool, Sample>>>>;
-};
-const runs: Run[] = [snapshot, ...snapshot.additionalRuns];
 const timeout = snapshot.timeout;
 
 export function verifiedTime(sample: Sample | undefined, expected: Counts): MatrixCell {
@@ -67,61 +61,79 @@ export function fastestRun(samples: readonly (Sample | undefined)[], expected: C
 
 export const version = snapshot.versions.spock;
 export const date = snapshot.date;
-export const machine = `${runs.map((run) => run.machine).join(' / ')} · ${snapshot.workers} workers`;
+export const platforms = snapshot.platforms;
+export const machine = `${platforms.map((p) => p.machine).join(' / ')}`;
 
-const featured = comparisons.map(({ key, slug, id, label, title, rubric, detail, summary }) => {
-  const model = cases[key];
-  const best = (tool: Tool) => fastestRun(runs.map((run) => run.results[key]?.[tool]), model);
-  const spock = best('spock');
-  const flags = runs[spock.index]?.args?.spock;
-  const scale = model.distinct.toLocaleString('en-US');
-  const cells = {
-    spock: spock.cell,
-    stla: best('sTLA+').cell,
-    warpspec: best('warpspec').cell,
-    manyan: best('manyan').cell,
-    everystate: best('everystate').cell,
-    tlc: best('TLC').cell,
-    quint: best('Quint').cell,
-  };
-  const names = { spock: 'spock', stla: 'sTLA+', warpspec: 'warpspec', manyan: 'manyan',
-    everystate: 'everystate', tlc: 'TLC', quint: 'Quint' };
-  const bars = Object.entries(cells).map(([tool, cell]): HeroBar => {
-    const checker = names[tool as keyof typeof names];
-    const kind = tool === 'spock' ? 'spock' : 'other';
-    return cell.kind === 'ok'
-      ? { checker, secs: cell.secs, kind }
-      : { checker, status: cell.label ?? 'no run', kind };
-  });
-  bars.sort((a, b) => (a.secs ?? Number.MAX_VALUE) - (b.secs ?? Number.MAX_VALUE));
-  const tab: HeroTab = { id, label, title, states: `${scale} states`, bars };
-  const fastest = bars[0]?.secs;
-  const ranked = bars.flatMap(({ checker, secs, kind }) => {
-    if (secs === undefined || fastest === undefined) return [];
-    const ratioLabel = secs === fastest ? 'best' : `${(secs / fastest).toFixed(2)}×`;
-    return [{ label: checker, secs, ours: kind === 'spock', ratioLabel }];
-  });
-  const row: CheckerMatrixRow = {
-    slug, rubric, detail, scale, ...cells, summary,
-    specPath: `specs/${model.base}.spock`,
-    reproduceCmd: `python3 bench/featured/run.py ${key}${flags ? ' ' + flags : ''}`,
-    telemetry: {
-      facts: [
-        { label: 'Distinct states', value: scale },
-        { label: 'Generated states', value: model.generated.toLocaleString('en-US') },
-        { label: 'Workers', value: String(snapshot.workers) },
-        { label: 'Spock version', value: version },
-      ],
-      barsTitle: 'Best wall time per tool · lower is better',
-      bars: ranked,
-      barsCaption: 'Multipliers compare each elapsed time to the fastest completed run. Small differences can vary between runs.',
-    },
-  };
-  return { row, tab };
-});
+// Snapshot keys are the display names (sTLA+, TLC, Quint); matrix row keys are lowercase.
+const names = [
+  ['spock', 'spock'], ['sTLA+', 'stla'], ['warpspec', 'warpspec'], ['manyan', 'manyan'],
+  ['everystate', 'everystate'], ['TLC', 'tlc'], ['Quint', 'quint'],
+] as const;
 
-export const heroTabs = featured.map(({ tab }) => tab);
-export const featuredGroup: CheckerMatrixGroup = {
-  title: `Spock v${version} · Best time per tool · ${date}`,
-  rows: featured.map(({ row }) => row),
-};
+function buildPlatform(platform: (typeof platforms)[number]): HeroPlatform {
+  const tabs = comparisons.map(({ key, id, label, title }) => {
+    const model = cases[key];
+    const results = platform.results[key] as Record<string, Sample | undefined>;
+    const bars = names.map(([key]): HeroBar => {
+      const cell = verifiedTime(results[key], model);
+      const kind = key === 'spock' ? 'spock' : 'other';
+      return cell.kind === 'ok'
+        ? { checker: key, secs: cell.secs, kind }
+        : { checker: key, status: cell.label ?? 'no run', kind };
+    });
+    bars.sort((a, b) => (a.secs ?? Number.MAX_VALUE) - (b.secs ?? Number.MAX_VALUE));
+    return { id, label, title, states: `${model.distinct.toLocaleString('en-US')} states`, bars };
+  });
+  return { id: platform.id, label: platform.label, machine: platform.machine, tabs };
+}
+
+export const heroPlatforms: HeroPlatform[] = platforms.map(buildPlatform);
+export const heroTabs = heroPlatforms[0]!.tabs;
+
+function featuredRows(platform: (typeof platforms)[number]): CheckerMatrixRow[] {
+  return comparisons.map(({ key, slug, rubric, detail, summary }) => {
+    const model = cases[key];
+    const results = platform.results[key] as Record<string, Sample | undefined>;
+    const cells = Object.fromEntries(
+      names.map(([key, rowKey]) => [rowKey, verifiedTime(results[key], model)]),
+    ) as Record<string, MatrixCell>;
+    const scale = model.distinct.toLocaleString('en-US');
+    const bars = names.map(([key, rowKey]) => ({ checker: key, cell: cells[rowKey]! }));
+    const valid = bars.flatMap(({ checker, cell }) => (cell.kind === 'ok' ? [{ checker, secs: cell.secs, ours: checker === 'spock' }] : []));
+    const fastest = valid.length ? Math.min(...valid.map((v) => v.secs)) : undefined;
+    const ranked = valid
+      .map(({ checker, secs, ours }) => ({
+        label: checker, secs, ours,
+        ratioLabel: secs === fastest ? 'best' : `${(secs / fastest!).toFixed(2)}×`,
+      }))
+      .sort((a, b) => a.secs - b.secs);
+    return {
+      slug, rubric, detail, scale, ...cells, summary,
+      specPath: `specs/${model.base}.spock`,
+      reproduceCmd: `python3 bench/featured/run.py ${key} --tool all --workers ${platform.workers}`,
+      telemetry: {
+        facts: [
+          { label: 'Distinct states', value: scale },
+          { label: 'Generated states', value: model.generated.toLocaleString('en-US') },
+          { label: 'Workers', value: String(platform.workers) },
+          { label: 'Host', value: platform.machine },
+        ],
+        barsTitle: `Best wall time per tool · ${platform.label} · lower is better`,
+        bars: ranked,
+        barsCaption: 'Same-host comparison. Multipliers compare each elapsed time to the fastest completed run. Small differences can vary between runs.',
+      },
+    } as CheckerMatrixRow;
+  });
+}
+
+function platformGroup(platform: (typeof platforms)[number]): CheckerMatrixGroup {
+  return {
+    title: `Spock v${version} · ${platform.label} · Best time per tool · ${date}`,
+    machine: platform.machine,
+    platform: platform.id,
+    rows: featuredRows(platform),
+  };
+}
+
+export const featuredGroup: CheckerMatrixGroup = platformGroup(platforms[0]!);
+export const platformGroups: CheckerMatrixGroup[] = platforms.map(platformGroup);
