@@ -450,7 +450,7 @@ function renderMatrixCell(cell: MatrixCell, bestSecs: number, isSpock: boolean):
   </td>`;
 }
 
-function renderMatrixRow(row: CheckerMatrixRow, openSlug?: string, showStla = false): string {
+function renderMatrixRow(row: CheckerMatrixRow, openSlug?: string, showStla = false, groupMachine?: string): string {
   const open = openSlug === row.slug;
   const stla = row.stla ?? { kind: 'na', label: '—' };
   const allCells = [row.spock, stla, row.warpspec, row.manyan, row.everystate, row.tlc, row.quint];
@@ -476,7 +476,7 @@ function renderMatrixRow(row: CheckerMatrixRow, openSlug?: string, showStla = fa
     ${renderMatrixCell(row.quint, bestSecs, false)}
   </tr>${renderDrawer({
     slug: row.slug,
-    machine: row.stla ? MATRIX.machine : MATRIX.archiveMachine,
+    machine: groupMachine ?? (row.stla ? MATRIX.machine : MATRIX.archiveMachine),
     colSpan: showStla ? 8 : 7,
     open,
     summary: row.summary,
@@ -489,17 +489,21 @@ function renderMatrixRow(row: CheckerMatrixRow, openSlug?: string, showStla = fa
 
 function renderCheckerMatrix(openSlug?: string): string {
   const body = MATRIX_GROUPS.map(
-    (g) => `<tr class="umatrix-group-row"><th colspan="8">${esc(g.title)}</th></tr>${g.rows.map((r) => renderMatrixRow(r, openSlug, true)).join('')}`,
+    (g) => `<tr class="umatrix-group-row"><th colspan="8">${esc(g.title)}</th></tr>${g.rows.map((r) => renderMatrixRow(r, openSlug, true, g.machine)).join('')}`,
   ).join('');
+
+  const hostList = MATRIX.heroPlatforms.map((p) => `${p.machine}`).join(' and ');
+  const timeoutLabel = `120-second limit`;
 
   return `<section class="umatrix-section" id="checkers" data-bench-panel="checkers">
     <div class="umatrix-section-head">
       <h2>Model checkers</h2>
       <p>For the first four models, we show each tool’s fastest verified time from launch to exit.
-        Both generated and distinct state counts must match. We ran all seven tools on a Threadripper 2990WX
-        and also timed Spock and sTLA+ on an Apple M1 Ultra. Each run used 12 workers and a 120-second limit.
+        Both generated and distinct state counts must match. We ran all seven tools on ${esc(hostList)},
+        with the same tool versions on both hosts, and each run used all cores and a ${timeoutLabel}.
+        Times are only comparable within one host. Spock ran with a warm compiled-kernel cache; the report store was cleared per run.
         <a class="inline-link" href="${REPO_BLOB}bench/featured/README.md">Method and versions</a> ·
-        <a class="inline-link" href="${REPO_BLOB}bench/results/v0.21-checkers.json">Raw timings</a></p>
+        <a class="inline-link" href="${REPO_BLOB}bench/results/2026-12-31-checkers.json">Raw timings</a></p>
     </div>
     <div class="umatrix-wrap">
       <table class="umatrix-table umatrix-table-checkers">

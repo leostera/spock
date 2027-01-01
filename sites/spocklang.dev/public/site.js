@@ -162,6 +162,10 @@ for (const list of document.querySelectorAll('[role="tablist"]')) {
     if (activePanel && activePanel.classList.contains('hero-chart-body')) {
       replayPanel(activePanel);
     }
+    if (activePanel && activePanel.classList.contains('hero-platform-panel')) {
+      const body = activePanel.querySelector('.hero-chart-body:not([hidden])');
+      if (body) replayPanel(body);
+    }
   };
   for (const tab of tabs) {
     tab.addEventListener('click', () => show(tab));
@@ -191,7 +195,7 @@ for (const btn of document.querySelectorAll('[data-bench-replay]')) {
     if (panel) replayPanel(panel);
   });
 }
-const initialHeroPanel = document.querySelector('.hero-chart-body:not([hidden])');
+const initialHeroPanel = document.querySelector('.hero-platform-panel:not([hidden]) .hero-chart-body:not([hidden])');
 if (initialHeroPanel) replayPanel(initialHeroPanel);
 
 // Mobile Spec / Test pane switcher inside the split code stage.

@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "version": "0.21.0",
-  "date": "2026-12-28",
-  "machine": "Threadripper 2990WX / Apple M1 Ultra · 12 workers",
+  "version": "0.22.0-dev (ff76c531)",
+  "date": "2026-12-31",
+  "machine": "Apple M4 Pro (12 cores, Metal GPU) / Threadripper 2990WX (64 cores, RTX 2080 Ti CUDA)",
   "archiveMachine": "Apple M4 Pro (12 workers, 48 GB unified memory)",
   "heroTabs": [
     {
@@ -13,37 +13,37 @@
       "bars": [
         {
           "checker": "spock",
-          "secs": 0.227357,
+          "secs": 0.12896,
           "kind": "spock"
         },
         {
-          "checker": "sTLA+",
-          "secs": 0.278859,
+          "checker": "warpspec",
+          "secs": 0.187121,
           "kind": "other"
         },
         {
-          "checker": "warpspec",
-          "secs": 2.398529,
+          "checker": "sTLA+",
+          "secs": 0.22605,
           "kind": "other"
         },
         {
           "checker": "everystate",
-          "secs": 8.384187,
+          "secs": 2.195063,
           "kind": "other"
         },
         {
           "checker": "manyan",
-          "secs": 11.603096,
+          "secs": 4.383205,
           "kind": "other"
         },
         {
           "checker": "TLC",
-          "secs": 107.758764,
+          "secs": 31.101407,
           "kind": "other"
         },
         {
           "checker": "Quint",
-          "status": ">120 s",
+          "secs": 62.791035,
           "kind": "other"
         }
       ]
@@ -56,37 +56,37 @@
       "bars": [
         {
           "checker": "spock",
-          "secs": 0.136079,
+          "secs": 0.092336,
           "kind": "spock"
         },
         {
-          "checker": "sTLA+",
-          "secs": 0.204229,
+          "checker": "warpspec",
+          "secs": 0.146498,
           "kind": "other"
         },
         {
-          "checker": "warpspec",
-          "secs": 0.736973,
+          "checker": "sTLA+",
+          "secs": 0.180989,
           "kind": "other"
         },
         {
           "checker": "manyan",
-          "secs": 5.873962,
+          "secs": 2.266122,
           "kind": "other"
         },
         {
           "checker": "everystate",
-          "secs": 40.791697,
+          "secs": 11.938006,
           "kind": "other"
         },
         {
           "checker": "TLC",
-          "secs": 47.244011,
+          "secs": 18.61088,
           "kind": "other"
         },
         {
           "checker": "Quint",
-          "secs": 54.127894,
+          "secs": 20.397086,
           "kind": "other"
         }
       ]
@@ -99,37 +99,37 @@
       "bars": [
         {
           "checker": "spock",
-          "secs": 0.115778,
+          "secs": 0.075709,
           "kind": "spock"
         },
         {
-          "checker": "sTLA+",
-          "secs": 0.237992,
+          "checker": "warpspec",
+          "secs": 0.194976,
           "kind": "other"
         },
         {
-          "checker": "warpspec",
-          "secs": 1.090469,
+          "checker": "sTLA+",
+          "secs": 0.223404,
           "kind": "other"
         },
         {
           "checker": "manyan",
-          "secs": 3.081111,
+          "secs": 1.097839,
           "kind": "other"
         },
         {
           "checker": "everystate",
-          "secs": 9.127638,
+          "secs": 1.189354,
           "kind": "other"
         },
         {
           "checker": "TLC",
-          "secs": 12.637504,
+          "secs": 3.816569,
           "kind": "other"
         },
         {
           "checker": "Quint",
-          "secs": 29.012283,
+          "secs": 12.91254,
           "kind": "other"
         }
       ]
@@ -141,39 +141,399 @@
       "states": "823,543 states",
       "bars": [
         {
-          "checker": "sTLA+",
-          "secs": 0.170821,
-          "kind": "other"
-        },
-        {
           "checker": "spock",
-          "secs": 0.270261,
+          "secs": 0.09948,
           "kind": "spock"
         },
         {
-          "checker": "manyan",
-          "secs": 3.136371,
+          "checker": "sTLA+",
+          "secs": 0.123714,
           "kind": "other"
         },
         {
           "checker": "everystate",
-          "secs": 3.816019,
+          "secs": 0.426627,
+          "kind": "other"
+        },
+        {
+          "checker": "manyan",
+          "secs": 0.640543,
           "kind": "other"
         },
         {
           "checker": "warpspec",
-          "secs": 7.693225,
+          "secs": 2.571172,
           "kind": "other"
         },
         {
           "checker": "TLC",
-          "secs": 21.718048,
+          "secs": 9.218037,
           "kind": "other"
         },
         {
           "checker": "Quint",
-          "secs": 32.504539,
+          "secs": 17.470988,
           "kind": "other"
+        }
+      ]
+    }
+  ],
+  "heroPlatforms": [
+    {
+      "id": "macos",
+      "label": "macOS",
+      "machine": "Apple M4 Pro (12 cores, Metal GPU)",
+      "tabs": [
+        {
+          "id": "two-phase",
+          "label": "TwoPhase",
+          "title": "Two-Phase Commit (9 RMs)",
+          "states": "10,340,352 states",
+          "bars": [
+            {
+              "checker": "spock",
+              "secs": 0.12896,
+              "kind": "spock"
+            },
+            {
+              "checker": "warpspec",
+              "secs": 0.187121,
+              "kind": "other"
+            },
+            {
+              "checker": "sTLA+",
+              "secs": 0.22605,
+              "kind": "other"
+            },
+            {
+              "checker": "everystate",
+              "secs": 2.195063,
+              "kind": "other"
+            },
+            {
+              "checker": "manyan",
+              "secs": 4.383205,
+              "kind": "other"
+            },
+            {
+              "checker": "TLC",
+              "secs": 31.101407,
+              "kind": "other"
+            },
+            {
+              "checker": "Quint",
+              "secs": 62.791035,
+              "kind": "other"
+            }
+          ]
+        },
+        {
+          "id": "tcommit",
+          "label": "TCommit",
+          "title": "Transaction Commit (14 RMs)",
+          "states": "4,799,352 states",
+          "bars": [
+            {
+              "checker": "spock",
+              "secs": 0.092336,
+              "kind": "spock"
+            },
+            {
+              "checker": "warpspec",
+              "secs": 0.146498,
+              "kind": "other"
+            },
+            {
+              "checker": "sTLA+",
+              "secs": 0.180989,
+              "kind": "other"
+            },
+            {
+              "checker": "manyan",
+              "secs": 2.266122,
+              "kind": "other"
+            },
+            {
+              "checker": "everystate",
+              "secs": 11.938006,
+              "kind": "other"
+            },
+            {
+              "checker": "TLC",
+              "secs": 18.61088,
+              "kind": "other"
+            },
+            {
+              "checker": "Quint",
+              "secs": 20.397086,
+              "kind": "other"
+            }
+          ]
+        },
+        {
+          "id": "readwrite",
+          "label": "ReadWrite",
+          "title": "Readers-Writers (4 actors)",
+          "states": "2,192,020 states",
+          "bars": [
+            {
+              "checker": "spock",
+              "secs": 0.075709,
+              "kind": "spock"
+            },
+            {
+              "checker": "warpspec",
+              "secs": 0.194976,
+              "kind": "other"
+            },
+            {
+              "checker": "sTLA+",
+              "secs": 0.223404,
+              "kind": "other"
+            },
+            {
+              "checker": "manyan",
+              "secs": 1.097839,
+              "kind": "other"
+            },
+            {
+              "checker": "everystate",
+              "secs": 1.189354,
+              "kind": "other"
+            },
+            {
+              "checker": "TLC",
+              "secs": 3.816569,
+              "kind": "other"
+            },
+            {
+              "checker": "Quint",
+              "secs": 12.91254,
+              "kind": "other"
+            }
+          ]
+        },
+        {
+          "id": "tokenring",
+          "label": "TokenRing",
+          "title": "EWD426 Token Ring (7 nodes)",
+          "states": "823,543 states",
+          "bars": [
+            {
+              "checker": "spock",
+              "secs": 0.09948,
+              "kind": "spock"
+            },
+            {
+              "checker": "sTLA+",
+              "secs": 0.123714,
+              "kind": "other"
+            },
+            {
+              "checker": "everystate",
+              "secs": 0.426627,
+              "kind": "other"
+            },
+            {
+              "checker": "manyan",
+              "secs": 0.640543,
+              "kind": "other"
+            },
+            {
+              "checker": "warpspec",
+              "secs": 2.571172,
+              "kind": "other"
+            },
+            {
+              "checker": "TLC",
+              "secs": 9.218037,
+              "kind": "other"
+            },
+            {
+              "checker": "Quint",
+              "secs": 17.470988,
+              "kind": "other"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "linux",
+      "label": "Linux",
+      "machine": "Threadripper 2990WX (64 cores, RTX 2080 Ti CUDA)",
+      "tabs": [
+        {
+          "id": "two-phase",
+          "label": "TwoPhase",
+          "title": "Two-Phase Commit (9 RMs)",
+          "states": "10,340,352 states",
+          "bars": [
+            {
+              "checker": "spock",
+              "secs": 0.07202,
+              "kind": "spock"
+            },
+            {
+              "checker": "sTLA+",
+              "secs": 0.939163,
+              "kind": "other"
+            },
+            {
+              "checker": "warpspec",
+              "secs": 1.13481,
+              "kind": "other"
+            },
+            {
+              "checker": "everystate",
+              "secs": 3.752784,
+              "kind": "other"
+            },
+            {
+              "checker": "manyan",
+              "secs": 10.070212,
+              "kind": "other"
+            },
+            {
+              "checker": "TLC",
+              "secs": 38.113068,
+              "kind": "other"
+            },
+            {
+              "checker": "Quint",
+              "secs": 58.148769,
+              "kind": "other"
+            }
+          ]
+        },
+        {
+          "id": "tcommit",
+          "label": "TCommit",
+          "title": "Transaction Commit (14 RMs)",
+          "states": "4,799,352 states",
+          "bars": [
+            {
+              "checker": "spock",
+              "secs": 0.065363,
+              "kind": "spock"
+            },
+            {
+              "checker": "sTLA+",
+              "secs": 0.69554,
+              "kind": "other"
+            },
+            {
+              "checker": "warpspec",
+              "secs": 1.117284,
+              "kind": "other"
+            },
+            {
+              "checker": "manyan",
+              "secs": 5.558904,
+              "kind": "other"
+            },
+            {
+              "checker": "everystate",
+              "secs": 11.502875,
+              "kind": "other"
+            },
+            {
+              "checker": "TLC",
+              "secs": 19.320357,
+              "kind": "other"
+            },
+            {
+              "checker": "Quint",
+              "secs": 26.054664,
+              "kind": "other"
+            }
+          ]
+        },
+        {
+          "id": "readwrite",
+          "label": "ReadWrite",
+          "title": "Readers-Writers (4 actors)",
+          "states": "2,192,020 states",
+          "bars": [
+            {
+              "checker": "spock",
+              "secs": 0.038183,
+              "kind": "spock"
+            },
+            {
+              "checker": "sTLA+",
+              "secs": 0.471217,
+              "kind": "other"
+            },
+            {
+              "checker": "everystate",
+              "secs": 1.345943,
+              "kind": "other"
+            },
+            {
+              "checker": "warpspec",
+              "secs": 1.540378,
+              "kind": "other"
+            },
+            {
+              "checker": "manyan",
+              "secs": 2.189797,
+              "kind": "other"
+            },
+            {
+              "checker": "TLC",
+              "secs": 8.601189,
+              "kind": "other"
+            },
+            {
+              "checker": "Quint",
+              "secs": 21.098529,
+              "kind": "other"
+            }
+          ]
+        },
+        {
+          "id": "tokenring",
+          "label": "TokenRing",
+          "title": "EWD426 Token Ring (7 nodes)",
+          "states": "823,543 states",
+          "bars": [
+            {
+              "checker": "spock",
+              "secs": 0.17745,
+              "kind": "spock"
+            },
+            {
+              "checker": "sTLA+",
+              "secs": 0.431165,
+              "kind": "other"
+            },
+            {
+              "checker": "everystate",
+              "secs": 2.239854,
+              "kind": "other"
+            },
+            {
+              "checker": "manyan",
+              "secs": 3.084571,
+              "kind": "other"
+            },
+            {
+              "checker": "warpspec",
+              "secs": 5.784543,
+              "kind": "other"
+            },
+            {
+              "checker": "TLC",
+              "secs": 24.83295,
+              "kind": "other"
+            },
+            {
+              "checker": "Quint",
+              "secs": 34.243906,
+              "kind": "other"
+            }
+          ]
         }
       ]
     }
@@ -273,7 +633,9 @@
   ],
   "matrixGroups": [
     {
-      "title": "Spock v0.21.0 · Best time per tool · 2026-12-28",
+      "title": "Spock v0.22.0-dev (ff76c531) · macOS · Best time per tool · 2026-12-31",
+      "machine": "Apple M4 Pro (12 cores, Metal GPU)",
+      "platform": "macos",
       "rows": [
         {
           "slug": "two-phase-9",
@@ -282,35 +644,35 @@
           "scale": "10,340,352",
           "spock": {
             "kind": "ok",
-            "secs": 0.227357
+            "secs": 0.12896
           },
           "stla": {
             "kind": "ok",
-            "secs": 0.278859
+            "secs": 0.22605
           },
           "warpspec": {
             "kind": "ok",
-            "secs": 2.398529
+            "secs": 0.187121
           },
           "manyan": {
             "kind": "ok",
-            "secs": 11.603096
+            "secs": 4.383205
           },
           "everystate": {
             "kind": "ok",
-            "secs": 8.384187
+            "secs": 2.195063
           },
           "tlc": {
             "kind": "ok",
-            "secs": 107.758764
+            "secs": 31.101407
           },
           "quint": {
-            "kind": "err",
-            "label": ">120 s"
+            "kind": "ok",
+            "secs": 62.791035
           },
           "summary": "Can one participant commit while another aborts? All ports check for conflicting decisions across nine resource managers.",
           "specPath": "specs/two_phase.spock",
-          "reproduceCmd": "python3 bench/featured/run.py two_phase_9 --gpu --warmup",
+          "reproduceCmd": "python3 bench/featured/run.py two_phase_9 --tool all --workers 12",
           "telemetry": {
             "facts": [
               {
@@ -326,50 +688,56 @@
                 "value": "12"
               },
               {
-                "label": "Spock version",
-                "value": "0.21.0"
+                "label": "Host",
+                "value": "Apple M4 Pro (12 cores, Metal GPU)"
               }
             ],
-            "barsTitle": "Best wall time per tool · lower is better",
+            "barsTitle": "Best wall time per tool · macOS · lower is better",
             "bars": [
               {
                 "label": "spock",
-                "secs": 0.227357,
+                "secs": 0.12896,
                 "ours": true,
                 "ratioLabel": "best"
               },
               {
-                "label": "sTLA+",
-                "secs": 0.278859,
+                "label": "warpspec",
+                "secs": 0.187121,
                 "ours": false,
-                "ratioLabel": "1.23×"
+                "ratioLabel": "1.45×"
               },
               {
-                "label": "warpspec",
-                "secs": 2.398529,
+                "label": "sTLA+",
+                "secs": 0.22605,
                 "ours": false,
-                "ratioLabel": "10.55×"
+                "ratioLabel": "1.75×"
               },
               {
                 "label": "everystate",
-                "secs": 8.384187,
+                "secs": 2.195063,
                 "ours": false,
-                "ratioLabel": "36.88×"
+                "ratioLabel": "17.02×"
               },
               {
                 "label": "manyan",
-                "secs": 11.603096,
+                "secs": 4.383205,
                 "ours": false,
-                "ratioLabel": "51.03×"
+                "ratioLabel": "33.99×"
               },
               {
                 "label": "TLC",
-                "secs": 107.758764,
+                "secs": 31.101407,
                 "ours": false,
-                "ratioLabel": "473.96×"
+                "ratioLabel": "241.17×"
+              },
+              {
+                "label": "Quint",
+                "secs": 62.791035,
+                "ours": false,
+                "ratioLabel": "486.90×"
               }
             ],
-            "barsCaption": "Multipliers compare each elapsed time to the fastest completed run. Small differences can vary between runs."
+            "barsCaption": "Same-host comparison. Multipliers compare each elapsed time to the fastest completed run. Small differences can vary between runs."
           }
         },
         {
@@ -379,35 +747,35 @@
           "scale": "4,799,352",
           "spock": {
             "kind": "ok",
-            "secs": 0.136079
+            "secs": 0.092336
           },
           "stla": {
             "kind": "ok",
-            "secs": 0.204229
+            "secs": 0.180989
           },
           "warpspec": {
             "kind": "ok",
-            "secs": 0.736973
+            "secs": 0.146498
           },
           "manyan": {
             "kind": "ok",
-            "secs": 5.873962
+            "secs": 2.266122
           },
           "everystate": {
             "kind": "ok",
-            "secs": 40.791697
+            "secs": 11.938006
           },
           "tlc": {
             "kind": "ok",
-            "secs": 47.244011
+            "secs": 18.61088
           },
           "quint": {
             "kind": "ok",
-            "secs": 54.127894
+            "secs": 20.397086
           },
           "summary": "If one of fourteen resource managers aborts a transaction, can another still commit it? This model checks the abstract commit protocol.",
           "specPath": "specs/tcommit.spock",
-          "reproduceCmd": "python3 bench/featured/run.py tcommit_14 --gpu --warmup",
+          "reproduceCmd": "python3 bench/featured/run.py tcommit_14 --tool all --workers 12",
           "telemetry": {
             "facts": [
               {
@@ -423,56 +791,56 @@
                 "value": "12"
               },
               {
-                "label": "Spock version",
-                "value": "0.21.0"
+                "label": "Host",
+                "value": "Apple M4 Pro (12 cores, Metal GPU)"
               }
             ],
-            "barsTitle": "Best wall time per tool · lower is better",
+            "barsTitle": "Best wall time per tool · macOS · lower is better",
             "bars": [
               {
                 "label": "spock",
-                "secs": 0.136079,
+                "secs": 0.092336,
                 "ours": true,
                 "ratioLabel": "best"
               },
               {
-                "label": "sTLA+",
-                "secs": 0.204229,
+                "label": "warpspec",
+                "secs": 0.146498,
                 "ours": false,
-                "ratioLabel": "1.50×"
+                "ratioLabel": "1.59×"
               },
               {
-                "label": "warpspec",
-                "secs": 0.736973,
+                "label": "sTLA+",
+                "secs": 0.180989,
                 "ours": false,
-                "ratioLabel": "5.42×"
+                "ratioLabel": "1.96×"
               },
               {
                 "label": "manyan",
-                "secs": 5.873962,
+                "secs": 2.266122,
                 "ours": false,
-                "ratioLabel": "43.17×"
+                "ratioLabel": "24.54×"
               },
               {
                 "label": "everystate",
-                "secs": 40.791697,
+                "secs": 11.938006,
                 "ours": false,
-                "ratioLabel": "299.76×"
+                "ratioLabel": "129.29×"
               },
               {
                 "label": "TLC",
-                "secs": 47.244011,
+                "secs": 18.61088,
                 "ours": false,
-                "ratioLabel": "347.18×"
+                "ratioLabel": "201.56×"
               },
               {
                 "label": "Quint",
-                "secs": 54.127894,
+                "secs": 20.397086,
                 "ours": false,
-                "ratioLabel": "397.77×"
+                "ratioLabel": "220.90×"
               }
             ],
-            "barsCaption": "Multipliers compare each elapsed time to the fastest completed run. Small differences can vary between runs."
+            "barsCaption": "Same-host comparison. Multipliers compare each elapsed time to the fastest completed run. Small differences can vary between runs."
           }
         },
         {
@@ -482,35 +850,35 @@
           "scale": "2,192,020",
           "spock": {
             "kind": "ok",
-            "secs": 0.115778
+            "secs": 0.075709
           },
           "stla": {
             "kind": "ok",
-            "secs": 0.237992
+            "secs": 0.223404
           },
           "warpspec": {
             "kind": "ok",
-            "secs": 1.090469
+            "secs": 0.194976
           },
           "manyan": {
             "kind": "ok",
-            "secs": 3.081111
+            "secs": 1.097839
           },
           "everystate": {
             "kind": "ok",
-            "secs": 9.127638
+            "secs": 1.189354
           },
           "tlc": {
             "kind": "ok",
-            "secs": 12.637504
+            "secs": 3.816569
           },
           "quint": {
             "kind": "ok",
-            "secs": 29.012283
+            "secs": 12.91254
           },
           "summary": "Several readers can share a resource. Check that a writer always has exclusive access.",
           "specPath": "specs/readers_writers.spock",
-          "reproduceCmd": "python3 bench/featured/run.py readers_writers_4 --gpu --warmup",
+          "reproduceCmd": "python3 bench/featured/run.py readers_writers_4 --tool all --workers 12",
           "telemetry": {
             "facts": [
               {
@@ -526,56 +894,56 @@
                 "value": "12"
               },
               {
-                "label": "Spock version",
-                "value": "0.21.0"
+                "label": "Host",
+                "value": "Apple M4 Pro (12 cores, Metal GPU)"
               }
             ],
-            "barsTitle": "Best wall time per tool · lower is better",
+            "barsTitle": "Best wall time per tool · macOS · lower is better",
             "bars": [
               {
                 "label": "spock",
-                "secs": 0.115778,
+                "secs": 0.075709,
                 "ours": true,
                 "ratioLabel": "best"
               },
               {
-                "label": "sTLA+",
-                "secs": 0.237992,
+                "label": "warpspec",
+                "secs": 0.194976,
                 "ours": false,
-                "ratioLabel": "2.06×"
+                "ratioLabel": "2.58×"
               },
               {
-                "label": "warpspec",
-                "secs": 1.090469,
+                "label": "sTLA+",
+                "secs": 0.223404,
                 "ours": false,
-                "ratioLabel": "9.42×"
+                "ratioLabel": "2.95×"
               },
               {
                 "label": "manyan",
-                "secs": 3.081111,
+                "secs": 1.097839,
                 "ours": false,
-                "ratioLabel": "26.61×"
+                "ratioLabel": "14.50×"
               },
               {
                 "label": "everystate",
-                "secs": 9.127638,
+                "secs": 1.189354,
                 "ours": false,
-                "ratioLabel": "78.84×"
+                "ratioLabel": "15.71×"
               },
               {
                 "label": "TLC",
-                "secs": 12.637504,
+                "secs": 3.816569,
                 "ours": false,
-                "ratioLabel": "109.15×"
+                "ratioLabel": "50.41×"
               },
               {
                 "label": "Quint",
-                "secs": 29.012283,
+                "secs": 12.91254,
                 "ours": false,
-                "ratioLabel": "250.59×"
+                "ratioLabel": "170.55×"
               }
             ],
-            "barsCaption": "Multipliers compare each elapsed time to the fastest completed run. Small differences can vary between runs."
+            "barsCaption": "Same-host comparison. Multipliers compare each elapsed time to the fastest completed run. Small differences can vary between runs."
           }
         },
         {
@@ -585,35 +953,35 @@
           "scale": "823,543",
           "spock": {
             "kind": "ok",
-            "secs": 0.270261
+            "secs": 0.09948
           },
           "stla": {
             "kind": "ok",
-            "secs": 0.170821
+            "secs": 0.123714
           },
           "warpspec": {
             "kind": "ok",
-            "secs": 7.693225
+            "secs": 2.571172
           },
           "manyan": {
             "kind": "ok",
-            "secs": 3.136371
+            "secs": 0.640543
           },
           "everystate": {
             "kind": "ok",
-            "secs": 3.816019
+            "secs": 0.426627
           },
           "tlc": {
             "kind": "ok",
-            "secs": 21.718048
+            "secs": 9.218037
           },
           "quint": {
             "kind": "ok",
-            "secs": 32.504539
+            "secs": 17.470988
           },
           "summary": "From every starting configuration, does the seven-node ring eventually stabilize and stay stable? Every port checks this temporal property with weak fairness.",
           "specPath": "specs/token_ring.spock",
-          "reproduceCmd": "python3 bench/featured/run.py ewd426_7 --gpu --warmup",
+          "reproduceCmd": "python3 bench/featured/run.py ewd426_7 --tool all --workers 12",
           "telemetry": {
             "facts": [
               {
@@ -629,56 +997,475 @@
                 "value": "12"
               },
               {
-                "label": "Spock version",
-                "value": "0.21.0"
+                "label": "Host",
+                "value": "Apple M4 Pro (12 cores, Metal GPU)"
               }
             ],
-            "barsTitle": "Best wall time per tool · lower is better",
+            "barsTitle": "Best wall time per tool · macOS · lower is better",
             "bars": [
               {
-                "label": "sTLA+",
-                "secs": 0.170821,
-                "ours": false,
+                "label": "spock",
+                "secs": 0.09948,
+                "ours": true,
                 "ratioLabel": "best"
               },
               {
-                "label": "spock",
-                "secs": 0.270261,
-                "ours": true,
-                "ratioLabel": "1.58×"
-              },
-              {
-                "label": "manyan",
-                "secs": 3.136371,
+                "label": "sTLA+",
+                "secs": 0.123714,
                 "ours": false,
-                "ratioLabel": "18.36×"
+                "ratioLabel": "1.24×"
               },
               {
                 "label": "everystate",
-                "secs": 3.816019,
+                "secs": 0.426627,
                 "ours": false,
-                "ratioLabel": "22.34×"
+                "ratioLabel": "4.29×"
+              },
+              {
+                "label": "manyan",
+                "secs": 0.640543,
+                "ours": false,
+                "ratioLabel": "6.44×"
               },
               {
                 "label": "warpspec",
-                "secs": 7.693225,
+                "secs": 2.571172,
                 "ours": false,
-                "ratioLabel": "45.04×"
+                "ratioLabel": "25.85×"
               },
               {
                 "label": "TLC",
-                "secs": 21.718048,
+                "secs": 9.218037,
                 "ours": false,
-                "ratioLabel": "127.14×"
+                "ratioLabel": "92.66×"
               },
               {
                 "label": "Quint",
-                "secs": 32.504539,
+                "secs": 17.470988,
                 "ours": false,
-                "ratioLabel": "190.28×"
+                "ratioLabel": "175.62×"
               }
             ],
-            "barsCaption": "Multipliers compare each elapsed time to the fastest completed run. Small differences can vary between runs."
+            "barsCaption": "Same-host comparison. Multipliers compare each elapsed time to the fastest completed run. Small differences can vary between runs."
+          }
+        }
+      ]
+    },
+    {
+      "title": "Spock v0.22.0-dev (ff76c531) · Linux · Best time per tool · 2026-12-31",
+      "machine": "Threadripper 2990WX (64 cores, RTX 2080 Ti CUDA)",
+      "platform": "linux",
+      "rows": [
+        {
+          "slug": "two-phase-9",
+          "rubric": "TwoPhase",
+          "detail": "9 RMs",
+          "scale": "10,340,352",
+          "spock": {
+            "kind": "ok",
+            "secs": 0.07202
+          },
+          "stla": {
+            "kind": "ok",
+            "secs": 0.939163
+          },
+          "warpspec": {
+            "kind": "ok",
+            "secs": 1.13481
+          },
+          "manyan": {
+            "kind": "ok",
+            "secs": 10.070212
+          },
+          "everystate": {
+            "kind": "ok",
+            "secs": 3.752784
+          },
+          "tlc": {
+            "kind": "ok",
+            "secs": 38.113068
+          },
+          "quint": {
+            "kind": "ok",
+            "secs": 58.148769
+          },
+          "summary": "Can one participant commit while another aborts? All ports check for conflicting decisions across nine resource managers.",
+          "specPath": "specs/two_phase.spock",
+          "reproduceCmd": "python3 bench/featured/run.py two_phase_9 --tool all --workers 64",
+          "telemetry": {
+            "facts": [
+              {
+                "label": "Distinct states",
+                "value": "10,340,352"
+              },
+              {
+                "label": "Generated states",
+                "value": "123,558,402"
+              },
+              {
+                "label": "Workers",
+                "value": "64"
+              },
+              {
+                "label": "Host",
+                "value": "Threadripper 2990WX (64 cores, RTX 2080 Ti CUDA)"
+              }
+            ],
+            "barsTitle": "Best wall time per tool · Linux · lower is better",
+            "bars": [
+              {
+                "label": "spock",
+                "secs": 0.07202,
+                "ours": true,
+                "ratioLabel": "best"
+              },
+              {
+                "label": "sTLA+",
+                "secs": 0.939163,
+                "ours": false,
+                "ratioLabel": "13.04×"
+              },
+              {
+                "label": "warpspec",
+                "secs": 1.13481,
+                "ours": false,
+                "ratioLabel": "15.76×"
+              },
+              {
+                "label": "everystate",
+                "secs": 3.752784,
+                "ours": false,
+                "ratioLabel": "52.11×"
+              },
+              {
+                "label": "manyan",
+                "secs": 10.070212,
+                "ours": false,
+                "ratioLabel": "139.83×"
+              },
+              {
+                "label": "TLC",
+                "secs": 38.113068,
+                "ours": false,
+                "ratioLabel": "529.20×"
+              },
+              {
+                "label": "Quint",
+                "secs": 58.148769,
+                "ours": false,
+                "ratioLabel": "807.40×"
+              }
+            ],
+            "barsCaption": "Same-host comparison. Multipliers compare each elapsed time to the fastest completed run. Small differences can vary between runs."
+          }
+        },
+        {
+          "slug": "tcommit-14",
+          "rubric": "TCommit",
+          "detail": "14 RMs",
+          "scale": "4,799,352",
+          "spock": {
+            "kind": "ok",
+            "secs": 0.065363
+          },
+          "stla": {
+            "kind": "ok",
+            "secs": 0.69554
+          },
+          "warpspec": {
+            "kind": "ok",
+            "secs": 1.117284
+          },
+          "manyan": {
+            "kind": "ok",
+            "secs": 5.558904
+          },
+          "everystate": {
+            "kind": "ok",
+            "secs": 11.502875
+          },
+          "tlc": {
+            "kind": "ok",
+            "secs": 19.320357
+          },
+          "quint": {
+            "kind": "ok",
+            "secs": 26.054664
+          },
+          "summary": "If one of fourteen resource managers aborts a transaction, can another still commit it? This model checks the abstract commit protocol.",
+          "specPath": "specs/tcommit.spock",
+          "reproduceCmd": "python3 bench/featured/run.py tcommit_14 --tool all --workers 64",
+          "telemetry": {
+            "facts": [
+              {
+                "label": "Distinct states",
+                "value": "4,799,352"
+              },
+              {
+                "label": "Generated states",
+                "value": "67,076,255"
+              },
+              {
+                "label": "Workers",
+                "value": "64"
+              },
+              {
+                "label": "Host",
+                "value": "Threadripper 2990WX (64 cores, RTX 2080 Ti CUDA)"
+              }
+            ],
+            "barsTitle": "Best wall time per tool · Linux · lower is better",
+            "bars": [
+              {
+                "label": "spock",
+                "secs": 0.065363,
+                "ours": true,
+                "ratioLabel": "best"
+              },
+              {
+                "label": "sTLA+",
+                "secs": 0.69554,
+                "ours": false,
+                "ratioLabel": "10.64×"
+              },
+              {
+                "label": "warpspec",
+                "secs": 1.117284,
+                "ours": false,
+                "ratioLabel": "17.09×"
+              },
+              {
+                "label": "manyan",
+                "secs": 5.558904,
+                "ours": false,
+                "ratioLabel": "85.05×"
+              },
+              {
+                "label": "everystate",
+                "secs": 11.502875,
+                "ours": false,
+                "ratioLabel": "175.98×"
+              },
+              {
+                "label": "TLC",
+                "secs": 19.320357,
+                "ours": false,
+                "ratioLabel": "295.59×"
+              },
+              {
+                "label": "Quint",
+                "secs": 26.054664,
+                "ours": false,
+                "ratioLabel": "398.61×"
+              }
+            ],
+            "barsCaption": "Same-host comparison. Multipliers compare each elapsed time to the fastest completed run. Small differences can vary between runs."
+          }
+        },
+        {
+          "slug": "readers-writers-4",
+          "rubric": "ReadersWriters",
+          "detail": "4 actors",
+          "scale": "2,192,020",
+          "spock": {
+            "kind": "ok",
+            "secs": 0.038183
+          },
+          "stla": {
+            "kind": "ok",
+            "secs": 0.471217
+          },
+          "warpspec": {
+            "kind": "ok",
+            "secs": 1.540378
+          },
+          "manyan": {
+            "kind": "ok",
+            "secs": 2.189797
+          },
+          "everystate": {
+            "kind": "ok",
+            "secs": 1.345943
+          },
+          "tlc": {
+            "kind": "ok",
+            "secs": 8.601189
+          },
+          "quint": {
+            "kind": "ok",
+            "secs": 21.098529
+          },
+          "summary": "Several readers can share a resource. Check that a writer always has exclusive access.",
+          "specPath": "specs/readers_writers.spock",
+          "reproduceCmd": "python3 bench/featured/run.py readers_writers_4 --tool all --workers 64",
+          "telemetry": {
+            "facts": [
+              {
+                "label": "Distinct states",
+                "value": "2,192,020"
+              },
+              {
+                "label": "Generated states",
+                "value": "7,069,237"
+              },
+              {
+                "label": "Workers",
+                "value": "64"
+              },
+              {
+                "label": "Host",
+                "value": "Threadripper 2990WX (64 cores, RTX 2080 Ti CUDA)"
+              }
+            ],
+            "barsTitle": "Best wall time per tool · Linux · lower is better",
+            "bars": [
+              {
+                "label": "spock",
+                "secs": 0.038183,
+                "ours": true,
+                "ratioLabel": "best"
+              },
+              {
+                "label": "sTLA+",
+                "secs": 0.471217,
+                "ours": false,
+                "ratioLabel": "12.34×"
+              },
+              {
+                "label": "everystate",
+                "secs": 1.345943,
+                "ours": false,
+                "ratioLabel": "35.25×"
+              },
+              {
+                "label": "warpspec",
+                "secs": 1.540378,
+                "ours": false,
+                "ratioLabel": "40.34×"
+              },
+              {
+                "label": "manyan",
+                "secs": 2.189797,
+                "ours": false,
+                "ratioLabel": "57.35×"
+              },
+              {
+                "label": "TLC",
+                "secs": 8.601189,
+                "ours": false,
+                "ratioLabel": "225.26×"
+              },
+              {
+                "label": "Quint",
+                "secs": 21.098529,
+                "ours": false,
+                "ratioLabel": "552.56×"
+              }
+            ],
+            "barsCaption": "Same-host comparison. Multipliers compare each elapsed time to the fastest completed run. Small differences can vary between runs."
+          }
+        },
+        {
+          "slug": "ewd426-7",
+          "rubric": "EWD426 TokenRing",
+          "detail": "7 nodes",
+          "scale": "823,543",
+          "spock": {
+            "kind": "ok",
+            "secs": 0.17745
+          },
+          "stla": {
+            "kind": "ok",
+            "secs": 0.431165
+          },
+          "warpspec": {
+            "kind": "ok",
+            "secs": 5.784543
+          },
+          "manyan": {
+            "kind": "ok",
+            "secs": 3.084571
+          },
+          "everystate": {
+            "kind": "ok",
+            "secs": 2.239854
+          },
+          "tlc": {
+            "kind": "ok",
+            "secs": 24.83295
+          },
+          "quint": {
+            "kind": "ok",
+            "secs": 34.243906
+          },
+          "summary": "From every starting configuration, does the seven-node ring eventually stabilize and stay stable? Every port checks this temporal property with weak fairness.",
+          "specPath": "specs/token_ring.spock",
+          "reproduceCmd": "python3 bench/featured/run.py ewd426_7 --tool all --workers 64",
+          "telemetry": {
+            "facts": [
+              {
+                "label": "Distinct states",
+                "value": "823,543"
+              },
+              {
+                "label": "Generated states",
+                "value": "5,176,556"
+              },
+              {
+                "label": "Workers",
+                "value": "64"
+              },
+              {
+                "label": "Host",
+                "value": "Threadripper 2990WX (64 cores, RTX 2080 Ti CUDA)"
+              }
+            ],
+            "barsTitle": "Best wall time per tool · Linux · lower is better",
+            "bars": [
+              {
+                "label": "spock",
+                "secs": 0.17745,
+                "ours": true,
+                "ratioLabel": "best"
+              },
+              {
+                "label": "sTLA+",
+                "secs": 0.431165,
+                "ours": false,
+                "ratioLabel": "2.43×"
+              },
+              {
+                "label": "everystate",
+                "secs": 2.239854,
+                "ours": false,
+                "ratioLabel": "12.62×"
+              },
+              {
+                "label": "manyan",
+                "secs": 3.084571,
+                "ours": false,
+                "ratioLabel": "17.38×"
+              },
+              {
+                "label": "warpspec",
+                "secs": 5.784543,
+                "ours": false,
+                "ratioLabel": "32.60×"
+              },
+              {
+                "label": "TLC",
+                "secs": 24.83295,
+                "ours": false,
+                "ratioLabel": "139.94×"
+              },
+              {
+                "label": "Quint",
+                "secs": 34.243906,
+                "ours": false,
+                "ratioLabel": "192.98×"
+              }
+            ],
+            "barsCaption": "Same-host comparison. Multipliers compare each elapsed time to the fastest completed run. Small differences can vary between runs."
           }
         }
       ]

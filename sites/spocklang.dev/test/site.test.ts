@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { OUT, render } from '../scripts/examples.ts';
 import { EXAMPLES } from '../src/try/examples.ts';
-import { fastestRun, featuredGroup, heroTabs, verifiedTime } from '../../../bench/featured/results.ts';
+import { fastestRun, featuredGroup, heroPlatforms, heroTabs, verifiedTime } from '../../../bench/featured/results.ts';
 import { heroBenchChart } from '../src/results.ts';
 import { GUIDE_PATHS, SIBLING_GUIDES } from '../src/guides.ts';
 import { handle } from '../src/worker.ts';
@@ -461,7 +461,7 @@ describe('spocklang.dev worker', () => {
     expect(html).toContain('umatrix-plot-line');
     expect(html).toContain('umatrix-cell-na');
     expect(html).toContain('Live RSS across exploration');
-    expect(html).not.toContain('2080 Ti');
+    expect(html).toContain('RTX 2080 Ti');
     expect(html).not.toContain('v0.17');
     expect(html).not.toContain('Back to spock');
     expect(html).toContain('umatrix-row');
@@ -687,17 +687,17 @@ describe('spocklang.dev worker', () => {
     const html = await handle(new Request('https://spocklang.dev/'))!.text();
     const details = await handle(new Request('https://spocklang.dev/benchmarks'))!.text();
     expect(html).toContain('Best time per tool');
-    expect(details).toContain('Apple M1 Ultra');
+    expect(details).toContain('Apple M4 Pro');
+    expect(details).toContain('Threadripper 2990WX');
     expect(details).toContain('<th>sTLA+</th>');
-    expect(details).toContain('v0.21-checkers.json');
+    expect(details).toContain('2026-12-31-checkers.json');
     expect(heroTabs).toHaveLength(4);
     for (const [index, tab] of heroTabs.entries()) {
       const row = featuredGroup.rows[index]!;
-      const panel = html.split(`id="hchart-${tab.id}"`)[1]!.split('hero-axis-row')[0]!;
+      const panel = html.split(`id="hchart-macos-${tab.id}"`)[1]!.split('hero-axis-row')[0]!;
       const drawer = details.split(`data-detail-for="${row.slug}"`)[1]!.split('</tr>')[0]!;
       expect(drawer).toContain(row.reproduceCmd);
-      expect(drawer).toContain('Threadripper 2990WX');
-      expect(drawer).toContain('Apple M1 Ultra');
+      expect(drawer).toContain('Apple M4 Pro');
       expect(panel).not.toMatch(/CPU|GPU|Metal|CUDA/);
       expect(new Set(tab.bars.map((bar) => bar.checker)).size).toBe(7);
       expect(tab.bars).toHaveLength(7);
@@ -711,6 +711,30 @@ describe('spocklang.dev worker', () => {
       expect(row.stla?.kind).toBe('ok');
       expect(row.spock.kind).toBe('ok');
     }
+  });
+
+  test('hero chart switches between the macOS and Linux measurements without mixing hosts', async () => {
+    const html = await handle(new Request('https://spocklang.dev/'))!.text();
+    expect(html).toContain('class="hero-platform-switch"');
+    expect(html).toContain('id="hchart-platform-macos"');
+    expect(html).toContain('id="hchart-platform-linux"');
+    expect(html).toContain('role="tablist" aria-label="Benchmark platform"');
+    const linuxPanel = html.split('id="hchart-platform-panel-linux"')[1]!.split('hero-chart-foot')[0]!;
+    expect(linuxPanel.split('>')[0]).toContain('hidden');
+    const macPanel = html.split('id="hchart-platform-panel-macos"')[1]!.split('id="hchart-platform-panel-linux"')[0]!;
+    expect(macPanel.split('>')[0]).not.toContain('hidden');
+    for (const tab of heroTabs) {
+      const macBody = macPanel.split(`id="hchart-macos-${tab.id}"`)[1]!.split('hero-axis-row')[0]!;
+      const linuxBody = linuxPanel.split(`id="hchart-linux-${tab.id}"`)[1]!.split('hero-axis-row')[0]!;
+      expect(macBody).toContain('data-bench-row');
+      expect(linuxBody).toContain('data-bench-row');
+      expect(macBody).not.toBe(linuxBody);
+    }
+    const css = readFileSync(resolve(import.meta.dir, '../public/site.css'), 'utf8');
+    expect(css).toContain('.hero-platform-switch');
+    expect(css).toContain('.hero-platform-btn');
+    const js = readFileSync(resolve(import.meta.dir, '../public/site.js'), 'utf8');
+    expect(js).toContain('.hero-platform-panel');
   });
 
   test('only complete samples with matching generated and distinct counts can win', () => {

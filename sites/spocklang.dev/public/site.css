@@ -290,6 +290,29 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
   overflow: hidden;
   box-shadow: 0 18px 44px -26px #0f1a1d30;
 }
+.hero-platform-switch {
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--hair-strong);
+  background: color-mix(in srgb, var(--surface-tint) 50%, var(--surface));
+}
+.hero-platform-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--hair-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+  font: 700 11.5px/1.2 var(--font-mono);
+  cursor: pointer;
+}
+.hero-platform-btn:hover { background: var(--surface-tint); }
+.hero-platform-btn[aria-selected='true'] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--surface);
+}
+.hero-platform-panel[hidden] { display: none; }
 .hero-chart-tabs {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
