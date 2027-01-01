@@ -12474,6 +12474,11 @@ impl<'a> Emitter<'a> {
                 {
                     rty.clone()
                 }
+                // Another variant makes the operands unequal. Compare as the
+                // sum, since projecting it would fail on that variant.
+                (Some(t), Some(Ty::Sum(sum))) if self.env.find_sum_variant(sum, t).is_some() => {
+                    rty.clone()
+                }
                 (Some(Ty::Enum(_)), _) => lty.clone(),
                 (_, Some(Ty::Enum(_))) => rty.clone(),
                 (Some(t), _) => Some(t.clone()),

@@ -4840,6 +4840,23 @@ pub(super) fn tlc_config_field(expr: &Expr) -> Option<&str> {
     .then_some(name)
 }
 
+// A bare chain of lookups (including m[k][Max(DOMAIN m[k])])
+// evaluates each key unconditionally. Do not narrow a parameter used
+// in a conditional, an equality test, or an ordinary copy instead.
+fn lookup_key(def: &OpDef, index: usize) -> bool {
+    let Some(param) = def.params.get(index) else { return false };
+    let mut expr = &def.body;
+    while let ExprKind::FuncApply { base, args } = &expr.kind {
+        if let [arg] = args.as_slice()
+            && matches!(&arg.kind, ExprKind::Ident(name) if *name == param.name)
+        {
+            return true;
+        }
+        expr = base;
+    }
+    false
+}
+
 fn infer_expr(
     expr: &Expr,
     locals: &mut HashMap<String, Ty>,
@@ -5865,6 +5882,15 @@ fn infer_expr(
                                 if let Ty::Sum(sn) = &rat
                                     && matches!(rpt, Ty::Tuple(_))
                                     && env.find_sum_variant(sn, &rpt).is_some()
+                                {
+                                    continue;
+                                }
+                                // A lookup helper demands a concrete key. Project a mixed
+                                // field at this call, not when copying the field to storage.
+                                if let (Ty::Atom(_), Ty::Sum(sum)) = (&rpt, &rat)
+                                    && env.find_sum_variant(sum, &rpt).is_some()
+                                    && env.find_sum_variant(sum, &Ty::Str).is_some()
+                                    && defs.get(&eff_name).is_some_and(|d| lookup_key(d, i))
                                 {
                                     continue;
                                 }
