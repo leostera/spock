@@ -4,7 +4,7 @@ Release posts with full walkthroughs and examples live at
 [spocklang.dev/changelog](https://spocklang.dev/changelog). This file records
 changes on `main` between releases.
 
-## 0.22.0 — 2026-12-31
+## 0.22.0 — 2027-01-01
 
 Spock 0.22 adds semantic diffing, a much faster engine, and dramatically wider
 real-world TLA+/Quint migration support.
@@ -79,11 +79,13 @@ real-world TLA+/Quint migration support.
 - **Real-world TLA+/Quint migration ([#121](https://github.com/leostera/spock/issues/121))**:
   importer fixes raised corpus migration coverage from 1,135 to 1,270 of 1,336
   configurations on the original layout (`45f44eed7`; 66 remaining, one of them
-  a missing root module), including repository-scoped import resolution for
-  unique sibling modules (ambiguity is an error), TLC deadlock configuration,
-  finite powersets with optional quorums, tagged records and message variants,
-  sequence/map/domain inference, symbolic function domains, and
-  fairness/`UNCHANGED`/`EXCEPT` handling.
+  a missing root module, with all remaining failures classified in
+  `docs/notes/migrate-triage-121.md`; #121 remains open as a follow-up),
+  including repository-scoped import resolution for unique sibling modules
+  (ambiguity is an error), TLC deadlock configuration, finite powersets with
+  optional quorums, tagged records and message variants, sequence/map/domain
+  inference, symbolic function domains, and fairness/`UNCHANGED`/`EXCEPT`
+  handling.
 - **Engine**: restored the fold depth limit and validated `match` exhaustiveness
   in `spock_ir::Program::validate`; preserved overflow and error order in
   recursive set folds; preserved ghost dependencies for fallible indexed

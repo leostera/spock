@@ -20,8 +20,8 @@ export const V0_22: ReleasePost = {
   version: '0.22.0',
   tag: 'v0.22.0',
   prevTag: 'v0.21.0',
-  date: '2026-12-31',
-  dateLabel: 'Dec. 31, 2026',
+  date: '2027-01-01',
+  dateLabel: 'Jan. 1, 2027',
   title: 'Does it really behave the same?',
   summary:
     'Bring a TLA+ or Quint spec into Spock, prove the migration preserves behaviour, and check it faster.',
@@ -78,7 +78,7 @@ $ spock diff old.spock new.spock --json`,
       blocks: [
         {
           kind: 'p',
-          text: 'The real-world corpus is 1,336 TLA+ configurations across 60 repositories. Migration coverage rose from **1,135 to 1,265 of 1,336** configurations in the latest recheck, with the remaining 71 failures documented by class and one genuinely missing root module.',
+          text: 'The real-world corpus is 1,336 TLA+ configurations across 60 repositories. Migration coverage rose from **1,135 to 1,270 of 1,336** configurations in the latest recheck, with the remaining 66 failures classified in the [triage notes](https://github.com/leostera/spock/blob/v0.22.0/docs/notes/migrate-triage-121.md) (one is a genuinely missing root module). Issue #121 stays open as a follow-up for the remaining classes.',
         },
         {
           kind: 'p',
@@ -97,7 +97,7 @@ $ spock diff Spec.tla Spec.cfg Spec.spock --max-states 100000`,
         },
         {
           kind: 'p',
-          text: 'Read the [TLA+ migration guide](https://spocklang.dev/migrate_from_tla.md), [Quint migration guide](https://spocklang.dev/migrate_from_quint.md), and the [corpus notes](https://github.com/leostera/spock/blob/v0.22.0/docs/notes/diff-realworld.md).',
+          text: 'Read the [TLA+ migration guide](https://spocklang.dev/migrate_from_tla.md), [Quint migration guide](https://spocklang.dev/migrate_from_quint.md), [corpus notes](https://github.com/leostera/spock/blob/v0.22.0/docs/notes/diff-realworld.md), and [remaining-failure triage](https://github.com/leostera/spock/blob/v0.22.0/docs/notes/migrate-triage-121.md).',
         },
       ],
     },
