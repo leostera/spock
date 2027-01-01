@@ -2489,7 +2489,7 @@
         "kind": "na",
         "label": "n/a"
       },
-      "summary": "Unbounded inductive safety proof for Transaction Commit over any number of resource managers (5 verification conditions).",
+      "summary": "Unbounded inductive safety proof for Transaction Commit over any number of resource managers (5 VCs) in 309 ms cold / 20 ms cached.",
       "specPath": "specs/tcommit.spock",
       "reproduceCmd": "spock prove specs/tcommit.spock --no-cache",
       "telemetry": {
@@ -2608,7 +2608,7 @@
         "kind": "na",
         "label": "n/a"
       },
-      "summary": "Unbounded inductive invariant proof (48 VCs) discharged automatically in 110 ms cold / 30 ms cached.",
+      "summary": "Unbounded inductive invariant proof (48 VCs) discharged automatically in 144 ms cold / 49 ms cached.",
       "specPath": "specs/simple.spock",
       "reproduceCmd": "spock prove specs/simple.spock --no-cache",
       "telemetry": {
@@ -2727,7 +2727,7 @@
         "kind": "na",
         "label": "n/a"
       },
-      "summary": "Mutual exclusion proof with auxiliary variables (115 VCs) proved in 130 ms.",
+      "summary": "Mutual exclusion proof with auxiliary variables (115 VCs) proved in 292 ms cold / 63 ms cached.",
       "specPath": "specs/lock_hs.spock",
       "reproduceCmd": "spock prove specs/lock_hs.spock --no-cache",
       "telemetry": {
@@ -2846,7 +2846,7 @@
         "kind": "na",
         "label": "n/a"
       },
-      "summary": "Unbounded CRDT monotonicity & convergence proof (116 VCs) proved in 370 ms.",
+      "summary": "Unbounded CRDT monotonicity & convergence proof (116 VCs) proved in 106 ms cold / 50 ms cached.",
       "specPath": "specs/crdt.spock",
       "reproduceCmd": "spock prove specs/crdt.spock --no-cache",
       "telemetry": {
@@ -2965,7 +2965,7 @@
         "kind": "na",
         "label": "n/a"
       },
-      "summary": "Full unbounded mutual exclusion proof for Lamport Bakery (777 VCs) discharged automatically in 330 ms.",
+      "summary": "Full unbounded mutual exclusion proof for Lamport Bakery (777 VCs) discharged automatically in 354 ms cold / 86 ms cached.",
       "specPath": "specs/bakery.spock",
       "reproduceCmd": "spock prove specs/bakery.spock --no-cache",
       "telemetry": {
