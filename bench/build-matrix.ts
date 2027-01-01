@@ -234,11 +234,26 @@ function buildTelemetryForSlug(
     spockSecs: number | null;
     barsTitle: string;
     bars: BarEntry[];
+    /** True when a fresh rerun supersedes telemetry.json's old spock sample. */
+    ignoreTelemetry?: boolean;
   },
 ): DrawerTelemetry {
-  const rawT = telemetry.entries[slug];
+  const rawT = fallback.ignoreTelemetry ? undefined : telemetry.entries[slug];
+  // Telemetry is only used when it measured the same scale *and* its fastest Spock time agrees
+  // with the published row time; otherwise the drawer would contradict the table cell.
+  const telBestSecs = rawT
+    ? Math.min(
+        rawT.wallMs12w / 1000,
+        ...(rawT.gpuMs ? [rawT.gpuMs / 1000] : []),
+        ...rawT.scaling.map((sc) => sc.ms / 1000),
+      )
+    : null;
+  const agreesWithRow =
+    telBestSecs !== null &&
+    (fallback.spockSecs === null || Math.abs(telBestSecs - fallback.spockSecs) <= fallback.spockSecs * 0.1);
   const scaleMatches =
     rawT &&
+    agreesWithRow &&
     (!fallback.expectedDistinct ||
       (rawT.distinct >= fallback.expectedDistinct * 0.5 && rawT.distinct <= fallback.expectedDistinct * 2));
   const t = scaleMatches ? rawT : undefined;
@@ -586,7 +601,7 @@ const MATRIX_DEF: {
         detail: 'two_procs',
         specPath: 'specs/bakery.spock',
         reproduceCmd: 'spock check specs/bakery.spock --model two_procs --no-cache',
-        summary: 'Lamport Bakery algorithm (655K states) in 239 ms — 22× faster than TLC and 283× faster than warpspec.',
+        summary: 'Lamport Bakery algorithm (655K states) in 195 ms — 1.4× faster than manyan, 2.0× faster than everystate, and 28× faster than TLC; warpspec times out.',
       },
       {
         key: 'lamport_mutex_3',
@@ -595,7 +610,7 @@ const MATRIX_DEF: {
         detail: 'three_procs',
         specPath: 'specs/lamport_mutex.spock',
         reproduceCmd: 'spock check specs/lamport_mutex.spock --model three_procs --gpu --no-cache',
-        summary: '724K exact states in 108 ms — 38× faster than TLC and 4.3× faster than warpspec.',
+        summary: '724K exact states in 104 ms — 33× faster than TLC and 2.7× faster than warpspec.',
       },
       {
         key: 'paxos_commit_2',
@@ -604,7 +619,7 @@ const MATRIX_DEF: {
         detail: 'two_rms',
         specPath: 'specs/paxos_commit.spock',
         reproduceCmd: 'spock check specs/paxos_commit.spock --model two_rms --gpu --no-cache',
-        summary: '1.32M exact states in 121 ms — 178× faster than TLC and 2.2× faster than warpspec.',
+        summary: '1.32M exact states in 120 ms — 159× faster than TLC and 2.4× faster than warpspec.',
       },
       {
         key: 'cf1s_folklore_4',
@@ -622,7 +637,7 @@ const MATRIX_DEF: {
         detail: 'three_procs',
         specPath: 'specs/boulanger.spock',
         reproduceCmd: 'spock check specs/boulanger.spock --model three_procs --gpu --no-cache',
-        summary: '7.87M exact states in 179 ms on Apple M4 Pro Metal GPU — 4.5× faster than warpspec 0.5.0 on CPU, 26× faster than manyan, and 181× faster than TLC.',
+        summary: '7.87M exact states in 179 ms on Apple M4 Pro Metal GPU — 4.4× faster than warpspec 0.5.0 on CPU, 26× faster than manyan, and 180× faster than TLC.',
       },
       {
         key: 'slush_medium',
@@ -649,7 +664,7 @@ const MATRIX_DEF: {
         detail: 'N = 4',
         specPath: 'specs/ewd998.spock',
         reproduceCmd: 'spock check specs/ewd998.spock --gpu --no-cache',
-        summary: 'Async termination detection (248M exact states) in 1.65 s — 22.9× faster than warpspec and 243× faster than TLC.',
+        summary: 'Async termination detection (248M exact states) in 3.18 s — 19.6× faster than warpspec; every other checker times out.',
       },
       {
         key: 'key_value_store_k2v2t4',
@@ -658,7 +673,7 @@ const MATRIX_DEF: {
         detail: 'k2v2t4',
         specPath: 'specs/kvstore.spock',
         reproduceCmd: 'spock check specs/kvstore.spock --gpu --no-cache',
-        summary: 'Snapshot-isolated KV store (343.6M exact states) in 4.54 s — 1.95× faster than warpspec while every CPU checker times out.',
+        summary: 'Snapshot-isolated KV store (343.6M exact states) in 5.96 s — 1.46× faster than warpspec while every CPU checker times out.',
       },
       {
         key: 'lamport_mutex_4',
@@ -667,7 +682,7 @@ const MATRIX_DEF: {
         detail: 'N = 4, C = 5',
         specPath: 'specs/lamport_mutex.spock',
         reproduceCmd: 'spock check specs/lamport_mutex.spock --gpu --no-cache',
-        summary: '561.7M exact states checked in 17.86 s — 4.05× faster than warpspec and 102× faster than TLC (which takes over 30 minutes).',
+        summary: '561.7M exact states checked in 22.5 s — 3.9× faster than warpspec; TLC, manyan, everystate and Quint all time out.',
       },
     ],
   },
@@ -727,6 +742,7 @@ const matrixGroups: CheckerMatrixGroup[] = MATRIX_DEF.map((g) => ({
         spockSecs,
         barsTitle: 'Checker wall time (lower is better)',
         bars: fallbackBars,
+        ignoreTelemetry: Boolean(rerun),
       }),
     };
   }),
