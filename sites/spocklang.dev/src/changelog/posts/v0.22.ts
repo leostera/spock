@@ -150,7 +150,7 @@ $ spock diff Spec.tla Spec.cfg Spec.spock --max-states 100000`,
         },
         {
           kind: 'p',
-          text: 'On CUDA, Spock records exact graphs, checks temporal properties on device, and runs product reachability and fair SCC decomposition on the GPU. A supervised resident CUDA worker and a thread-bound check session keep the GPU warm between checks. GPU checking is opt-in with `--gpu` (or `[check].gpu = true` in `spock.toml`); CPU remains the default for `spock check`. Under `--gpu`, tiny scalar `Float`/`Rational` models stay on CPU under a bounded probe so they do not pay a Metal pipeline build.',
+          text: 'On CUDA, Spock records exact graphs, checks temporal properties on device, and runs product reachability and fair SCC decomposition on the GPU. A supervised resident CUDA worker and a thread-bound check session keep the GPU warm between checks. GPU checking is opt-in with `--gpu` (or `[check].gpu = true` in `spock.toml`); CPU remains the default for `spock check`. When GPU checking is opted in through config, a 50 ms CPU-before-GPU probe keeps small models on CPU; explicit `--gpu` still exercises the GPU.',
         },
         {
           kind: 'code',
