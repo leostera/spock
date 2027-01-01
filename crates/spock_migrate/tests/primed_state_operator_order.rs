@@ -32,7 +32,7 @@ VARIABLES log, durable
 Init == log = 0 /\ durable = 0
 Durable(n) == log' + n
 Next == durable' = Durable(1) /\ log' = 2
-Inv == durable <= 3
+Inv == (log = 0 /\ durable = 0) \/ (log = 2 /\ durable = 3)
 ====";
     let result = migrate(src);
     assert!(!result.code.contains("_unresolved_tla_expression"), "{}", result.code);
@@ -49,7 +49,7 @@ VARIABLES m, n, out
 Init == m = [i \in 1..2 |-> 0] /\ n = 1 /\ out = 0
 Read(k) == m'[k']
 Next == out' = Read(n) /\ n' = 2 /\ m' = [m EXCEPT ![2] = 5]
-Inv == out \in {0, 5}
+Inv == (n = 1 /\ out = 0) \/ (n = 2 /\ out = 5)
 ====";
     let result = migrate(src);
     assert!(!result.code.contains("_unresolved_tla_expression"), "{}", result.code);

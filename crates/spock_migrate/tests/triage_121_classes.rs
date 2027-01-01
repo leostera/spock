@@ -334,38 +334,34 @@ Inv == Replicas("s1") => services["s1"].replicas \in Nat
 }
 
 #[test]
-fn desired_state_compares_the_projected_nodes_to_the_node_domain() {
-    // SwarmKit's `{ t.node : t \in runningTasks } = Node`: the projection is
-    // `Set<Option<Node>>`, so it must not become `all node: Node { node in ... }`
-    // (which would accept an unassigned task).
-    let spec = r#"---- MODULE M ----
+fn sentinel_projection_preserves_membership_and_equality() {
+    let spec = r"---- MODULE M ----
 EXTENDS Naturals
-CONSTANTS n1, n2, t1, t2, unassigned
-Node == {n1, n2}
+CONSTANTS Node, t1, t2, None
 TaskId == {t1, t2}
 VARIABLES tasks, n
-Task == [id: TaskId, node: Node \cup {unassigned}]
-Init == /\ tasks = {}
+Task == [id: TaskId, node: Node \cup {None}]
+Init == /\ tasks = {[id |-> t1, node |-> None]}
         /\ n = 0
-Assign == /\ n = 0
-          /\ \E id \in TaskId :
-             \E node \in Node :
-               tasks' = tasks \cup {[id |-> id, node |-> node]}
-          /\ n' = 1
-Finish == /\ n = 1 /\ tasks' = tasks /\ n' = 2
-Next == Assign \/ Finish
-Desired == \A sid \in {"s1"} : { t.node : t \in tasks } = Node
-===="#;
-    let cfg = "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\nCONSTANT n1 = n1\nCONSTANT n2 = n2\nCONSTANT t1 = t1\nCONSTANT t2 = t2\nCONSTANT unassigned = unassigned\n";
-    let m = migrate_str(spec, Some(cfg), &MigrateOptions::default())
-        .unwrap_or_else(|err| panic!("migrate failed: {err}"));
-    assert!(m.typecheck_errors.is_empty(), "{:?}\n{}", m.typecheck_errors, m.code);
-    assert!(
-        !m.code.contains("all node: Node"),
-        "projection must keep the Option element: {}",
-        m.code
-    );
-    check_clean(&m.code);
+Next == /\ n = 0
+        /\ \E node \in Node : tasks' = tasks \cup {[id |-> t2, node |-> node]}
+        /\ n' = 1
+Safe == /\ \A node \in Node : (node \in { t.node : t \in tasks }) = (n = 1)
+        /\ \A node \in Node : (node \notin { t.node : t \in tasks }) = (n = 0)
+        /\ ~({ t.node : t \in tasks } = Node)
+        /\ \A t \in tasks : t.node \in { u.node : u \in tasks }
+        /\ \A t \in tasks : ~(t.node \notin { u.node : u \in tasks })
+====";
+    let cfg = "INIT Init\nNEXT Next\nINVARIANT Safe\nCHECK_DEADLOCK FALSE\nCONSTANTS Node = {n1}\nt1 = t1\nt2 = t2\nNone = None\n";
+    for optimize in [true, false] {
+        let out = migrate_str(spec, Some(cfg), &MigrateOptions { optimize, ..Default::default() })
+            .unwrap();
+        assert!(out.typecheck_errors.is_empty(), "{:?}\n{}", out.typecheck_errors, out.code);
+        let program = spock_types::load("sentinel.spock", &out.code, None).unwrap();
+        let report = check(&program, &Options { workers: 1, ..Options::exact() });
+        assert_eq!(report.outcome, Outcome::Ok, "{}", out.code);
+        assert_eq!(report.distinct, 2, "{}", out.code);
+    }
 }
 
 #[test]

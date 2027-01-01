@@ -2587,6 +2587,24 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    // A model value in an integer-or-model-value sum is not a number.
+    // Test the discriminant before demanding an integer payload.
+    fn sum_integer_membership(&mut self, value: &str, sum: &str, domain: &Expr) -> Option<String> {
+        let variants = &self.env.sums.get(sum)?.variants;
+        let mut numbers = variants.iter().filter(|(_, ty)| ty.is_int_like());
+        let (ctor, _) = numbers.next()?;
+        if variants.len() < 2 || numbers.next().is_some() {
+            return None;
+        }
+        let ctor = self.env.format_ctor(sum, ctor);
+        let test = match domain.kind {
+            ExprKind::NatSet if self.builtin_domain("Nat") => self.nat_membership("_sv"),
+            ExprKind::IntSet if self.builtin_domain("Int") => "true".into(),
+            _ => return None,
+        };
+        Some(format!("(match {value} {{ {ctor} {{ val: _sv }} => {test}, _ => false }})"))
+    }
+
     fn emit_typed_membership_with_recv(
         &mut self,
         lhs_str: &str,
@@ -2629,31 +2647,10 @@ impl<'a> Emitter<'a> {
             return format!("(({lhs_str}) >= {lower})");
         }
 
-        // A sum with an integer variant tested against `Nat`/`Int`
-        // (SwarmKit's `replicas \in Nat`, where `replicas: ReplicasVal`
-        // is `VInt` or a model value): only the integer variant can be a
-        // member, and the other variants are a false result, not an error.
         if let Some(Ty::Sum(sn)) = eff_ty
-            && matches!(&rhs.kind, ExprKind::IntSet | ExprKind::NatSet)
-            && let Some(sd) = self.env.sums.get(sn).cloned()
+            && let Some(test) = self.sum_integer_membership(lhs_str, sn, rhs)
         {
-            let int_variants: Vec<_> = sd
-                .variants
-                .iter()
-                .filter(|(_, vt)| vt.is_int_like())
-                .collect();
-            if int_variants.len() == 1 && int_variants.len() < sd.variants.len() {
-                let (ctor, _) = int_variants[0];
-                let fq = self.env.format_ctor(sn, ctor);
-                let check = if matches!(rhs.kind, ExprKind::NatSet) {
-                    self.nat_membership("_sv")
-                } else {
-                    "true".to_string()
-                };
-                return format!(
-                    "(match {lhs_str} {{ {fq} {{ val: _sv }} => {check}, _ => false }})"
-                );
-            }
+            return test;
         }
 
         // 1. Primitive infinite / built-in TLA+ sets.
@@ -4345,9 +4342,7 @@ impl<'a> Emitter<'a> {
                                 )
                             })
                             .collect(),
-                        other: other
-                            .as_ref()
-                            .map(|o| Box::new(self.inline_step_action(o, depth))),
+                        other: other.as_ref().map(|o| Box::new(self.inline_step_action(o, depth))),
                     },
                     expr.span,
                 )
@@ -8294,12 +8289,8 @@ impl<'a> Emitter<'a> {
                     && (exp_elem.is_int_like() || matches!(exp_elem.as_ref(), Ty::Unknown(_)))))
         {
             let def_s = self.emit_default_val(exp_elem);
-            // Annotate the binder: the source comprehension's own element
-            // type may be absent (e.g. a field read from a sentinel-collapsed
-            // record), leaving `Some(_v)` with nothing to resolve against.
-            let ov_ty = Ty::Option(inner.clone()).render();
             return format!(
-                "{{ (match _ov {{ Some(_v) => _v, None => ({def_s}) }}) for _ov in ({{ let _ovs: Set<{ov_ty}> = {raw}; _ovs }}) }}"
+                "{{ (match _ov {{ Some(_v) => _v, None => ({def_s}) }}) for _ov in ({raw}) }}"
             );
         }
         // Auto-wrap `Set<Member>` into `Set<Sum>` via `{ Ctor { val: _sv } for _sv in raw }`!
@@ -9181,19 +9172,6 @@ impl<'a> Emitter<'a> {
                     Some(Ty::Set(e)) => Some(e.as_ref()),
                     _ => None,
                 };
-                // A sentinel-collapsed body (`{t.node : t \in running}` with
-                // `node: Option<Node>`) is unwrapped once by the set-level
-                // coercion, which knows the source set's Option type. Emit
-                // the body at that Option type so the two do not stack.
-                if let Some(e) = elem_exp
-                    && !matches!(e, Ty::Option(_))
-                    && let Some(Ty::Option(opt_inner)) = self.guess_expr_ty(body, &inner)
-                    && opt_inner.as_ref() == e
-                {
-                    let opt = Ty::Option(opt_inner);
-                    let b = self.emit_expr(body, &inner, Some(&opt));
-                    return format!("{{ {b} for {bs} }}");
-                }
                 let b = self.emit_expr(body, &inner, elem_exp);
                 format!("{{ {b} for {bs} }}")
             }
@@ -11909,11 +11887,9 @@ impl<'a> Emitter<'a> {
             && let Some(ty) = self.env.set_def_types.get(tn)
             && self.can_enumerate_named_type(tn, ty)
             && let Some(Ty::Set(lhs_elem)) = self.guess_expr_ty(lhs, scope)
-            // Only when the set cannot hold values outside the named type.
-            // A sentinel-collapsed `Set<Option<T>>` (e.g. `{t.node : t \in
-            // running}` with an unassigned task) has extras, so the subset
-            // idiom would wrongly accept it.
-            && !matches!(lhs_elem.as_ref(), Ty::Option(_) | Ty::Unknown(_))
+            // Inclusion proves equality only if the reverse inclusion is
+            // guaranteed by the type, e.g. no extra sentinel in Option<T>.
+            && lhs_elem.as_ref() == ty
         {
             let ls = self.emit_expr(lhs, scope, None);
             let bv = to_snake(tn);
@@ -12123,41 +12099,20 @@ impl<'a> Emitter<'a> {
             let answer = if matches!(op, InfixOp::In) { "false" } else { "true" };
             return format!("{{ let _excluded = {value}; {answer} }}");
         }
+        if matches!(op, InfixOp::In | InfixOp::NotIn)
+            && matches!(rhs.kind, ExprKind::NatSet | ExprKind::IntSet)
+            && let Some(Ty::Sum(sn)) = self.guess_expr_ty(lhs, scope)
+        {
+            let value = self.emit_expr(lhs, scope, None);
+            if let Some(test) = self.sum_integer_membership(&value, &sn, rhs) {
+                return if matches!(op, InfixOp::NotIn) { format!("!{test}") } else { test };
+            }
+        }
         if matches!(op, InfixOp::In | InfixOp::NotIn) && matches!(rhs.kind, ExprKind::IntSet) {
             let value = self.emit_expr(lhs, scope, Some(&Ty::Int));
             let v = fresh_local_name("_int_value", scope);
             let test = format!("{{ let {v} = {value}; {v} >= 0 || {v} < 0 }}");
             return if matches!(op, InfixOp::NotIn) { format!("!({test})") } else { test };
-        }
-        // A sum tested against Nat (`replicas \in Nat` with
-        // `replicas: ReplicasVal = VInt | model value`) must not project the
-        // other variants to a demanded Int: they simply are not members.
-        if matches!(op, InfixOp::In | InfixOp::NotIn)
-            && matches!(&rhs.kind, ExprKind::NatSet)
-            && self.builtin_domain("Nat")
-            && !self.configured_nat()
-            && let Some(Ty::Sum(sn)) = self.guess_expr_ty(lhs, scope)
-            && let Some(sd) = self.env.sums.get(&sn).cloned()
-        {
-            let int_variants: Vec<_> = sd
-                .variants
-                .iter()
-                .filter(|(_, vt)| vt.is_int_like())
-                .collect();
-            if int_variants.len() == 1 && int_variants.len() < sd.variants.len() {
-                let (ctor, _) = int_variants[0];
-                let fq = self.env.format_ctor(&sn, ctor);
-                let value = self.emit_expr(lhs, scope, None);
-                let present = self.nat_membership("_sv");
-                let check = format!(
-                    "(match {value} {{ {fq} {{ val: _sv }} => {present}, _ => false }})"
-                );
-                return if matches!(op, InfixOp::NotIn) {
-                    format!("!{check}")
-                } else {
-                    check
-                };
-            }
         }
         if matches!(op, InfixOp::In | InfixOp::NotIn)
             && self.builtin_domain("Nat")
@@ -13213,28 +13168,6 @@ impl<'a> Emitter<'a> {
                 let r = self.emit_set_value(rhs, scope);
                 let check = format!("(match {l} {{ Some(_ov) => _ov in {r}, None => false }})");
                 return if matches!(op, InfixOp::NotIn) { format!("!{check}") } else { check };
-            }
-            // A member of a concrete type tested against a set comprehension
-            // over sentinel-collapsed values (`node \in {t.node : t \in running}`
-            // with `t.node: Option<Node>`): emit the comprehension at the
-            // member's own element type so the absent value is unwrapped.
-            if let Some(lt) = &lty
-                && !matches!(lt, Ty::Option(_) | Ty::Unknown(_))
-                && matches!(rhs.kind, ExprKind::SetMap { .. })
-                && !matches!(&rty, Some(Ty::Set(rt)) if rt.as_ref() == lt)
-                && match &rty {
-                    None => true,
-                    Some(Ty::Set(rt)) => matches!(rt.as_ref(), Ty::Option(_) | Ty::Unknown(_)),
-                    _ => false,
-                }
-            {
-                let l = self.emit_expr(lhs, scope, Some(lt));
-                let r = self.emit_expr(rhs, scope, Some(&Ty::Set(Box::new(lt.clone()))));
-                return if matches!(op, InfixOp::NotIn) {
-                    format!("!({l} in {r})")
-                } else {
-                    format!("{l} in {r}")
-                };
             }
             let elem_exp = match &rty {
                 Some(Ty::Set(e)) => Some(e.as_ref()),
