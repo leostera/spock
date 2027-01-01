@@ -275,3 +275,23 @@ Loop(x) == MutA(LAMBDA k : k + 1, x)
         loop_def.body.kind
     );
 }
+
+#[test]
+fn higher_order_inlining_keeps_captured_state_outside_local_binders() {
+    let src = r"---- MODULE Binding ----
+EXTENDS Integers
+Repeated(F(_), a) == LET y == F(a) IN F(y)
+Test(F(_), a) == \A y \in {0, 1} : F(a) # y
+VARIABLES x, y
+Init == x = 1 /\ y = 4
+Next == x' = 3 - x /\ UNCHANGED y
+Safe == /\ Repeated(LAMBDA z : y - z, x) = x
+        /\ Repeated(LAMBDA z : z + 1, y) = y + 2
+        /\ Test(LAMBDA z : z + y, x)
+====";
+    for optimize in [false, true] {
+        let opts = MigrateOptions { optimize, ..Default::default() };
+        let result = migrate_str(src, Some("INIT Init NEXT Next INVARIANT Safe"), &opts).unwrap();
+        check_clean(&result.code, "binding.spock");
+    }
+}

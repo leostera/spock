@@ -2079,21 +2079,33 @@ fn rewrite_ho_calls(
                 val_map.insert(p.name.clone(), a);
             }
         }
-        // Lambda bodies can refer to caller state with the same names as
-        // binders inside the higher-order operator. Rename those binders
-        // before substituting either kind of argument.
-        let mut free = HashSet::new();
-        for arg in val_map.values().chain(fn_map.values()) {
-            crate::action::free_idents(arg, &mut free);
-        }
-        let hygienic = crate::action::avoid_action_capture(&def.body, free);
-        let body = subst_ho_expr(&hygienic, &val_map, &fn_map, depth + 1);
+        let body = instantiate_ho_body(&def.body, &val_map, &fn_map, depth + 1);
         expanding.push(name.clone());
         let result = rewrite_ho_calls(&body, ho_defs, depth + 1, expanding);
         expanding.pop();
         return result;
     }
     map_expr_children_mut(expr, &mut |c| rewrite_ho_calls(c, ho_defs, depth, expanding))
+}
+
+// An actual argument may refer to state variables declared after the
+// operator definition. Freshen local binders before either substitution,
+// including the second substitution when an actual lambda is applied.
+fn instantiate_ho_body(
+    body: &Expr,
+    val_map: &HashMap<String, Expr>,
+    fn_map: &HashMap<String, Expr>,
+    depth: usize,
+) -> Expr {
+    let mut free = HashSet::new();
+    for arg in val_map.values().chain(fn_map.values()) {
+        crate::action::free_idents(arg, &mut free);
+    }
+    if free.is_empty() {
+        return subst_ho_expr(body, val_map, fn_map, depth);
+    }
+    let fresh = crate::action::avoid_action_capture(body, free);
+    subst_ho_expr(&fresh, val_map, fn_map, depth)
 }
 
 fn subst_ho_expr(
@@ -2128,7 +2140,7 @@ fn subst_ho_expr(
                         for (p, a) in params.iter().zip(new_args) {
                             inner_vals.insert(p.clone(), a);
                         }
-                        return crate::action::subst_expr(body, &inner_vals);
+                        return instantiate_ho_body(body, &inner_vals, &HashMap::new(), depth + 1);
                     }
                     _ => {
                         return Expr::new(
