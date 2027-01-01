@@ -205,7 +205,7 @@ fn no_cache_still_reuses_compiled_cuda_kernels() {
 
 #[test]
 #[ignore = "requires an NVIDIA GPU"]
-fn gpu_only_runs_skip_the_cpu_cache_and_fallback_still_populates_it() {
+fn gpu_successes_are_cached_like_cpu_ones_and_fallback_still_populates_it() {
     let f = Fixture::new();
     f.counter(3);
     let run = |hide_gpu: bool| {
@@ -226,13 +226,19 @@ fn gpu_only_runs_skip_the_cpu_cache_and_fallback_still_populates_it() {
         }
         check(&mut cmd, 4)
     };
+    // A completed GPU check is stored under the same report key as the CPU
+    // (9df35fa4), so the second run is answered from the cache.
     let (gpu, notes) = run(false);
     assert!(notes.contains("resident worker"), "{notes}");
-    assert!(!f.0.path().join("cache/v1/builds").exists());
+    assert!(f.0.path().join("cache/v1/builds").exists());
+    let (cached, notes) = run(false);
+    assert!(notes.contains("answered from the cache"), "{notes}");
+    assert_eq!(cached, gpu);
+    // A fresh model that falls back to the CPU populates the same cache.
+    f.counter(5);
     let (cpu, notes) = run(true);
     assert!(notes.contains("falling back to CPU"), "{notes}");
-    assert_eq!(cpu, gpu);
-    let (cached, notes) = run(true);
+    let (cached_cpu, notes) = run(true);
     assert!(notes.contains("answered from the cache"), "{notes}");
-    assert_eq!(cached, cpu);
+    assert_eq!(cached_cpu, cpu);
 }
