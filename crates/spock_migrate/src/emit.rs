@@ -7783,6 +7783,25 @@ impl<'a> Emitter<'a> {
         expected: Option<&Ty>,
         raw: String,
     ) -> String {
+        // A string-set enum passed where a plain `String` is expected (e.g. a
+        // parameter unified with a literal outside the enum's closed set):
+        // recover the original TLA+ string from the variant.
+        if matches!(expected, Some(Ty::Str))
+            && !matches!(expr.kind, ExprKind::Str(_))
+            && let Some(Ty::Enum(en)) = self.guess_expr_ty(expr, scope)
+            && let Some(ed) = self.env.enums.get(&en)
+        {
+            let arms: Vec<String> = ed
+                .variants
+                .iter()
+                .map(|(tla, v)| {
+                    let ctor = self.env.format_ctor(&en, v);
+                    format!("{ctor} => {:?}", tla)
+                })
+                .collect();
+            return format!("(match {raw} {{ {} }})", arms.join(", "));
+        }
+
         // 1. Disjoint Sum wrapping/unwrapping (`expected = Ty::Sum(sn)` vs concrete variant type `T`,
         //    Sum-subset coercion `DictVal -> RetVal`, or `expected = T` vs `Ty::Sum(sn)`).
         // Branches already receive the expected sum type. Wrapping the
@@ -16747,6 +16766,24 @@ impl<'a> Emitter<'a> {
         self.domain_operand_ty(body, &inner)
     }
 
+    /// A literal set of strings that all name variants of one synthesized
+    /// string-set enum (`{"start","complete"}` -> `Set<Elem>`).
+    fn guess_string_set_enum(&self, items: &[Expr]) -> Option<Ty> {
+        if items.is_empty() {
+            return None;
+        }
+        let mut found: Option<String> = None;
+        for item in items {
+            let ExprKind::Str(s) = &item.kind else { return None };
+            let (en, _) = self.env.resolve_enum_lit(s, None)?;
+            match &found {
+                Some(prev) if *prev != en => return None,
+                _ => found = Some(en),
+            }
+        }
+        found.map(Ty::Enum)
+    }
+
     fn guess_expr_ty(&self, expr: &Expr, scope: &Scope) -> Option<Ty> {
         match &expr.kind {
             ExprKind::BoolSet => Some(Ty::Set(Box::new(Ty::Bool))),
@@ -16759,10 +16796,15 @@ impl<'a> Emitter<'a> {
             {
                 Some(Ty::Str)
             }
-            ExprKind::SetLit(items) => items
-                .first()
-                .and_then(|x| self.guess_expr_ty(x, scope))
-                .map(|t| Ty::Set(Box::new(t))),
+            ExprKind::SetLit(items) => {
+                if let Some(enum_ty) = self.guess_string_set_enum(items) {
+                    return Some(Ty::Set(Box::new(enum_ty)));
+                }
+                items
+                    .first()
+                    .and_then(|x| self.guess_expr_ty(x, scope))
+                    .map(|t| Ty::Set(Box::new(t)))
+            }
             ExprKind::PrevFuncVal => scope.at_ty.clone(),
             ExprKind::Ident(n) => {
                 if let Some(t) = scope.local_tys.get(n) {

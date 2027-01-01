@@ -136,3 +136,31 @@ Bad == input.endpoint # "absent"
         }
     }
 }
+
+#[test]
+fn a_string_set_enum_used_where_a_string_is_expected_is_unwrapped() {
+    // Reduced from gh-aw UnifiedAgentSession. `record` is called with a
+    // literal outside the closed set (typing its parameter as String) and
+    // with a binder over the closed set (typing the binder as the enum).
+    let tla = r#"
+---- MODULE StringSetParam ----
+VARIABLE out
+Kinds == {"start", "complete"}
+Record(kind, id) == [kind |-> kind, id |-> id]
+Init == out = Record("other", "x")
+Next == \E k \in Kinds : out' = Record(k, "x")
+Safe == out.kind \in Kinds \/ out.kind = "other"
+Bad == out.kind \in Kinds
+====
+"#;
+    for optimize in [false, true] {
+        let safe = run(tla, "", "Safe", optimize);
+        assert_eq!(safe.outcome, Outcome::Ok);
+        // The closed set has two members plus the initial literal.
+        assert_eq!(safe.distinct, 3);
+        assert!(matches!(
+            run(tla, "", "Bad", optimize).outcome,
+            Outcome::InvariantViolated { .. }
+        ));
+    }
+}
