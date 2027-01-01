@@ -735,6 +735,8 @@ describe('spocklang.dev worker', () => {
     expect(css).toContain('.hero-platform-btn');
     const js = readFileSync(resolve(import.meta.dir, '../public/site.js'), 'utf8');
     expect(js).toContain('.hero-platform-panel');
+    // The generic tablist controller must scope to a tablist's own tabs, not nested ones.
+    expect(js).toContain(`tab.closest('[role="tablist"]') === list`);
   });
 
   test('only complete samples with matching generated and distinct counts can win', () => {

@@ -145,7 +145,10 @@ function replayPanel(panel) {
 
 // Generic accessible tablist controller (hero chart tabs, integration stage tabs, walkthrough tabs).
 for (const list of document.querySelectorAll('[role="tablist"]')) {
-  const tabs = [...list.querySelectorAll('[role="tab"]')];
+  // Nested tablists (the platform switch contains a protocol tablist) must own only their own tabs.
+  const tabs = [...list.querySelectorAll('[role="tab"]')].filter(
+    (tab) => tab.closest('[role="tablist"]') === list,
+  );
   const show = (tab) => {
     let activePanel = null;
     for (const t of tabs) {
