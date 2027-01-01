@@ -28,7 +28,7 @@ core-count bound on CPUs because:
 Unlike untyped TLA+ tools (which must infer fixed shapes from `TypeOK` and shell out to `rustc` on
 every edit), `spock_ir` already carries first-class static types (`Bool`, `lo..=hi`, finite atom
 sorts, algebraic sums, structs, and 1D/2D total maps), and Apple Silicon provides unified memory
-between CPU and GPU (48 GB on M4 Pro, zero PCIe copy overhead) plus fast in-process Metal MSL (warm ~3–40 ms; cold ~0.25–2.6 s across corpus specs with loop+switch dispatch) and Linux NVIDIA CUDA/PTX (warm ~34–60 ms with content-addressed PTX disk cache; cold ~0.6–2.0 s) JIT compilation.
+between CPU and GPU (48 GB on M4 Pro, zero PCIe copy overhead) plus fast in-process Metal MSL (warm ~3–40 ms; cold ~0.25–2.6 s across corpus specs with loop+switch dispatch) and Linux NVIDIA CUDA/PTX (warm ~34–60 ms with content-addressed PTX disk cache; cold ~0.3–0.7 s for the featured models after the 2027-01-01 compile changes below) JIT compilation.
 
 ## Core Design
 
@@ -333,6 +333,39 @@ plus Linux NVIDIA GeForce RTX 2080 Ti (68 SMs, 11 GiB GDDR6, `sm_75`, 616 GB/s):
 | `lamport_mutex` (`N = 4, C = 5`) | `SLAB` (12w) | 561,679,480 | 1,824 s | 19.175 s (def) / 13.506 s (`2^31`) | 13.172 s BFS (42.6M/s) | OOM (>11 GiB VRAM) |
 
 The `spock_gpu` M4 Pro times are best of several runs on an idle machine; the `warpspec` times come from separate sessions on the same M4 Pro, not alternating runs. An independent re-measurement of EWD998 under desktop load 4–6.5 gave `spock_gpu` 1.85–2.84 s BFS, which spans `warpspec`'s 1.873 s, so this table claims no speed-up over `warpspec` until both are re-measured back to back. The RTX 2080 Ti CUDA column is a separate discrete 616 GB/s GDDR6 host. *TLC's `EWD998.cfg` checks temporal properties `Liveness` and `TDSpec`; GPU runs check safety only (`skip_liveness = true`). CUDA cold wall-clock clears `~/.cache/spock/cuda-ptx` while `~/.nv/ComputeCache` retains driver SASS.
+
+### CUDA cold compile, 2027-01-01
+
+Cold CUDA checks on Linux spent most of their wall time in `clang++`. Four changes cut
+that: CUDA actions whose emitted bodies differ only by literals that step evenly (or by
+evenly spaced powers of two) share one function parameterized by `_choice`, and are
+marked `noinline`; the direct and partitioned scatter/insert kernels are emitted into
+one module so clang compiles a model's actions once; the first `clang++` on `PATH` is
+taken without a `--version` probe; and repeated `read_bits(cur, off, width)` reads are
+hoisted to one `const` per action. Metal emission is unchanged byte for byte.
+
+Measured on the Linux host (`starbase2`, 64 CPUs, RTX 2080 Ti, `sm_75`, 68 SMs, load
+2.5–3.9) with `spock check --gpu --workers 64 --json` on the four featured models.
+Cold starts from a fresh `SPOCK_CACHE_DIR` per launch with a resident CUDA worker and
+keeps the driver's `~/.nv/ComputeCache`; warm reuses the PTX cache and the resident
+worker; `--no-cache` sets `SPOCK_CUDA_NO_CACHE=1` and runs without the daemon. Each
+row is the median of three runs, all with the expected exact distinct counts.
+
+| Model | Distinct | Cold before (2027-01-01 00:18) | Cold now | Warm now | `--no-cache` |
+|---|---:|---:|---:|---:|---:|
+| `two_phase_9` | 10,340,352 | 0.981 s | 0.332 s | 0.097 s | 0.622 s |
+| `tcommit_14` | 4,799,352 | 1.802 s | 0.360 s | 0.081 s | 0.620 s |
+| `readers_writers_4` | 2,192,020 | 1.672 s | 0.407 s | 0.063 s | 0.682 s |
+| `ewd426_7` | 823,543 | 0.436 s | 0.396 s | 0.199 s | 0.689 s |
+
+The cold compile (`jit`) is now 247, 280, 346 and 186 ms, with BFS 63, 28, 11 and
+14 ms. `clang++ -O1` alone (stdin to stdout, one thread, `sm_75`) takes 232, 265, 328
+and 160 ms for the emitted modules (66.0, 107.3, 118.6 and 30.3 KB). The first launch
+after the previous daemon has exited adds about 0.2 s for driver and context setup.
+`-O1` is the default because it compiles about a quarter faster than `-O2` on these
+modules and the kernels run the same; `SPOCK_CUDA_OPT` overrides it. A daemon left
+over from another spock build is now stopped and replaced rather than refusing the
+check and silently running it in-process.
 
 ### Paired CUDA checks of EWD998, 2026-12-28
 
