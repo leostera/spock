@@ -1105,8 +1105,8 @@ fn replaceable_literal<'a>(tokens: &[(&'a str, &'a str)], at: usize) -> Option<(
     (whole_val || bit_offset).then_some(literal)
 }
 
-/// `values[k]` as an expression in `_choice = k`, if they step evenly or are evenly spaced powers
-/// of two.
+/// `values[k]` as an expression in `_choice = k`, if they step evenly, are evenly spaced powers
+/// of two, or are the sum of two such steps over the low and high digits of a split `_choice`.
 fn choice_expression(values: &[u64], suffix: &str) -> Option<String> {
     let ty = match suffix {
         "u" => "uint",
@@ -1121,16 +1121,43 @@ fn choice_expression(values: &[u64], suffix: &str) -> Option<String> {
     if let Some(step) = even(values) {
         return Some(format!("({base}{suffix} + {ty}(_choice) * {step}{suffix})"));
     }
-    if suffix.is_empty() || !values.iter().all(|v| v.is_power_of_two()) {
-        return None;
+    if !suffix.is_empty() && values.iter().all(|v| v.is_power_of_two()) {
+        let shifts: Vec<u64> = values.iter().map(|v| u64::from(v.trailing_zeros())).collect();
+        if let Some(step) = even(&shifts) {
+            return Some(format!("({base}{suffix} << (_choice * {step}u))"));
+        }
     }
-    let shifts: Vec<u64> = values.iter().map(|v| u64::from(v.trailing_zeros())).collect();
-    let step = even(&shifts)?;
-    Some(format!("({base}{suffix} << (_choice * {step}u))"))
+    // Two flattened choices in one action, e.g. a per-thread loop over a set:
+    // `values[k] = base + low * (k % m) + high * (k / m)`.
+    let n = values.len();
+    (2..n).filter(|m| n.is_multiple_of(*m)).find_map(|m| {
+        let low = values[1].checked_sub(base)?;
+        let high = values[m].checked_sub(base)?;
+        let fits = values.iter().enumerate().all(|(k, &v)| {
+            let k = k as u64;
+            let m = m as u64;
+            low.checked_mul(k % m)
+                .and_then(|l| high.checked_mul(k / m).and_then(|h| l.checked_add(h)))
+                .and_then(|d| base.checked_add(d))
+                == Some(v)
+        });
+        if !fits || (low == 0 && high == 0) {
+            return None;
+        }
+        let mut expr = format!("{base}{suffix}");
+        if low != 0 {
+            expr.push_str(&format!(" + {ty}(_choice % {m}u) * {low}{suffix}"));
+        }
+        if high != 0 {
+            expr.push_str(&format!(" + {ty}(_choice / {m}u) * {high}{suffix}"));
+        }
+        Some(format!("({expr})"))
+    })
 }
 
-/// Group actions with the same name whose bodies match up to temporary names and literals that
-/// [`choice_expression`] can compute. Members need not be adjacent.
+/// Group actions whose bodies match up to temporary names and literals that
+/// [`choice_expression`] can compute. Members need not be adjacent, and may
+/// carry different names: the switch still visits each ground action by index.
 fn plan_affine_sharing(bodies: &[(&str, Source)]) -> Vec<AffineGroup> {
     let tokens: Vec<_> = bodies.iter().map(|(_, body)| action_tokens(body)).collect();
     let mut by_shape: std::collections::HashMap<_, Vec<usize>> = std::collections::HashMap::new();
@@ -1149,7 +1176,7 @@ fn plan_affine_sharing(bodies: &[(&str, Source)]) -> Vec<AffineGroup> {
                 }
             })
             .collect();
-        by_shape.entry((bodies[ai].0, shape)).or_default().push(ai);
+        by_shape.entry(shape).or_default().push(ai);
     }
     let mut groups: Vec<AffineGroup> = by_shape
         .into_values()

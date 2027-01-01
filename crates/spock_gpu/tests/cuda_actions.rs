@@ -100,6 +100,38 @@ model m { init = State::init; next = State::next; deadlock = false; }
 }
 
 #[test]
+fn cuda_two_flattened_choices_share_one_function() {
+    // A per-thread loop over a 4-bit set: `k` is the loop index and `i` the
+    // bit, so the emitted bodies differ by `k` and `i` at once. The shared
+    // function reads them back as `_choice / 4` and `_choice % 4`.
+    let pp = program(
+        r#"
+struct State { a: 0..=3, b: 0..=3, x: 0..=7 }
+impl State {
+    action init() -> State { State { a: 0, b: 0, x: 0 } }
+    action next(self) -> State {
+        require self.a == 0;
+        any k in 0..=1 {
+            any i in 0..=3 { Self { ..self, a: 1, b: i, x: k + i * 2 } }
+        }
+    }
+}
+model m { init = State::init; next = State::next; deadlock = false; }
+"#,
+    );
+    assert_eq!(pp.actions.len(), 8);
+    let cuda = emit_cuda(&pp).unwrap();
+    assert_eq!(cuda.matches("bool try_action_").count(), 1);
+    assert!(cuda.contains("_choice % 4u"), "{cuda}");
+    assert!(cuda.contains("_choice / 4u"), "{cuda}");
+    assert!(cuda.contains("case 0u: case 1u: case 2u: case 3u: case 4u: case 5u: case 6u: case 7u: _fired = try_action_0(cur, next, flags, range_id, _act - 0u + 0u); break;"), "{cuda}");
+    // Metal keeps its exact emitted shape: no two-digit sharing.
+    let msl = emit_msl(&pp).unwrap();
+    assert!(!msl.contains("_choice % 4u"), "{msl}");
+    assert!(!msl.contains("_choice / 4u"), "{msl}");
+}
+
+#[test]
 fn cuda_non_affine_literal_prevents_sharing() {
     let pp = program(
         r#"
