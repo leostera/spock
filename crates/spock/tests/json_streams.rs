@@ -147,7 +147,9 @@ fn check_json_emits_only_json_lines_on_cache_hit_and_errors() {
 fn check_json_gpu_note_is_not_part_of_the_report() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = tmp.path();
-    fs::write(dir.join("counter.spock"), SPEC).unwrap();
+    // A model larger than the tiny-state CPU probe, so the default GPU path runs.
+    fs::write(dir.join("counter.spock"), SPEC.replace("const LIMIT = 2;", "const LIMIT = 5000;"))
+        .unwrap();
     let args = [
         "check",
         "counter.spock",
