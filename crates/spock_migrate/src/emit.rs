@@ -5079,8 +5079,14 @@ impl<'a> Emitter<'a> {
     fn conditional_init_clauses(&self, expr: &Expr) -> Option<Vec<Expr>> {
         let ExprKind::If { cond, then_br, else_br } = &expr.kind else { return None };
         let ExprKind::Ident(selector) = &cond.kind else { return None };
-        let left = split_conjuncts(then_br);
-        let right = split_conjuncts(else_br);
+        // Each arm can name an operator (`IF Bootstrapped THEN BootInit ELSE Init`)
+        // whose body is a conjunction of assignments. Expand both arms before
+        // pairing their bindings; otherwise the whole branch becomes a guard
+        // and no state field is initialized.
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        self.expand_init_conjuncts_owned(then_br, &mut left);
+        self.expand_init_conjuncts_owned(else_br, &mut right);
         if left.len() < 2 || right.len() < 2 {
             return None;
         }
@@ -5093,10 +5099,10 @@ impl<'a> Emitter<'a> {
             }
             _ => None,
         };
-        let names = left.iter().filter_map(|c| name(c)).collect::<Vec<_>>();
+        let names = left.iter().filter_map(&name).collect::<Vec<_>>();
         if names.len() < 2
             || names.contains(selector)
-            || !names.iter().cloned().eq(right.iter().filter_map(|c| name(c)))
+            || !names.iter().cloned().eq(right.iter().filter_map(&name))
         {
             return None;
         }
@@ -5105,15 +5111,15 @@ impl<'a> Emitter<'a> {
         let mut clauses = Vec::new();
         let skip = Expr::new(ExprKind::Bool(true), expr.span);
         while left.peek().is_some() || right.peek().is_some() {
-            let l = left.peek().and_then(|c| name(c));
-            let r = right.peek().and_then(|c| name(c));
+            let l = left.peek().and_then(&name);
+            let r = right.peek().and_then(&name);
             let then_br = if l.is_none() || r.is_some() { left.next() } else { None };
             let else_br = if r.is_none() || l.is_some() { right.next() } else { None };
             clauses.push(Expr::new(
                 ExprKind::If {
                     cond: cond.clone(),
-                    then_br: Box::new(then_br.unwrap_or(&skip).clone()),
-                    else_br: Box::new(else_br.unwrap_or(&skip).clone()),
+                    then_br: Box::new(then_br.unwrap_or_else(|| skip.clone())),
+                    else_br: Box::new(else_br.unwrap_or_else(|| skip.clone())),
                 },
                 expr.span,
             ));
@@ -15999,6 +16005,21 @@ impl<'a> Emitter<'a> {
                 )
             }
             ExceptStep::Field(f) => {
+                // TLA+ writes `r.foo` for `r["foo"]`, including on a function
+                // over string/enum keys (`[keyValueStores EXCEPT !.coloA[...]]`).
+                // Translate the field step into the equivalent index step so
+                // the map update is emitted instead of a struct literal.
+                if let Some(Ty::Map(key, _)) = base_ty
+                    && matches!(**key, Ty::Str | Ty::Enum(_))
+                {
+                    let step = ExceptStep::Index(vec![Expr::new(
+                        ExprKind::Str(f.clone()),
+                        val_expr.span,
+                    )]);
+                    let mut path = vec![step];
+                    path.extend(rest.iter().cloned());
+                    return self.apply_except_path(base_str, base_ty, &path, val_expr, scope);
+                }
                 let sp_f = to_snake(f);
                 // If `base_ty` is a `Ty::Sum(sum_n)` wrapping a struct that owns field `f`,
                 // unwrap the sum variant, update the struct, and wrap back into the sum variant!

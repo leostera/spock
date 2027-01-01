@@ -186,6 +186,98 @@ pub fn parse_tla_all(source: &str) -> Result<Vec<TlaModule>, String> {
     parse_modules(source, false).map(|(modules, _)| modules)
 }
 
+/// Tree-sitter-tlaplus lexes `Nat`, `Int`, `Real`, `STRING` and `BOOLEAN` as set
+/// tokens everywhere, but TLA+ also allows them as record field names
+/// (`[Nat |-> LogEntryType]`). Reparse a same-length copy with only those
+/// field-position spellings rewritten to identifiers; byte spans still address
+/// the original source, so lowering reads the real field names from it.
+fn rewrite_record_field_keywords(source: &str) -> Option<String> {
+    const KEYWORDS: &[(&str, &str)] = &[
+        ("BOOLEAN", "_OOLEAN"),
+        ("STRING", "_TRING"),
+        ("Real", "_eal"),
+        ("Nat", "_at"),
+        ("Int", "_nt"),
+    ];
+    let bytes = source.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut changed = false;
+    let mut i = 0;
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if bytes.get(i + 1) == Some(&b'*') => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            b'(' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                let mut depth = 1usize;
+                while i < bytes.len() && depth > 0 {
+                    if bytes.get(i) == Some(&b'(') && bytes.get(i + 1) == Some(&b'*') {
+                        depth += 1;
+                        i += 2;
+                    } else if bytes.get(i) == Some(&b'*') && bytes.get(i + 1) == Some(&b')') {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            b'"' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                    } else if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if bytes[i].is_ascii_alphabetic() && (i == 0 || !is_ident(bytes[i - 1])) {
+            for &(word, replacement) in KEYWORDS {
+                let end = i + word.len();
+                if source.get(i..end) == Some(word)
+                    && (end == bytes.len() || !is_ident(bytes[end]))
+                {
+                    // A record field follows `[` or `,` and precedes `|->` or `:`.
+                    let mut p = i;
+                    while p > 0 && bytes[p - 1].is_ascii_whitespace() {
+                        p -= 1;
+                    }
+                    let before = p > 0 && matches!(bytes[p - 1], b'[' | b',');
+                    let mut n = end;
+                    while n < bytes.len() && bytes[n].is_ascii_whitespace() {
+                        n += 1;
+                    }
+                    let after = source.get(n..).is_some_and(|rest| {
+                        rest.starts_with("|->") || rest.starts_with("\u{27fc}") || rest.starts_with('\u{21a6}')
+                            || (rest.starts_with(':') && !rest.starts_with("::"))
+                    });
+                    if before && after {
+                        out[i..end].copy_from_slice(replacement.as_bytes());
+                        changed = true;
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    changed.then(|| String::from_utf8(out).expect("ASCII rewrite keeps UTF-8"))
+}
+
 fn parse_modules(
     source: &str,
     keep_scopes: bool,
@@ -194,7 +286,14 @@ fn parse_modules(
     parser
         .set_language(&tree_sitter_tlaplus::LANGUAGE.into())
         .map_err(|e| format!("failed to load tree-sitter-tlaplus: {e}"))?;
-    let tree = selectors::scoped::tree(&mut parser, source)?;
+    let mut tree = selectors::scoped::tree(&mut parser, source)?;
+    if tree.root_node().has_error()
+        && let Some(rewritten) = rewrite_record_field_keywords(source)
+        && let Some(fixed) = parser.parse(&rewritten, None)
+        && !fixed.root_node().has_error()
+    {
+        tree = fixed;
+    }
     let root = tree.root_node();
     check_syntax(root, source)?;
     for module in root.named_children(&mut root.walk()).filter(|n| n.kind() == "module") {
@@ -4486,3 +4585,5 @@ fn unescape_tla_str(s: &str) -> String {
     }
     out
 }
+
+

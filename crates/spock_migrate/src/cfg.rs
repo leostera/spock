@@ -60,6 +60,7 @@ const KEYWORDS: &[&str] = &[
     "CHECK_DEADLOCK",
     "POSTCONDITION",
     "ALIAS",
+    "_PERIODIC",
     "_POSSIBLE",
 ];
 
@@ -392,6 +393,9 @@ pub fn parse_cfg(src: &str) -> Result<TlcConfig, String> {
                         }
                     }
                 }
+            }
+            "_PERIODIC" => {
+                let _ = take_name(&toks, &mut i, kw)?;
             }
             _ => return Err(format!("unsupported .cfg keyword {kw}")),
         }

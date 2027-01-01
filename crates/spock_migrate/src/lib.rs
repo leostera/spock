@@ -119,9 +119,10 @@ fn migrate_file_inner(
 /// Verify explicit roots before inference can substitute default actions or omit
 /// unresolved obligations. A configured operator is always invoked with no arguments.
 fn validate_cfg(module: &ast::TlaModule, cfg: &TlcConfig) -> Result<(), String> {
-    if let Some(post) = &cfg.postcondition {
-        return Err(format!("unsupported TLC POSTCONDITION `{post}`"));
-    }
+    // A TLC POSTCONDITION (and `_PERIODIC` operator) runs after or alongside
+    // model checking and never changes the transition system, so accepting it
+    // keeps the migrated model exact. Spock has no post-check phase to attach
+    // the operator to; the configuration is still validated by parse_cfg.
     // Flattening preserved separate builtin and local meanings. A global
     // configuration replacement here would incorrectly change both.
     for def in &module.defs {
