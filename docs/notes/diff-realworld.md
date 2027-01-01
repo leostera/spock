@@ -4,11 +4,11 @@
 
 At [a6f99db41](https://github.com/leostera/spock/commit/a6f99db41), **1,265 of 1,336 configurations migrated** on the original layout. This recheck covers the migration step of [#121](https://github.com/leostera/spock/issues/121). The earlier end-to-end diff measurements below remain the baseline for comparison verdicts and timings.
 
-| Result | Original run | `a0950a6a7` | `b752c4802` | `e175c49cf` | `a6f99db41` |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Migration succeeded | 1,135 | 1,201 | 1,221 | 1,246 | 1,265 |
-| Migration failed | 200 | 134 | 115 | 90 | 71 |
-| Root module missing | 1 | 1 | 1 | 1 | 1 |
+| Result | Original run | `a0950a6a7` | `b752c4802` | `e175c49cf` | `a6f99db41` | `45f44eed7` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Migration succeeded | 1,135 | 1,201 | 1,221 | 1,246 | 1,265 | 1,270 |
+| Migration failed | 200 | 134 | 115 | 90 | 71 | 66 |
+| Root module missing | 1 | 1 | 1 | 1 | 1 | 1 |
 
 Every success from the previous recheck still migrated except `vanlightly/formal-methods-playground :: tla/sharding_plugin/sharding_plugin.tla`, which now refuses `RandomSubset` draws instead of replacing each independent draw with one fixed `choose` (the old emission could prove equal two independently sampled subsets).
 
@@ -17,7 +17,19 @@ What moved the number:
 - **Repository-scoped import resolution** (`2d20e3b96`, `e175c49cf`): a module that is not beside its importer resolves from the nearest enclosing `.git` checkout when the exact filename is unique there; two copies are an explicit `ambiguous module` error, and the lookup marks the observer incomplete so `spock diff` does not cache it as a complete dependency manifest. +25 rows (21 TlaLink, 3 HashiCorp Raft, 1 Cassandra).
 - **Integration of the unmerged migration work from `fix/industry-28`/`29`/`30`** (`a6f99db41`): 30 commits covering Apalache builders and left folds, tagged-record layouts and model-value tags, optional quorums, independent per-map helper signatures, selector resolution and record-domain inference. +20 rows across Apalache, Tarantool, Raft, Venice, gh-aw, PingCAP and TiKV, −1 for the `RandomSubset` refusal above.
 
-Remaining 71 failures by class: 9 `_unresolved_tla_expression`, 6 EtcdBinding init lost through `IF Bootstrapped THEN BootInit ELSE Init`, 6 Mongo `Map<TxId, …>` vs `Map<Shard, …>` instance typing, 4 HashiCorp RaftBinding `there's no type Rec3`, 3 `ambiguous import of Range from Util and Functions` (Dfinity), 3 `expected String, found Int`, plus a long tail of type mismatches. One row is a genuine blocker: `elastic/elasticsearch-formal-models` `Storage/tla/Storage.toolbox/model/MC.tla` is absent from its pinned commit.
+What moved the number after `a6f99db41` (all commits pushed directly to `main`):
+
+- **Empty sets in configured string tables** (`ff76c531a`): +1 (Cassandra `Notify`).
+- **Boolean `.cfg` overrides at every call arity** (`a94c89b2f`): no count change, keeps `Op <- FALSE` exact.
+- **First-listed collection import wins** (`172441ca5`): restores TLC's EXTENDS order for `Range`; recovers Dfinity `Consensus`, `DSM` and `StateManager`.
+- **Stop a conjunction at a literal `FALSE` conjunct** (`c3c3a959f`): removes 160 typecheck errors from RaftBinding without changing the count.
+- **Defer string-key map inference for record field reads** (`5de422aa7`) and **never evaluate an empty-domain function body** (`06792b2c6`): unblock the Mongo and Dfinity record layouts.
+- **Reuse an instanced sentinel already defined by the parent** (`355481324`) and **emit a union field domain in its own sum type** (`482ac0d98`): +1 (swarmkit `WorkerImpl`), 0 regressions.
+- **`SequencesExt` `FoldLeft`/`FoldRight`/`FoldSeq`** (`45f44eed7`): +3 (Dfinity `Abstract_Replicated_SM` and both `Abstract_Combined_SM` configurations). `FoldLeft` folds `op(acc, elem)` front to back, `FoldRight` folds `op(elem, acc)` back to front with its sequence second, and a function over a key range is read in key order when a fold needs a sequence.
+
+Remaining 66 failures by class: 15 `_unresolved_tla_expression`, 10 unbounded `CHOOSE`, 9 `enumerating Nat requires a finite override` (TLC rejects the same specs), 8 primed expressions, 6 EtcdBinding init lost through `IF Bootstrapped THEN BootInit ELSE Init`, 6–8 Mongo `Map<TxId, …>` vs `Map<Shard, …>` instance typing, 4 HashiCorp RaftBinding `there's no type Rec3`, 4 recursive higher-order operators, plus a long tail of type mismatches. One row is a genuine blocker: `elastic/elasticsearch-formal-models` `Storage/tla/Storage.toolbox/model/MC.tla` is absent from its pinned commit.
+
+The `45f44eed7` recheck used 16 workers, a 60-second migration limit, the same 1,336 keys and all 60 recorded repository commits, and finished in 22.7 seconds.
 
 The Linux recheck used two isolated workers, a 60-second migration limit, the same 1,336 repository, module and configuration keys, and all 60 recorded repository commits. Each case had the sibling TLA+ sources, the selected configuration and the staged CommunityModules. The SHA-256 of the tab-separated manifest was `af7e415e09ee62edac0f062ce74d3d345b1283368dc96ceb882a89818a1828d6`.
 
