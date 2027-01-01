@@ -825,3 +825,73 @@ fn row_1291_invariants_hold_and_a_false_terminal_branch_is_refused() {
     assert!(error.contains("invariant"), "{error}");
     assert!(error.contains("well_balanced_inv_stats_bad"), "{error}");
 }
+
+/// Integers in a sampled domain are ordered canonically with negative values before positive
+/// ones, so a recorded set state written in any order canonicalizes the same way.
+#[test]
+fn canonical_state_sorts_negative_integers_before_positive_ones() {
+    let tla = r#"---- MODULE Neg ----
+EXTENDS Integers, FiniteSets, Randomization
+CONSTANT Pool, Pick
+VARIABLE held, count
+Init ==
+    /\ held = RandomSubset(Pick, Pool)
+    /\ count = 0
+Next ==
+    /\ count < 1
+    /\ count' = count + 1
+    /\ UNCHANGED held
+TypeOK == held \in SUBSET Pool /\ count \in 0..1
+===="#;
+    let cfg = "CONSTANTS Pool = {-5, -1, 0, 2, 3}\nPick = 2\nINIT Init\nNEXT Next\nINVARIANT TypeOK\n";
+    let template = template_str(tla, cfg).expect("template");
+    assert_eq!(
+        template.domain,
+        vec![
+            Scalar::Int(-5),
+            Scalar::Int(-1),
+            Scalar::Int(0),
+            Scalar::Int(2),
+            Scalar::Int(3),
+        ]
+    );
+
+    let draw = vec![Scalar::Int(-1), Scalar::Int(3)];
+    let record = ReplayRecord {
+        version: RECORD_VERSION,
+        source_sha256: digest(tla.as_bytes()),
+        config_sha256: digest(cfg.as_bytes()),
+        init: template.init.clone(),
+        next: template.next.clone(),
+        site: template.site.clone(),
+        cardinality: template.cardinality,
+        domain: template.domain.clone(),
+        draw: draw.clone(),
+        // The successor state is written out of order; replay matches it against the
+        // canonical form of the enabled successor.
+        schedule: vec![ScheduleStep {
+            action: "Next".into(),
+            args: Vec::new(),
+            state: serde_json::json!({ "held": [3, -1], "count": 1 }),
+        }],
+        terminal_deadlock: true,
+        observations: None,
+    };
+    let outcome = replay(tla, cfg, &record, &MigrateOptions::default()).expect("replay");
+    assert_eq!(outcome.mode, "sampled");
+    assert_eq!(outcome.steps_taken, 1);
+    assert_eq!(
+        outcome.initial_state["held"],
+        serde_json::json!([-1, 3]),
+        "negative integers must sort before positive ones"
+    );
+    assert_eq!(outcome.terminal_state["held"], serde_json::json!([-1, 3]));
+
+    // A different ordering of the same members canonicalizes identically, so the recorded
+    // step still matches; the ordering is model-typed, not incidental JSON order.
+    let mut reordered = record.clone();
+    reordered.schedule[0].state = serde_json::json!({ "held": [-1, 3], "count": 1 });
+    let again = replay(tla, cfg, &reordered, &MigrateOptions::default()).expect("replay");
+    assert_eq!(again.initial_state, outcome.initial_state);
+    assert_eq!(again.terminal_state, outcome.terminal_state);
+}
