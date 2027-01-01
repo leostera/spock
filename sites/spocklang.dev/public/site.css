@@ -2456,6 +2456,23 @@ body:not(.play) > main {
   color: var(--ink-muted);
 }
 
+.umatrix-section-head h3 {
+  margin: 0 0 4px;
+  font-family: var(--font-display);
+  font-size: clamp(15px, 1.6vw, 17px);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+#cold-cache {
+  margin-top: 26px;
+}
+
+#cold-cache + .umatrix-wrap {
+  max-width: 720px;
+}
+
 .umatrix-wrap {
   border: 1px solid var(--border);
   border-radius: 12px;

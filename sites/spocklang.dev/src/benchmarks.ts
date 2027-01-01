@@ -9,6 +9,7 @@ import type {
   NumericBenchRow,
   SeriesPlot,
 } from '../../../bench/matrix-schema.ts';
+import coldCacheJson from '../../../bench/results/2027-01-01-spock-cold-cache.json' with { type: 'json' };
 import exclusivesJson from '../../../bench/results/exclusives.json' with { type: 'json' };
 import matrixJson from '../../../bench/results/matrix.json' with { type: 'json' };
 import { pageBand, pageHead, pillBar } from './components.ts';
@@ -124,6 +125,52 @@ export const NUMERIC_ROWS: readonly NumericBenchRow[] = MATRIX.numericRows;
 
 const REPO_BLOB = 'https://github.com/leostera/spock/blob/main/';
 const EXCLUSIVES_REPRO_CMD = 'bun bench/exclusives/run.ts --spock ./target/release/spock';
+
+// Display names for the four featured cases, keyed as in bench/featured/cases.json
+// and bench/results/2027-01-01-spock-cold-cache.json.
+const COLD_CASE_LABELS: Readonly<Record<string, string>> = {
+  two_phase_9: 'TwoPhase 9 RMs',
+  tcommit_14: 'TCommit 14 RMs',
+  readers_writers_4: 'ReadersWriters 4 actors',
+  ewd426_7: 'EWD426 TokenRing 7 nodes',
+};
+
+/** The cold-start Spock times the v0.22 changelog promises on this page. */
+function renderColdCacheNote(): string {
+  const platforms = Object.entries(coldCacheJson.platforms);
+  const cases = Object.keys(platforms[0]?.[1].cold_s ?? {});
+  const header = platforms
+    .map(([, p]) => `<th class="is-num">${esc(p.label)} cold</th><th class="is-num">${esc(p.label)} warm</th>`)
+    .join('');
+  const rows = cases
+    .map((key) => {
+      const cells = platforms
+        .map(([, p]) => {
+          const cold = p.cold_s[key as keyof typeof p.cold_s];
+          const warm = p.warm_s[key as keyof typeof p.warm_s];
+          return `<td class="umatrix-col-num"><span class="umatrix-plain">${esc(fmtTime(cold))}</span></td>` +
+            `<td class="umatrix-col-num"><span class="umatrix-plain">${esc(fmtTime(warm))}</span></td>`;
+        })
+        .join('');
+      return `<tr><td class="umatrix-col-name"><span class="umatrix-name">${esc(COLD_CASE_LABELS[key] ?? key)}</span></td>${cells}</tr>`;
+    })
+    .join('');
+
+  return `<div class="umatrix-section-head" id="cold-cache">
+      <h3>Spock cold cache vs warm cache</h3>
+      <p>The model checker table above uses a warm compiled-kernel cache with the report store cleared per run.
+        A first-time user pays a cold start instead: a fresh cache directory per launch, no warmup, no <code>--no-cache</code>,
+        so the PTX or Metal kernel compiles and the report store is empty. Each host was gated on a 1-minute load average below 4.0;
+        the fastest of three cold samples is shown.
+        <a class="inline-link" href="${REPO_BLOB}bench/results/2027-01-01-spock-cold-cache.json">Raw cold timings</a></p>
+    </div>
+    <div class="umatrix-wrap">
+      <table class="umatrix-table">
+        <thead><tr><th>Model</th>${header}</tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>`;
+}
 
 function exclusiveSlug(id: string): string {
   return `exclusive-${id.replaceAll('_', '-')}`;
@@ -522,6 +569,7 @@ function renderCheckerMatrix(openSlug?: string): string {
         <tbody>${body}</tbody>
       </table>
     </div>
+    ${renderColdCacheNote()}
   </section>`;
 }
 

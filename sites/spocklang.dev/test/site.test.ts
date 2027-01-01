@@ -739,6 +739,27 @@ describe('spocklang.dev worker', () => {
     expect(js).toContain(`tab.closest('[role="tablist"]') === list`);
   });
 
+  test('the cold-cache table on /benchmarks agrees with its JSON source', async () => {
+    const details = await handle(new Request('https://spocklang.dev/benchmarks'))!.text();
+    const cold = JSON.parse(readFileSync(resolve(import.meta.dir, '../../../bench/results/2027-01-01-spock-cold-cache.json'), 'utf8')) as {
+      platforms: Record<string, { label: string; cold_s: Record<string, number>; warm_s: Record<string, number> }>;
+    };
+    const section = details.split('id="cold-cache"')[1]!.split('</table>')[0]!;
+    expect(section).toContain('Spock cold cache vs warm cache');
+    expect(section).toContain('2027-01-01-spock-cold-cache.json');
+    const fmt = (s: number): string => (s < 0.01 ? `${(s * 1000).toFixed(1)} ms` : s < 1 ? `${Math.round(s * 1000)} ms` : s < 10 ? `${s.toFixed(2)} s` : `${s.toFixed(1)} s`);
+    for (const [platformId, p] of Object.entries(cold.platforms)) {
+      expect(section).toContain(`${p.label} cold`);
+      expect(section).toContain(`${p.label} warm`);
+      for (const [key, secs] of Object.entries(p.cold_s)) {
+        expect(section).toContain(fmt(secs));
+        expect(p.warm_s[key]).toBeDefined();
+        expect(section).toContain(fmt(p.warm_s[key]!));
+      }
+      expect(platformId).toBeTruthy();
+    }
+  });
+
   test('only complete samples with matching generated and distinct counts can win', () => {
     const counts = { generated: 200, distinct: 90 };
     const time = (seconds: number[]) => verifiedTime({ ...counts, seconds }, counts);
