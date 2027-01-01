@@ -4,9 +4,7 @@
 
 use std::{mem, ptr, time::Duration};
 
-use super::super::{
-    BLOCK_THREADS, CuDevicePtr, CudaBuf, CudaCtx, CudaMod, checked_u32, compile_and_load,
-};
+use super::super::{BLOCK_THREADS, CuDevicePtr, CudaBuf, CudaCtx, CudaMod, PtxImage, checked_u32};
 use super::{Graph, PackedLiveness};
 use crate::{
     eval::PackedOutcome,
@@ -206,6 +204,7 @@ pub(super) fn compile_recording<'a>(
     ctx: &'a CudaCtx,
     recording: &str,
     budget: &mut Duration,
+    prepared: Option<(PtxImage, Duration)>,
 ) -> Result<(CudaMod<'a>, Pending), String> {
     let source = kernels::source()?;
     // Resolve the check's thread-local cache policy before spawning. The
@@ -221,7 +220,7 @@ pub(super) fn compile_recording<'a>(
                 super::compile_cuda_to_ptx(src, major, minor, deadline, cache, true)
             })
             .ok();
-        let (module, _, _, _) = compile_and_load(ctx, recording, budget)?;
+        let (module, _, _, _) = super::super::load_or_compile(ctx, recording, budget, prepared)?;
         // Both compilers share a wall-clock budget. Charge only the wait
         // beyond the recording compile, and fall back to serial on spawn failure.
         let wait = std::time::Instant::now();
@@ -239,8 +238,8 @@ pub(super) fn run(
     budget: &mut Duration,
     pending: Pending,
 ) -> Result<Option<PackedOutcome>, String> {
-    let (module, _, _, _) =
-        super::load_or_compile(ctx, &pending.source, budget, pending.image.transpose()?)?;
+    let image = pending.image.transpose()?.map(|image| (image, Duration::ZERO));
+    let (module, _, _, _) = super::load_or_compile(ctx, &pending.source, budget, image)?;
     check_graph(ctx, &module, live, graph)
 }
 

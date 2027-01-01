@@ -24,7 +24,7 @@ fn cuda_source_binds_shared_kernels_without_metal_attributes() {
 fn load(ctx: &CudaCtx) -> CudaMod<'_> {
     let _scope = crate::CacheScope::enter(None);
     let mut budget = Duration::from_secs(20);
-    compile_and_load(ctx, &kernels::source().unwrap(), &mut budget).unwrap().0
+    super::super::compile_and_load(ctx, &kernels::source().unwrap(), &mut budget).unwrap().0
 }
 
 fn accepting(

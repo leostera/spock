@@ -303,34 +303,20 @@ struct CudaCtx {
     modules: Option<RefCell<Vec<CachedModule>>>,
 }
 
-// The driver is process-wide. Contexts must still be created, used and
-// destroyed on the checking thread. Do not cache a transient driver error.
-static INITIALIZED: OnceLock<&'static CudaApi> = OnceLock::new();
-
-fn driver() -> Result<&'static CudaApi, String> {
-    check_process()?;
-    if let Some(api) = INITIALIZED.get() {
-        return Ok(api);
-    }
-    let api = CudaApi::load()?;
-    // SAFETY: cuInit(0) initializes the driver and is safe to call repeatedly.
-    api.check(unsafe { (api.cuInit)(0) }, "cuInit")?;
-    Ok(INITIALIZED.get_or_init(|| api))
+/// Driver and device attributes: everything a first `clang++` compile needs,
+/// without a CUDA context. `cuInit` is ~30 ms; `cuCtxCreate_v2` is ~170 ms.
+struct CudaDevice {
+    api: &'static CudaApi,
+    dev: CuDevice,
+    sm_major: i32,
+    sm_minor: i32,
+    sm_count: usize,
+    l2_bytes: usize,
+    total_mem: usize,
 }
 
-pub(crate) fn warm_up() {
-    if INITIALIZED.get().is_none() {
-        static STARTED: std::sync::Once = std::sync::Once::new();
-        STARTED.call_once(|| {
-            let _ = std::thread::Builder::new().name("spock-cuda-init".into()).spawn(|| {
-                let _ = driver();
-            });
-        });
-    }
-}
-
-impl CudaCtx {
-    fn new() -> Result<Self, String> {
+impl CudaDevice {
+    fn probe() -> Result<Self, String> {
         let api = driver()?;
         let mut dev: CuDevice = 0;
         // SAFETY: `dev` is a valid out-pointer.
@@ -372,19 +358,64 @@ impl CudaCtx {
         let mut total_mem = 0usize;
         // SAFETY: `total_mem` is a valid out-pointer for device `dev`.
         api.check(unsafe { (api.cuDeviceTotalMem_v2)(&mut total_mem, dev) }, "cuDeviceTotalMem")?;
-        let mut ctx: CuContext = ptr::null_mut();
-        // SAFETY: `ctx` receives a newly created per-thread CUDA context on `dev`.
-        api.check(unsafe { (api.cuCtxCreate_v2)(&mut ctx, 0, dev) }, "cuCtxCreate")?;
         Ok(Self {
             api,
-            ctx,
+            dev,
             sm_major,
             sm_minor,
             sm_count: sm_count.max(16) as usize,
             l2_bytes: l2_bytes.max(2 << 20) as usize,
             total_mem,
+        })
+    }
+
+    fn create(self) -> Result<CudaCtx, String> {
+        let mut ctx: CuContext = ptr::null_mut();
+        // SAFETY: `ctx` receives a newly created per-thread CUDA context on `self.dev`.
+        self.api
+            .check(unsafe { (self.api.cuCtxCreate_v2)(&mut ctx, 0, self.dev) }, "cuCtxCreate")?;
+        Ok(CudaCtx {
+            api: self.api,
+            ctx,
+            sm_major: self.sm_major,
+            sm_minor: self.sm_minor,
+            sm_count: self.sm_count,
+            l2_bytes: self.l2_bytes,
+            total_mem: self.total_mem,
             modules: None,
         })
+    }
+}
+
+// The driver is process-wide. Contexts must still be created, used and
+// destroyed on the checking thread. Do not cache a transient driver error.
+static INITIALIZED: OnceLock<&'static CudaApi> = OnceLock::new();
+
+fn driver() -> Result<&'static CudaApi, String> {
+    check_process()?;
+    if let Some(api) = INITIALIZED.get() {
+        return Ok(api);
+    }
+    let api = CudaApi::load()?;
+    // SAFETY: cuInit(0) initializes the driver and is safe to call repeatedly.
+    api.check(unsafe { (api.cuInit)(0) }, "cuInit")?;
+    Ok(INITIALIZED.get_or_init(|| api))
+}
+
+pub(crate) fn warm_up() {
+    if INITIALIZED.get().is_none() {
+        static STARTED: std::sync::Once = std::sync::Once::new();
+        STARTED.call_once(|| {
+            let _ = std::thread::Builder::new().name("spock-cuda-init".into()).spawn(|| {
+                let _ = driver();
+            });
+        });
+    }
+}
+
+impl CudaCtx {
+    fn new() -> Result<Self, String> {
+        CudaDevice::probe()?.create()
     }
 
     fn free_mem(&self) -> usize {
@@ -1112,20 +1143,22 @@ fn load_or_compile<'a>(
     ctx: &'a CudaCtx,
     src: &str,
     budget: &mut std::time::Duration,
-    prepared: Option<PtxImage>,
+    prepared: Option<(PtxImage, std::time::Duration)>,
 ) -> Result<(CudaMod<'a>, f64, f64, usize), String> {
     if budget.is_zero() {
         return Err(format!("CUDA JIT exceeded {COMPILE_DEADLINE_SECS}s compile budget"));
     }
     let start = Instant::now();
     let deadline = start + *budget;
+    let prior_clang = prepared.as_ref().map_or(std::time::Duration::ZERO, |(_, clang)| *clang);
     let (ptx, cache_path, from_cache) = match prepared {
-        Some(image) => image,
+        Some((image, _)) => image,
         None => {
             compile_cuda_to_ptx(src, ctx.sm_major, ctx.sm_minor, deadline, ptx_cache_dir(), true)?
         }
     };
-    let mut clang_dur = start.elapsed();
+    // A prepared image compiled before `start`, while the context was created.
+    let mut clang_dur = if prior_clang.is_zero() { start.elapsed() } else { prior_clang };
     if Instant::now() >= deadline {
         return Err(format!(
             "CUDA JIT exceeded {COMPILE_DEADLINE_SECS}s compile budget before ptxas"
@@ -1164,7 +1197,7 @@ fn load_or_compile<'a>(
     };
     // A failed load and a fresh compile share one deadline. Debit the
     // elapsed interval once, including the retry in the clang timing only.
-    let elapsed = start.elapsed();
+    let elapsed = start.elapsed() + prior_clang;
     *budget = budget.saturating_sub(elapsed);
     let clang_ms = clang_dur.as_secs_f64() * 1000.0;
     let ptxas_ms = elapsed.saturating_sub(clang_dur).as_secs_f64() * 1000.0;
@@ -1343,6 +1376,7 @@ pub fn run_cuda(
         &crate::Initial::Rows(init_packed.into()),
         init_generated,
         max_distinct,
+        None,
     )
 }
 
@@ -1354,12 +1388,23 @@ pub struct CudaSession {
 }
 
 impl CudaSession {
-    /// Initialize the driver and make the worker's context current.
+    /// Probe the driver and device. The context is created on the first check
+    /// (or by [`CudaSession::ensure_context`]), so its creation can overlap the
+    /// first `clang++` compile.
     pub fn new() -> Result<Self, String> {
-        let mut ctx = CudaCtx::new()?;
+        let device = CudaDevice::probe()?;
         check_process()?;
-        ctx.modules = Some(RefCell::default());
-        Ok(Self { context: CheckContext { ctx: Some(ctx), resident: true } })
+        Ok(Self { context: CheckContext { ctx: None, device: Some(device), resident: true } })
+    }
+
+    /// Create the worker's context now, without running a check.
+    pub fn ensure_context(&mut self) -> Result<(), String> {
+        if self.context.ctx.is_some() {
+            return Ok(());
+        }
+        let ctx = self.context.open()?;
+        self.context.ctx = Some(ctx);
+        Ok(())
     }
 
     /// Run a complete check with fresh buffers and search state.
@@ -1386,7 +1431,7 @@ impl CudaSession {
     /// Retire this worker after a failed dispatch or a process-wide fault.
     /// An ineligible model can return before dispatch and leave it healthy.
     pub fn healthy(&self) -> bool {
-        self.context.ctx.is_some() && check_process().is_ok()
+        (self.context.ctx.is_some() || self.context.device.is_some()) && check_process().is_ok()
     }
 }
 
@@ -1395,10 +1440,28 @@ impl CudaSession {
 #[derive(Default)]
 pub(super) struct CheckContext {
     ctx: Option<CudaCtx>,
+    // A resident worker's probed device, until its first context is created.
+    device: Option<CudaDevice>,
     resident: bool,
 }
 
 impl CheckContext {
+    /// Take the context, creating it on this thread when none is held yet.
+    fn open(&mut self) -> Result<CudaCtx, String> {
+        if let Some(ctx) = self.ctx.take() {
+            check_process()?;
+            return Ok(ctx);
+        }
+        if self.resident {
+            let device =
+                self.device.take().ok_or_else(|| "CUDA session is no longer usable".to_owned())?;
+            let mut ctx = device.create()?;
+            ctx.modules = Some(RefCell::default());
+            return Ok(ctx);
+        }
+        CudaCtx::new()
+    }
+
     pub(super) fn run(
         &mut self,
         prog: &PackedProgram,
@@ -1406,7 +1469,45 @@ impl CheckContext {
         init_generated: u64,
         max_distinct: Option<u64>,
     ) -> Result<(PackedOutcome, GpuStats), String> {
-        self.attempt(|ctx| run_cuda_init(ctx, prog, init_packed, init_generated, max_distinct))
+        if self.ctx.is_some() {
+            return self.attempt(|ctx| {
+                run_cuda_init(ctx, prog, init_packed, init_generated, max_distinct, None)
+            });
+        }
+        // The driver's first context costs ~170 ms and the first `clang++`
+        // compile ~240 ms; neither needs the other, so run them together.
+        let device = match self.device.take() {
+            Some(device) => device,
+            None if self.resident => return Err("CUDA session is no longer usable".into()),
+            None => CudaDevice::probe()?,
+        };
+        let source = first_module_source(prog)?;
+        let (major, minor) = (device.sm_major, device.sm_minor);
+        let cache = ptx_cache_dir();
+        let deadline = Instant::now() + std::time::Duration::from_secs(COMPILE_DEADLINE_SECS);
+        let (ctx, prepared) = std::thread::scope(|scope| {
+            let compile = std::thread::Builder::new()
+                .name("spock-cuda-ptx".into())
+                .spawn_scoped(scope, move || {
+                    let start = Instant::now();
+                    let image = compile_cuda_to_ptx(&source, major, minor, deadline, cache, true);
+                    (image, start.elapsed())
+                })
+                .ok();
+            let ctx = device.create();
+            let prepared = compile
+                .and_then(|handle| handle.join().ok())
+                .and_then(|(image, clang)| image.ok().map(|image| (image, clang)));
+            (ctx, prepared)
+        });
+        let mut ctx = ctx?;
+        if self.resident {
+            ctx.modules = Some(RefCell::default());
+        }
+        self.ctx = Some(ctx);
+        self.attempt(move |ctx| {
+            run_cuda_init(ctx, prog, init_packed, init_generated, max_distinct, prepared)
+        })
     }
 
     fn attempt(
@@ -1415,14 +1516,7 @@ impl CheckContext {
     ) -> Result<(PackedOutcome, GpuStats), String> {
         // Take ownership until the attempt completes. An error or panic
         // drops the context instead of handing it to the next request.
-        let ctx = match self.ctx.take() {
-            Some(ctx) => {
-                check_process()?;
-                ctx
-            }
-            None if self.resident => return Err("CUDA session is no longer usable".into()),
-            None => CudaCtx::new()?,
-        };
+        let ctx = self.open()?;
         if self.resident {
             let mut current = ptr::null_mut();
             // SAFETY: current is a valid out-pointer on the owning thread.
@@ -1478,6 +1572,46 @@ fn only_layout_retries_keep_the_cuda_context() {
 
 #[test]
 #[ignore = "requires an NVIDIA GPU"]
+fn first_check_overlaps_context_creation_with_compilation() {
+    use crate::GpuCheckResult;
+    use spock_engine::{Options, Outcome};
+
+    let source = "struct State { x: Int }
+        impl State {
+            action init() -> State { State { x: 0 } }
+            action next(self) -> State {
+                require self.x < 3;
+                Self { ..self, x: self.x + 1 }
+            }
+        }
+        model pass { init = State::init; next = State::next; deadlock = false; }";
+    let model = spock_types::load("overlap.spock", source, Some("pass"))
+        .unwrap_or_else(|d| panic!("{}", d.render("overlap.spock", source)));
+    let options = Options { workers: 1, coi: false, por: false, ..Options::default() };
+    let mut session = CudaSession::new().unwrap();
+    // The worker holds a probed device, not a context, until its first check.
+    assert!(session.context.ctx.is_none());
+    assert!(session.context.device.is_some());
+    let GpuCheckResult::Checked { report, stats, .. } =
+        session.check(&model, &options, None).unwrap()
+    else {
+        panic!("expected a CUDA check")
+    };
+    assert!(matches!(report.outcome, Outcome::Ok));
+    assert_eq!((report.distinct, report.generated), (4, 4));
+    assert!(stats.compile_ms > 0.0);
+    assert!(session.context.ctx.is_some());
+    // A later check reuses the same context and module cache.
+    let GpuCheckResult::Checked { stats: second, .. } =
+        session.check(&model, &options, None).unwrap()
+    else {
+        panic!("expected a CUDA check")
+    };
+    assert!(second.compile_ms <= stats.compile_ms);
+}
+
+#[test]
+#[ignore = "requires an NVIDIA GPU"]
 fn resident_checks_keep_only_the_context() {
     use crate::GpuCheckResult;
     use spock_engine::{Options, Outcome};
@@ -1501,6 +1635,7 @@ fn resident_checks_keep_only_the_context() {
     let fail = load("fail");
     let options = Options { workers: 1, coi: false, por: false, ..Options::default() };
     let mut session = CudaSession::new().unwrap();
+    session.ensure_context().unwrap();
     let original = session.context.ctx.as_ref().unwrap().ctx;
     let limited = Options { max_generated: Some(1), ..options };
     assert!(matches!(session.check(&pass, &limited, None).unwrap(), GpuCheckResult::Ineligible(_)));
@@ -1530,7 +1665,8 @@ fn resident_modules_match_exact_images_and_respect_cache_policy() {
             ".version 6.4\n.target sm_75\n.address_size 64\n.visible .entry probe{n}() {{ ret; }}\n"
         )
     };
-    let session = CudaSession::new().unwrap();
+    let mut session = CudaSession::new().unwrap();
+    session.ensure_context().unwrap();
     let ctx = session.context.ctx.as_ref().unwrap();
     let first = ctx.load_ptx(&image(0), true).unwrap();
     let hit = ctx.load_ptx(&image(0), true).unwrap();
@@ -1561,26 +1697,34 @@ fn failed_resident_dispatch_retires_the_session() {
     assert!(session.context.attempt(|_| panic!("must not recreate the context")).is_err());
 }
 
+/// The first module [`run_cuda_init`] compiles for `prog`.
+fn first_module_source(prog: &PackedProgram) -> Result<String, String> {
+    if prog.liveness.is_some() { live::recording_source(prog) } else { Ok(emit_cuda(prog)?) }
+}
+
 fn run_cuda_init(
     ctx: &CudaCtx,
     prog: &PackedProgram,
     init_packed: &crate::Initial<'_>,
     init_generated: u64,
     max_distinct: Option<u64>,
+    prepared: Option<(PtxImage, std::time::Duration)>,
 ) -> Result<(PackedOutcome, GpuStats), String> {
     let t_compile = Instant::now();
+    let prior_clang = prepared.as_ref().map_or(std::time::Duration::ZERO, |(_, clang)| *clang);
     // Cumulative compile-only budget across tiers (never counts BFS wall time: P2-AQ).
     let mut compile_budget = std::time::Duration::from_secs(COMPILE_DEADLINE_SECS);
     if prog.liveness.is_some() {
         if max_distinct.is_some() {
             return Err("max_distinct with liveness falls back to CPU".to_owned());
         }
-        return live::run(ctx, prog, init_packed, init_generated, &mut compile_budget);
+        return live::run(ctx, prog, init_packed, init_generated, &mut compile_budget, prepared);
     }
     let init_packed = init_packed.rows()?;
     let src = emit_cuda(prog)?;
-    let (module, clang_ms, ptxas_ms, ptx_len) = compile_and_load(ctx, &src, &mut compile_budget)?;
-    let compile_ms = t_compile.elapsed().as_secs_f64() * 1000.0;
+    let (module, clang_ms, ptxas_ms, ptx_len) =
+        load_or_compile(ctx, &src, &mut compile_budget, prepared)?;
+    let compile_ms = (t_compile.elapsed() + prior_clang).as_secs_f64() * 1000.0;
     if std::env::var_os("SPOCK_CUDA_DEBUG").is_some() {
         eprintln!(
             "[cuda_rt] clang={clang_ms:.1}ms ptxas={ptxas_ms:.1}ms ptx={}KB sm={}.{} SMs={} L2={}KB free={}MB",

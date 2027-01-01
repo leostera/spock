@@ -200,6 +200,8 @@ fn run(session: &mut CudaSession, line: &str) -> Result<Answer, String> {
     let Some(job) =
         serde_json::from_str::<Option<Check<Program>>>(line).map_err(|e| e.to_string())?
     else {
+        // `daemon start --gpu` asks for a worker with its context already current.
+        session.ensure_context()?;
         return Ok(Answer::Ready);
     };
     job.program.validate().map_err(|e| format!("invalid GPU program: {e:?}"))?;

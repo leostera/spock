@@ -106,12 +106,24 @@ fn rehash(
     Ok(())
 }
 
+/// The recording module [`run`] compiles first for `prog`.
+pub(super) fn recording_source(prog: &PackedProgram) -> Result<String, String> {
+    let live = prog.liveness.as_ref().ok_or("missing CUDA liveness plan")?;
+    let mut source = crate::cuda::emit_cuda_liveness(prog)?;
+    if live.defers_fairness() {
+        scc::append_fair(&mut source)?;
+        source = crate::msl::within_cap(source, crate::msl::CodegenTarget::Cuda)?;
+    }
+    Ok(source)
+}
+
 pub(super) fn run(
     ctx: &CudaCtx,
     prog: &PackedProgram,
     init: &crate::Initial<'_>,
     init_generated: u64,
     budget: &mut std::time::Duration,
+    prepared: Option<(PtxImage, std::time::Duration)>,
 ) -> Result<(PackedOutcome, GpuStats), String> {
     let live = prog.liveness.as_ref().ok_or("missing CUDA liveness plan")?;
     let w = prog.layout.words;
@@ -125,21 +137,18 @@ pub(super) fn run(
     if n_init >= 1 << 31 || w == 0 {
         return Err("invalid CUDA liveness initial state layout or count".to_owned());
     }
-    let compile_start = Instant::now();
-    let mut source = crate::cuda::emit_cuda_liveness(prog)?;
+    let prior_clang = prepared.as_ref().map_or(std::time::Duration::ZERO, |(_, clang)| *clang);
     let defer = live.defers_fairness();
-    if defer {
-        scc::append_fair(&mut source)?;
-        source = crate::msl::within_cap(source, crate::msl::CodegenTarget::Cuda)?;
-    }
-    let (module, pending_scc) = scc::compile_recording(ctx, &source, budget)?;
+    let compile_start = Instant::now();
+    let source = recording_source(prog)?;
+    let (module, pending_scc) = scc::compile_recording(ctx, &source, budget, prepared)?;
     let f_expand = module.func("live_expand")?;
     let f_claim = module.func("live_claim")?;
     let f_commit = module.func("live_commit")?;
     let f_rehash = module.func("live_rehash")?;
     let f_label = module.func("live_label")?;
     let mut stats = GpuStats {
-        compile_ms: compile_start.elapsed().as_secs_f64() * 1e3,
+        compile_ms: (compile_start.elapsed() + prior_clang).as_secs_f64() * 1e3,
         state_words: w,
         flat_actions: prog.actions.len(),
         max_tg_expand: BLOCK_THREADS as usize,
