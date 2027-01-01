@@ -109,3 +109,35 @@ fn matches_and_observes_end_only_after_gc_without_demanding_end_payload() {
         assert_eq!(graph.invariant_violations.get("State::tracekit_not_end"),Some(&3));
     }
 }
+
+#[test]
+fn replaces_only_the_reviewed_placeholder_and_keeps_other_unbounded_choose() {
+    // A different StreamEvent body is not the reviewed placeholder: installing
+    // rows must refuse it rather than silently overriding whatever it means.
+    let mut changed = parse_tla(&MODEL.replace("CHOOSE ev: TRUE", "CHOOSE ev \\in {1, 2}: TRUE")).unwrap();
+    let row = |n: i64| expr(ExprKind::RecordLit(vec![
+        ("amount".into(), expr(ExprKind::Int(n))),
+        ("e".into(), expr(ExprKind::Str("Amount".into()))),
+    ]));
+    assert_eq!(table::install_rows(&mut changed, vec![row(5)]), Err("not the TraceKit placeholder".into()));
+    let mut bounded_body = parse_tla(&MODEL.replace("CHOOSE ev: TRUE", "ev")).unwrap();
+    assert_eq!(table::install_rows(&mut bounded_body, vec![row(5)]), Err("not the TraceKit placeholder".into()));
+
+    // With the placeholder installed, any *other* unbounded CHOOSE still reaches
+    // the importer and is diagnosed; the binding never resolves it for the model.
+    let other = MODEL.replace("Safe == value < 10", "Safe == value < (CHOOSE y : y > 10)");
+    assert!(other != MODEL);
+    let mut m = parse_tla(&other).unwrap();
+    let mut cfg = crate::cfg::parse_cfg(CONFIG).unwrap();
+    let cursor = binding::instrument(&mut m, &mut cfg).unwrap();
+    assert_eq!(cursor, "pos");
+    crate::parse::inline_primed_arg_calls(&mut m, &cfg);
+    crate::action::prepare_spec(&mut m, &cfg).unwrap();
+    table::install_rows(&mut m, vec![row(5)]).unwrap();
+    let out = crate::emit::emit_configured(&m, &cfg, &MigrateOptions { optimize: false, keep_typeok: true, ..Default::default() });
+    assert!(
+        out.typecheck_errors.iter().any(|e| e == "cannot evaluate unbounded CHOOSE"),
+        "{:?}",
+        out.typecheck_errors
+    );
+}
