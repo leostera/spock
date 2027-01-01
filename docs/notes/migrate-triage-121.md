@@ -128,6 +128,15 @@ or compile.
 
 Class assignment is kept from the original 66-row triage table so counts are comparable.
 
+> Correction (1 January 2027): the exit-code column in this historical table is not a reliable
+> invalidity signal. An exact-ID join against `~/stla-diff-corpus/corpus.tsv` shows 18 of the 65
+> baseline nonmigrations (not 62) have TLC exit 75. Only the three Apalache `etest` rows
+> (etest4, etest9, etest10) are confirmed TLC-negative fixtures where TLC rejects the same spec;
+> the other 15 exit-75 rows (6 EtcdBinding, 4 RaftBinding, 2 HandshakeWithTypes, etest11,
+> etest6, MC_safety) are ordinary migration failures. TLC exited nonzero on those too, but
+> spock fails there on unsupported constructs or typing, and exit code alone proves nothing
+> about the spec's validity.
+
 | Class | Old rows | Now failing | Now migrating | First current error (one per row) |
 |---|---:|---:|---:|---|
 | `UNRESOLVED_EXPR` | 11 | 11 | 0 | `there's no function _unresolved_tla_expression` (plus `enumerating Nat`, recursive inliner, `no exact translation for …`) |
@@ -191,3 +200,29 @@ order fixes the error. The corrected membership tests lift a concrete node to
 - Unbounded domains used only in membership predicates need structural tests,
   not invented finite bounds. Recursive actions and record and variant inference
   remain open. No additional importer failures were found in the pinned layouts.
+
+## Combined original-layout verification — MoveRange (1 January 2027)
+
+The inference owner's corrected lookup-only narrowing landed on top of the emitter batch as
+`76da6bef` (patch-id identical to the QA-approved `105f6fe6`, migrate tree
+`58bf687ccdcd5c88474b0e04e05d6da452770fb5`). Independent QA result, `/tmp/qa-121/105f6fe6/`:
+
+- **1,274 / 1,336** migrate on pinned original layouts: 61 type failures, 1 missing Elastic
+  input, 1,272 emitted files completed `check --exact` (401 ok, 534 invariant, 324 deadlock,
+  13 other), same two dfinity/ic timeouts.
+- Newly recovered: `mongodb/mongo :: Sharding/MoveRange/MCMoveRange.tla :: MCMoveRange.cfg`
+  (id 704), **220,597 distinct states, depth 26** (527,042 generated), six invariants and four
+  assumptions pass, untruncated self-diff identical; counts match the TSV TLC reference.
+- No common count/depth/verdict regression; 18 changed successes freshly checked, 1,256
+  byte-identical outputs reused. 17 untruncated self-diffs identical; one capped comparison
+  (#1290) reviewed, both sides truncated at 200,000 states, no mismatch.
+- 24/24 focused probes passed in default and `--no-opt` modes, including the earlier
+  `CopyVar`/`InSet`/`BadCopy` regressions from the rejected generic-unify attempt.
+
+Installed on Studio from clean `origin/main` `76da6bef`: `spock 0.22.0`, SHA-256
+`054161b7382584d6ab3aeb093359233a5098cc511a9bbd5b1dc6bdbd01f17342`, 803 crate tests passed
+(1 ignored), strict Clippy clean. Installed-binary checks: SwarmKit 5,190 states depth 24 and
+self-diff identical, WorkerImpl ok, MoveRange ok, sentinel D0 ok.
+
+Remaining 62 failures: 61 type/migration errors across the classes above (RECORD_FIELD_TYPE is
+now 8 rows after MoveRange), plus the one missing Elastic input.
