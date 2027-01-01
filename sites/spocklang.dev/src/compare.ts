@@ -202,7 +202,7 @@ export function compareTlaPage(): string {
     <div class="container cmp-article">
       <h2 id="tla-engines">2. One language vs the TLA+ checker ecosystem</h2>
       <p>
-        Because TLA+ is a long-standing specification standard, several checkers now execute <code>.tla</code> files. Each makes a different tradeoff — and all of them inherit TLA+’s untyped semantics, meaning they must carry runtime value tags or restrict the language subset to compile fast.
+        Because TLA+ is a long-standing specification standard, several checkers now execute <code>.tla</code> files. Each makes a different tradeoff — and all of them inherit TLA+’s untyped semantics, meaning they must carry runtime value tags or restrict the language subset to compile fast. The times below are same-host (Apple M4 Pro, 12 workers); see <a class="inline-link" href="/benchmarks">the benchmarks page</a> for both hosts.
       </p>
       <div class="table-card bm-wrap">
         <table class="data-table">
@@ -219,7 +219,7 @@ export function compareTlaPage(): string {
               <th scope="row">TLC</th>
               <td>TLA+</td>
               <td>JVM explicit-state</td>
-              <td>The gold-standard reference oracle for 25+ years; full LTL + fairness; slow on multi-million-state models (38.1 s on TwoPhase 9 RMs) and uses lossy 64-bit fingerprints by default.</td>
+              <td>The gold-standard reference oracle for 25+ years; full LTL + fairness; slow on multi-million-state models (31.1 s on TwoPhase 9 RMs) and uses lossy 64-bit fingerprints by default.</td>
             </tr>
             <tr>
               <th scope="row">warpspec</th>
