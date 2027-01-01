@@ -481,7 +481,7 @@ const gpuNums = readJson<GpuNumbersJson>('gpu-numbers.json');
 
 // Homepage and checker table share the same validated results in featured/results.ts.
 
-// 2. 158 Real-Specs Arena (current Spock v0.18 vs ttla 0.12.0 — zero historical v0.17 rows)
+// 2. 158 Real-Specs Arena (Spock v0.18.0 vs ttla 0.12.2 — 157 of 158 models)
 const arenaAutoRatio = arena.totals_s.ttla_012_auto / arena.totals_s.spock_v018_exact_auto;
 const arena1wRatio = arena.totals_s.ttla_012_1w / arena.totals_s.spock_v018_exact_1w;
 const arenaMultiScale = arena.totals_s.spock_v018_exact_1w / arena.totals_s.spock_v018_exact_auto;
@@ -504,9 +504,9 @@ const arenaRows: ArenaRow[] = [
     slug: 'arena-158-auto',
     kind: 'arena',
     name: '158 Real-Specs Arena',
-    detail: 'All 158 tlaplus/Examples models',
-    states: '158 specs',
-    parity: '158/158 TLC',
+    detail: '157 of 158 tlaplus/Examples models',
+    states: '157 specs',
+    parity: '157/158 TLC',
     metric1: {
       headline: `#1 · ${fmtSpeedup(arenaAutoRatio)}`,
       before: `${arena.totals_s.ttla_012_auto.toFixed(2)} s`,
@@ -518,14 +518,14 @@ const arenaRows: ArenaRow[] = [
       after: `${arena.totals_s.spock_v018_exact_1w.toFixed(2)} s`,
     },
     summary:
-      'Complete 158-model TLA+ Leaderboard Real-Specs suite migrated via spock migrate and checked with --exact --no-cache (unreduced 1:1 TLC BFS counts, zero COI/POR). Spock v0.18 ranks #1 in both multi-core auto and single-worker modes against ttla 0.12.0.',
+      '157 of 158 TLA+ Leaderboard Real-Specs models migrated via spock migrate and checked with --exact --no-cache (unreduced 1:1 TLC BFS counts, zero COI/POR). Spock v0.18.0 ranks #1 in both multi-core auto and single-worker modes against ttla 0.12.2.',
     specPath: 'bench/results/v0.18-arena.json',
     specLabel: 'v0.18-arena.json',
     reproduceCmd: 'python3 redteam/migrate/leaderboard.py --spock target/release/spock --examples ~/tlaplus-examples',
     telemetry: {
       facts: [
-        { label: 'Corpus', value: '158 real specs · 0 timeouts' },
-        { label: 'TLC Parity', value: '158 / 158 exact', good: true },
+        { label: 'Corpus', value: '157 of 158 real specs · 0 timeouts' },
+        { label: 'TLC Parity', value: '157 / 158 exact', good: true },
         { label: 'Multi-core scaling', value: `${fmtSpeedup(arenaMultiScale)} (1w → 12w)`, good: true },
         { label: 'Mode', value: '--exact --no-cache' },
       ],
@@ -534,9 +534,9 @@ const arenaRows: ArenaRow[] = [
       bars: [
         { label: 'Spock 0.18 (default)', secs: arena.totals_s.spock_v018_default_auto, ours: true, ratioLabel: 'best' },
         { label: 'Spock 0.18 (auto)', secs: arena.totals_s.spock_v018_exact_auto, ours: true, ratioLabel: '#1 auto' },
-        { label: 'ttla 0.12.0 (auto)', secs: arena.totals_s.ttla_012_auto, ratioLabel: fmtSpeedup(arenaAutoRatio) },
+        { label: 'ttla 0.12.2 (auto)', secs: arena.totals_s.ttla_012_auto, ratioLabel: fmtSpeedup(arenaAutoRatio) },
         { label: 'Spock 0.18 (1w)', secs: arena.totals_s.spock_v018_exact_1w, ours: true, ratioLabel: '#1 1w' },
-        { label: 'ttla 0.12.0 (1w)', secs: arena.totals_s.ttla_012_1w, ratioLabel: fmtSpeedup(arena1wRatio) },
+        { label: 'ttla 0.12.2 (1w)', secs: arena.totals_s.ttla_012_1w, ratioLabel: fmtSpeedup(arena1wRatio) },
       ],
       memoryPlot: {
         title: 'Multi-core speedup curve (1w → 12w)',

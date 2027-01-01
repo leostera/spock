@@ -543,9 +543,9 @@
       "slug": "arena-158-auto",
       "kind": "arena",
       "name": "158 Real-Specs Arena",
-      "detail": "All 158 tlaplus/Examples models",
-      "states": "158 specs",
-      "parity": "158/158 TLC",
+      "detail": "157 of 158 tlaplus/Examples models",
+      "states": "157 specs",
+      "parity": "157/158 TLC",
       "metric1": {
         "headline": "#1 · 1.15×",
         "before": "22.21 s",
@@ -556,7 +556,7 @@
         "before": "85.52 s",
         "after": "85.16 s"
       },
-      "summary": "Complete 158-model TLA+ Leaderboard Real-Specs suite migrated via spock migrate and checked with --exact --no-cache (unreduced 1:1 TLC BFS counts, zero COI/POR). Spock v0.18 ranks #1 in both multi-core auto and single-worker modes against ttla 0.12.0.",
+      "summary": "157 of 158 TLA+ Leaderboard Real-Specs models migrated via spock migrate and checked with --exact --no-cache (unreduced 1:1 TLC BFS counts, zero COI/POR). Spock v0.18.0 ranks #1 in both multi-core auto and single-worker modes against ttla 0.12.2.",
       "specPath": "bench/results/v0.18-arena.json",
       "specLabel": "v0.18-arena.json",
       "reproduceCmd": "python3 redteam/migrate/leaderboard.py --spock target/release/spock --examples ~/tlaplus-examples",
@@ -564,11 +564,11 @@
         "facts": [
           {
             "label": "Corpus",
-            "value": "158 real specs · 0 timeouts"
+            "value": "157 of 158 real specs · 0 timeouts"
           },
           {
             "label": "TLC Parity",
-            "value": "158 / 158 exact",
+            "value": "157 / 158 exact",
             "good": true
           },
           {
@@ -597,7 +597,7 @@
             "ratioLabel": "#1 auto"
           },
           {
-            "label": "ttla 0.12.0 (auto)",
+            "label": "ttla 0.12.2 (auto)",
             "secs": 22.21,
             "ratioLabel": "1.15×"
           },
@@ -608,7 +608,7 @@
             "ratioLabel": "#1 1w"
           },
           {
-            "label": "ttla 0.12.0 (1w)",
+            "label": "ttla 0.12.2 (1w)",
             "secs": 85.52,
             "ratioLabel": "1.00×"
           }
