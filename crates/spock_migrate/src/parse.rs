@@ -1180,9 +1180,55 @@ fn expand_aliased_instances_rec(
         let sub = load_instance_module(&inst.module, loader, visited)?;
         let expanded =
             expand_single_instance(inst, &sub, &parent_consts, &parent_vars, &parent_defs, false)?;
-        alias_renames.extend(expanded.alias_renames);
+        // A module that EXTENDS a shared base re-exports definitions the parent
+        // already has, such as `unassigned == CHOOSE n : n \notin Node`. The same
+        // expression denotes the same value, so keep the parent's name rather
+        // than introducing a second sentinel.
+        let mut prefixed_to_orig: HashMap<String, String> = HashMap::new();
+        for ((_, orig), prefixed) in &expanded.alias_renames {
+            prefixed_to_orig.insert(prefixed.clone(), orig.clone());
+        }
+        let mut shared: HashMap<String, String> = HashMap::new();
+        let mut kept = Vec::new();
+        for d in expanded.defs {
+            let orig = prefixed_to_orig.get(&d.name);
+            if d.params.is_empty()
+                && !d.is_theorem
+                && !d.is_recursive
+                && let Some(orig) = orig
+                && merged.defs.iter().any(|p| {
+                    p.name == *orig
+                        && p.params.is_empty()
+                        && !p.is_theorem
+                        && !p.is_recursive
+                        && p.body == d.body
+                })
+            {
+                shared.insert(d.name.clone(), orig.clone());
+                continue;
+            }
+            kept.push(d);
+        }
+        alias_renames.extend(expanded.alias_renames.into_iter().map(|(key, target)| {
+            let target = shared.get(&target).cloned().unwrap_or(target);
+            (key, target)
+        }));
         param_inst_renames.extend(expanded.param_inst_renames);
-        added_defs.extend(expanded.defs);
+        if !shared.is_empty() {
+            let bindings: HashMap<String, Expr> = shared
+                .iter()
+                .map(|(prefixed, orig)| {
+                    (
+                        prefixed.clone(),
+                        Expr::new(ExprKind::Ident(orig.clone()), crate::ast::Span::default()),
+                    )
+                })
+                .collect();
+            for d in &mut kept {
+                d.body = crate::action::subst_expr(&d.body, &bindings);
+            }
+        }
+        added_defs.extend(kept);
     }
 
     let empty_expr_renames = HashMap::new();

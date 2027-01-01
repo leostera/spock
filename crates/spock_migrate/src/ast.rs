@@ -37,13 +37,13 @@ pub struct AssumeDecl {
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct OpParam {
     pub name: String,
     pub arity: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct OpDef {
     pub name: String,
     pub params: Vec<OpParam>,
@@ -77,7 +77,15 @@ impl Expr {
     }
 }
 
-#[derive(Clone, Debug)]
+/// Two expressions denote the same value when their shapes match; the
+/// source span is not part of the meaning.
+impl PartialEq for Expr {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum BoundPat {
     Ident(String),
     Tuple(Vec<String>),
@@ -92,7 +100,7 @@ impl BoundPat {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct QuantBound {
     pub pats: Vec<BoundPat>,
     pub domain: Expr,
@@ -159,19 +167,19 @@ pub enum InfixOp {
     Other(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ExceptStep {
     Index(Vec<Expr>),
     Field(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ExceptUpdate {
     pub path: Vec<ExceptStep>,
     pub value: Expr,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ExprKind {
     Bool(bool),
     Int(i64),
