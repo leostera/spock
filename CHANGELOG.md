@@ -101,6 +101,10 @@ real-world TLA+/Quint migration support.
   before the next guard, fell back on recursive payloads before packed layouts,
   and fixed trace logger/action/field merging plus malformed DST control
   replies.
+- **GPU default on tiny models**: with `gpu = true` in `spock.toml`, tiny
+  scalar `Float`/`Rational` models now stay on CPU under a bounded probe
+  instead of paying a Metal pipeline build (~74 ms → ~12 ms); explicit `--gpu`
+  still uses the GPU and large models are unchanged.
 - **Diff soundness**: scoped `spock_diff` docs so `NotIsomorphic` and
   `NotBisimilar` without a separate certificate are not described as certified;
   treated verifier failure as undecided and degraded post-violation runtime
