@@ -161,7 +161,7 @@ pub fn check(
     let cache = cache.map(std::path::absolute).transpose().map_err(|e| e.to_string())?;
     let job = Check { program, workers, max_distinct, coi, por, cache };
     let mut client = Client::connect_for_cuda()?;
-    let (pid, result) = match exchange(&mut client, Some(job)) {
+    let (pid, result) = match exchange(&mut client, Some(job.clone())) {
         Err(reason) => {
             // A daemon left over from another spock build refuses the check
             // and would make this one run without the resident worker. Stop
