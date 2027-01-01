@@ -318,8 +318,7 @@ fn run_case<'a>(
                 auto_symmetry: *auto_symmetry,
             };
             // A configured GPU is a preference. An explicit --gpu still exercises it.
-            let use_gpu = *gpu && !(*prefer_cpu_for_tiny && tiny_state_space(&loaded.program));
-            explicit(loaded, &options, cache, use_gpu.then_some(&config.cache))
+            explicit(loaded, &options, cache, *gpu, *prefer_cpu_for_tiny, &config.cache)
         }
     }
 }
@@ -337,7 +336,9 @@ fn explicit<'a>(
     loaded: Loaded,
     options: &Options,
     cache: impl FnOnce() -> Option<&'a spock_check::Session<'a>>,
-    gpu: Option<&CacheSettings>,
+    gpu: bool,
+    prefer_cpu_for_tiny: bool,
+    cache_settings: &CacheSettings,
 ) -> CaseRun {
     let mut notes = Vec::new();
     // Timed searches use this invocation's clock and are never stored. Every other
@@ -358,8 +359,14 @@ fn explicit<'a>(
             notes,
         };
     }
-    let gpu_report =
-        gpu.and_then(|settings| check_on_gpu(&loaded.program, options, settings, &mut notes));
+    // A configured GPU is a preference: a model small enough to finish on the CPU under a
+    // bounded probe never earns back the pipeline build a GPU launch pays. Decided only
+    // after a cache miss, so a cached answer never pays the probe.
+    let tiny = prefer_cpu_for_tiny
+        && (tiny_state_space(&loaded.program) || tiny_on_cpu(&loaded.program, options));
+    let gpu_report = (gpu && !tiny)
+        .then(|| check_on_gpu(&loaded.program, options, cache_settings, &mut notes))
+        .flatten();
     let (report, cached) = match gpu_report {
         Some(report) => {
             if let Some(session) = session {
@@ -392,6 +399,68 @@ fn gpu_label() -> &'static str {
     } else {
         "GPU"
     }
+}
+
+/// Distinct states a CPU probe may find before it hands the model to the GPU.
+const TINY_PROBE_BUDGET: u64 = 1024;
+
+/// Wall time a CPU probe may spend before it hands the model to the GPU. A model whose
+/// states are expensive to evaluate must not pay a long probe just to learn it is not tiny.
+const TINY_PROBE_SECONDS: u64 = 1;
+
+/// A GPU launch builds a pipeline (tens of ms) that a search of a few states never earns
+/// back. The static estimate only sizes `Bool` and `Range` fields, so a state of small
+/// scalars it cannot size (`f32`, `Rational`, bit vectors, atoms) is tried on the CPU under
+/// a bounded probe: if the whole search fits the budget, the GPU is not worth it.
+///
+/// The probe only chooses the path. The answer still comes from the normal check with the
+/// caller's own options, so counts and reductions stay what they would have been.
+fn tiny_on_cpu(program: &Program, options: &Options) -> bool {
+    if options.max_distinct.is_some()
+        || options.max_generated.is_some()
+        || options.max_duration.is_some()
+        || options.max_memory_bytes.is_some()
+        || !scalar_state_space(program)
+    {
+        return false;
+    }
+    let probe = Options {
+        workers: 1,
+        progress: false,
+        max_distinct: Some(TINY_PROBE_BUDGET),
+        max_generated: None,
+        max_duration: Some(Duration::from_secs(TINY_PROBE_SECONDS)),
+        max_memory_bytes: None,
+        coi: options.coi,
+        por: options.por,
+        auto_symmetry: options.auto_symmetry,
+    };
+    let report = spock_engine::check(program, &probe);
+    // Only a search that ran to completion says the model is tiny; either budget running out
+    // says nothing about its size.
+    !matches!(&report.outcome, spock_engine::Outcome::Error { message, .. }
+        if message.starts_with("stopped after ") || message.starts_with("time limit "))
+}
+
+/// Whether the state is only scalars, the models a bounded CPU probe can finish. Anything
+/// a map, sequence, set or struct can grow is left to the GPU path; unbounded integers are
+/// fine because the probe stops them at its budget.
+fn scalar_state_space(program: &Program) -> bool {
+    use spock_ir::{Type, TypeDefKind};
+    let TypeDefKind::Struct(fields) = &program.def(program.state).kind else { return false };
+    fields.iter().all(|field| match *program.ty(field.ty) {
+        Type::Bool
+        | Type::Int
+        | Type::Nat
+        | Type::Range { .. }
+        | Type::Float(_)
+        | Type::Rational
+        | Type::BitVec(_)
+        | Type::Char
+        | Type::String => true,
+        Type::Def(id) => matches!(program.def(id).kind, TypeDefKind::Atoms(_)),
+        _ => false,
+    })
 }
 
 /// Budget at most 256 possible states for the CPU. Unknown sizes stay on the
@@ -560,6 +629,37 @@ fn triage(
 mod tests {
     use super::*;
     use std::sync::Barrier;
+
+    #[test]
+    fn a_small_float_model_is_probed_on_cpu_and_a_growing_one_is_not() {
+        let tiny = "struct State { sum: f32, steps: Int }
+            impl State {
+                action init() -> State { State { sum: 0.0f32, steps: 0 } }
+                action next(self) -> State {
+                    require self.steps < 10;
+                    State { sum: self.sum + 0.1f32, steps: self.steps + 1 }
+                }
+            }
+            model m { init = State::init; next = State::next; deadlock = false; }";
+        let p = spock_types::load("tiny.spock", tiny, None).unwrap();
+        assert!(!tiny_state_space(&p), "the static budget cannot size f32");
+        assert!(scalar_state_space(&p));
+        assert!(tiny_on_cpu(&p, &Options::default()), "a 11-state float model must not build a GPU pipeline");
+
+        let growing = "struct State { xs: Seq<Int> }
+            impl State {
+                action init() -> State { State { xs: [] } }
+                action next(self) -> State { State { xs: self.xs.push(1) } }
+            }
+            model m { init = State::init; next = State::next; deadlock = false; }";
+        let g = spock_types::load("growing.spock", growing, None).unwrap();
+        assert!(!scalar_state_space(&g));
+        assert!(!tiny_on_cpu(&g, &Options::default()), "a growing sequence stays on the GPU path");
+
+        // Callers' own budgets keep the model on the path they chose.
+        let budgeted = Options { max_distinct: Some(5), ..Options::default() };
+        assert!(!tiny_on_cpu(&p, &budgeted));
+    }
 
     #[test]
     fn tiny_budget_counts_the_product_and_leaves_unknowns_on_the_gpu_path() {

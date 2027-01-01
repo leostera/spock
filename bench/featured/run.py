@@ -42,8 +42,10 @@ def prepare(work, key, tool):
         (work / file).write_text(source + "\n\n" + case["model"] + "\n")
         model = case["model"].split()[1]
         # Clear the report store so the check always executes, but keep the compiled-kernel
-        # cache (metal/ or cuda-ptx/) warm: --no-cache would discard both and pay JIT.
-        shutil.rmtree(CACHE_ROOT / "v1", ignore_errors=True)
+        # cache (metal/ or cuda-ptx/) warm: --no-cache would discard both and pay JIT. The
+        # binary digest lives in v1/builds, so only the v1/store file goes: dropping it re-hashes
+        # the 53 MB binary every launch.
+        (CACHE_ROOT / "v1" / "store").unlink(missing_ok=True)
         return ["spock", "check", file, "--model", model, "--workers", str(WORKERS), "--json"]
 
     if tool == "Quint":
