@@ -64,7 +64,7 @@ Next: `FIELD_DOMAIN` 7 (Mongo `Map<TxId,…>` vs `Map<Shard,…>` — one root c
 
 ## Follow-up sweep — 1 January 2027 (mac_studio, `f8222562`)
 
-Authoritative re-run of the full **1,336-row** corpus on the original layout after the `emit.rs`
+Historical re-run of the full **1,336-row** corpus with staged dependencies after the `emit.rs`
 option-sentinel / sum-variant / int-keyed-function work landed (commits `dc041530` → `f8222562`).
 
 - Binary: release build (`cargo build --release -p spock-cli`) from a clean checkout of
@@ -74,20 +74,19 @@ option-sentinel / sum-variant / int-keyed-function work landed (commits `dc04153
   `<bin> check --exact --workers 1 --no-cache <tmp>/migrated.spock` (120 s limit) on the emitted
   output. Raw records: `/tmp/sweep-f8222562.jsonl` (1,336 JSONL lines).
 - Result: **1,271 / 1,336 migrate** (was 1,270 at `45f44eed7`), **65 failures** (was 66).
-- Re-run on `b4e5d9b0` (the current `origin/main` tip, which only reformats `spread_struct` and
-  embeds `dst_wasm` in `spock-cli`): identical outcomes on all 1,336 rows
+- Re-run on `b4e5d9b0`: identical outcomes on all 1,336 rows
   (`/tmp/sweep-b4e5d9b0.jsonl`, zero differences vs `/tmp/sweep-f8222562.jsonl`).
 
 | Result | `45f44eed7` | `f8222562` |
 | --- | ---: | ---: |
 | Migration succeeded | 1,270 | 1,271 |
 | Migration failed | 66 | 65 |
-| Root module missing | 1 | 1 |
-| Emitted file `check --exact` clean / terminating | — | 1,269 (2 time out at 120 s, see below) |
+| Of those failures: root module missing | 1 | 1 |
+| Emitted file `check --exact` produced counts | — | 1,269 (2 time out at 120 s, see below) |
 
-`spock check --exact` on the 1,271 emitted models: 1,269 reach a verdict (`ok` 397, invariant
-violation 534, deadlock 324, other property violation 14 — the same verdict mix TLC records for
-those configurations), 2 hit the 120 s check limit (`dfinity/ic` `Abstract_Combined_SM`
+`spock check --exact` on the 1,271 emitted models: 1,269 produced state counts (`ok` 397, invariant
+violation 534, deadlock 324, other errors 14 including a successor evaluation error in WorkerImpl);
+2 hit the 120 s check limit (`dfinity/ic` `Abstract_Combined_SM`
 `Optimization_Correctness.cfg` and `Optimized_Abstract_Combined_SM_Safety.cfg`, which are
 large-state configurations and are not migration failures). No emitted model fails to typecheck
 or compile.
@@ -148,18 +147,47 @@ Class assignment is kept from the original 66-row triage table so counts are com
 | `MISSING_MODULE` | 1 | 1 | 0 | module file absent (elastic; genuine blocker) |
 | **Total** | **66** | **65** | **1** | |
 
-Where the remaining work sits:
+## Combined original-layout verification — 1 January 2027
 
-- `emit.rs` (this worker's area, still fixable without `infer.rs`): `expected UnionVal2, found
-  Int` and `expected Option<Node>, found Node` (SwarmKit, 2 rows share 3 errors); `expected
-  KEYS, found String` / `expected String, found VALUES` (venice, 1 row); `State::orchestrator is
-  an action` (SwarmKit); the `_unresolved_tla_expression` and unbounded-`Nat` /
-  recursive-inliner / TLC-builtin tails in `UNRESOLVED_EXPR`.
-- `infer.rs` / `configured_records.rs` (FIELD_DOMAIN worker `f029c5a0`): `FIELD_DOMAIN` (7 rows,
-  one root cause), `RECORD_FIELD_TYPE` (9 rows), `ENUM_STRING` (5 rows), `UNION_TAG` (6 rows,
-  Atom-vs-Struct unify + duplicate struct dedup), `OPTION_SENTINEL` residuals (`votes:
-  Map<Terms, Rec4>` key type vs `Acceptors`; phase model-value collapse), `TUPLE_ATOM`,
-  `INIT_PLACEHOLDER`/`MISSING_STRUCT`/`PARSE_SYNTAX` residuals (all now in `infer.rs`-shaped
-  record/message typing: `expected Server, found String`, `expected Msg, found Rec5`,
-  `PrepareMsgType has no field commit`).
-- Not spock bugs: `TLC_ERROR_TEST` 3 rows, `MISSING_MODULE` 1 row.
+The independent run of the corrected emitter and inference changes (QA tree `62ca2160`)
+migrated **1,273 of 1,336** rows. It used pinned repository layouts without copying
+CommunityModules beside the specs. Of the 63 remaining failures, 62 failed migration
+and one was missing its source files. No previously migrating row was lost.
+
+| Newly migrating or corrected model | Exact distinct states | Depth | Source vs output (`spock diff`) |
+|---|---:|---:|---|
+| moby/swarmkit · SwarmKit | 5,190 | 24 | identical |
+| github/gh-aw · UnifiedAgentSession | 2,280 | 11 | identical |
+| moby/swarmkit · WorkerImpl | 1,490 | 27 | identical |
+
+WorkerImpl already migrated but previously stopped at 12 states: a guard read an
+unassigned node before testing whether the transition applied. Preserving guard
+order fixes the error. The corrected membership tests lift a concrete node to
+`Some(node)` rather than forcing a value out of every absent node in a set.
+
+- Of the historical failure classes above, `OPTION_SENTINEL` fell from 7 to 6 and
+  `ENUM_STRING` from 5 to 4. All other class counts are unchanged. All six
+  EtcdBinding rows still fail migration; they are not counted as checked.
+- 1,271 emitted files returned state counts: 400 OK, 534 invariant violations,
+  324 deadlocks and 13 other errors. The same two dfinity/ic checks timed out.
+  These are check outcomes, not a claim that every model satisfies its properties.
+- Of 192 changed successful translations, 97 comparisons were identical and 95
+  returned `unknown` with both sides truncated at 200,000 states. No count or
+  verdict mismatch was observed. Capped comparisons are not proofs of equivalence.
+  The verifier reused check and diff evidence for byte-identical output. Studio
+  artifacts: `/tmp/qa-121/62ca2160/{report,delta}.jsonl`.
+
+### Blockers and open work
+
+- At elastic/elasticsearch-formal-models commit `9e62f90637cae0e608748bb54d5149898be6b281`,
+  neither `Storage/tla/Storage.toolbox/model/MC.tla` nor the matching `MC.cfg` exists.
+  Substituting `Storage.tla` would not check the requested configuration.
+- The Apalache negative tests remain failures, not successes. A nonzero reference
+  exit alone does not establish that a model is invalid.
+- Venice's `MaxDiameter` depends on `TLCGet("level")`. The CCF trace also needs
+  external data and TLC registers. Dropping the constraint or inventing register
+  values changes the model. Likewise, deterministic sampling cannot replace
+  `RandomSubset` in sharding_plugin.
+- Unbounded domains used only in membership predicates need structural tests,
+  not invented finite bounds. Recursive actions, record and variant inference,
+  and sibling-module resolution remain separate work.
