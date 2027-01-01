@@ -13,6 +13,7 @@ mod membership;
 pub mod observe;
 pub mod parse;
 pub mod quint;
+pub mod sampled_init;
 pub mod tracekit;
 
 use std::path::Path;

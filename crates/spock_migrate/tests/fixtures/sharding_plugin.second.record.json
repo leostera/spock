@@ -1,0 +1,466 @@
+{
+  "version": 1,
+  "source_sha256": "661bf25bf816f22c117c949ed7a559aa2a8e32c1803c1ab881a18175971b0bf2",
+  "config_sha256": "85bf917a0bf41106f563c373fe83bf2f7513175298f0634931a28e040aa54ab1",
+  "init": "Init",
+  "next": "Next",
+  "site": {
+    "init": "Init",
+    "variable": "queue_clients",
+    "line": 41,
+    "column": 24
+  },
+  "cardinality": 3,
+  "domain": [
+    {
+      "kind": "atom",
+      "value": "c1"
+    },
+    {
+      "kind": "atom",
+      "value": "c2"
+    },
+    {
+      "kind": "atom",
+      "value": "c3"
+    },
+    {
+      "kind": "atom",
+      "value": "c4"
+    },
+    {
+      "kind": "atom",
+      "value": "c5"
+    },
+    {
+      "kind": "atom",
+      "value": "c6"
+    },
+    {
+      "kind": "atom",
+      "value": "c7"
+    },
+    {
+      "kind": "atom",
+      "value": "c8"
+    },
+    {
+      "kind": "atom",
+      "value": "c9"
+    },
+    {
+      "kind": "atom",
+      "value": "c10"
+    }
+  ],
+  "draw": [
+    {
+      "kind": "atom",
+      "value": "c1"
+    },
+    {
+      "kind": "atom",
+      "value": "c2"
+    },
+    {
+      "kind": "atom",
+      "value": "c3"
+    }
+  ],
+  "schedule": [
+    {
+      "action": "Connect",
+      "args": [],
+      "state": {
+        "connection": [
+          [
+            "n1",
+            [
+              "c8"
+            ]
+          ],
+          [
+            "n2",
+            []
+          ],
+          [
+            "n3",
+            []
+          ]
+        ],
+        "nlb_curr_node": 2,
+        "nlb_sequence": [
+          "n1",
+          "n2",
+          "n3"
+        ],
+        "queue_clients": [
+          "c1",
+          "c2",
+          "c3"
+        ]
+      }
+    },
+    {
+      "action": "Connect",
+      "args": [],
+      "state": {
+        "connection": [
+          [
+            "n1",
+            [
+              "c8"
+            ]
+          ],
+          [
+            "n2",
+            [
+              "c5"
+            ]
+          ],
+          [
+            "n3",
+            []
+          ]
+        ],
+        "nlb_curr_node": 3,
+        "nlb_sequence": [
+          "n1",
+          "n2",
+          "n3"
+        ],
+        "queue_clients": [
+          "c1",
+          "c2",
+          "c3"
+        ]
+      }
+    },
+    {
+      "action": "Connect",
+      "args": [],
+      "state": {
+        "connection": [
+          [
+            "n1",
+            [
+              "c8"
+            ]
+          ],
+          [
+            "n2",
+            [
+              "c5"
+            ]
+          ],
+          [
+            "n3",
+            [
+              "c10"
+            ]
+          ]
+        ],
+        "nlb_curr_node": 1,
+        "nlb_sequence": [
+          "n1",
+          "n2",
+          "n3"
+        ],
+        "queue_clients": [
+          "c1",
+          "c2",
+          "c3"
+        ]
+      }
+    },
+    {
+      "action": "Connect",
+      "args": [],
+      "state": {
+        "connection": [
+          [
+            "n1",
+            [
+              "c6",
+              "c8"
+            ]
+          ],
+          [
+            "n2",
+            [
+              "c5"
+            ]
+          ],
+          [
+            "n3",
+            [
+              "c10"
+            ]
+          ]
+        ],
+        "nlb_curr_node": 2,
+        "nlb_sequence": [
+          "n1",
+          "n2",
+          "n3"
+        ],
+        "queue_clients": [
+          "c1",
+          "c2",
+          "c3"
+        ]
+      }
+    },
+    {
+      "action": "Connect",
+      "args": [],
+      "state": {
+        "connection": [
+          [
+            "n1",
+            [
+              "c6",
+              "c8"
+            ]
+          ],
+          [
+            "n2",
+            [
+              "c5",
+              "c7"
+            ]
+          ],
+          [
+            "n3",
+            [
+              "c10"
+            ]
+          ]
+        ],
+        "nlb_curr_node": 3,
+        "nlb_sequence": [
+          "n1",
+          "n2",
+          "n3"
+        ],
+        "queue_clients": [
+          "c1",
+          "c2",
+          "c3"
+        ]
+      }
+    },
+    {
+      "action": "Connect",
+      "args": [],
+      "state": {
+        "connection": [
+          [
+            "n1",
+            [
+              "c6",
+              "c8"
+            ]
+          ],
+          [
+            "n2",
+            [
+              "c5",
+              "c7"
+            ]
+          ],
+          [
+            "n3",
+            [
+              "c2",
+              "c10"
+            ]
+          ]
+        ],
+        "nlb_curr_node": 1,
+        "nlb_sequence": [
+          "n1",
+          "n2",
+          "n3"
+        ],
+        "queue_clients": [
+          "c1",
+          "c2",
+          "c3"
+        ]
+      }
+    },
+    {
+      "action": "Connect",
+      "args": [],
+      "state": {
+        "connection": [
+          [
+            "n1",
+            [
+              "c3",
+              "c6",
+              "c8"
+            ]
+          ],
+          [
+            "n2",
+            [
+              "c5",
+              "c7"
+            ]
+          ],
+          [
+            "n3",
+            [
+              "c2",
+              "c10"
+            ]
+          ]
+        ],
+        "nlb_curr_node": 2,
+        "nlb_sequence": [
+          "n1",
+          "n2",
+          "n3"
+        ],
+        "queue_clients": [
+          "c1",
+          "c2",
+          "c3"
+        ]
+      }
+    },
+    {
+      "action": "Connect",
+      "args": [],
+      "state": {
+        "connection": [
+          [
+            "n1",
+            [
+              "c3",
+              "c6",
+              "c8"
+            ]
+          ],
+          [
+            "n2",
+            [
+              "c4",
+              "c5",
+              "c7"
+            ]
+          ],
+          [
+            "n3",
+            [
+              "c2",
+              "c10"
+            ]
+          ]
+        ],
+        "nlb_curr_node": 3,
+        "nlb_sequence": [
+          "n1",
+          "n2",
+          "n3"
+        ],
+        "queue_clients": [
+          "c1",
+          "c2",
+          "c3"
+        ]
+      }
+    },
+    {
+      "action": "Connect",
+      "args": [],
+      "state": {
+        "connection": [
+          [
+            "n1",
+            [
+              "c3",
+              "c6",
+              "c8"
+            ]
+          ],
+          [
+            "n2",
+            [
+              "c4",
+              "c5",
+              "c7"
+            ]
+          ],
+          [
+            "n3",
+            [
+              "c1",
+              "c2",
+              "c10"
+            ]
+          ]
+        ],
+        "nlb_curr_node": 1,
+        "nlb_sequence": [
+          "n1",
+          "n2",
+          "n3"
+        ],
+        "queue_clients": [
+          "c1",
+          "c2",
+          "c3"
+        ]
+      }
+    },
+    {
+      "action": "Connect",
+      "args": [],
+      "state": {
+        "connection": [
+          [
+            "n1",
+            [
+              "c3",
+              "c6",
+              "c8",
+              "c9"
+            ]
+          ],
+          [
+            "n2",
+            [
+              "c4",
+              "c5",
+              "c7"
+            ]
+          ],
+          [
+            "n3",
+            [
+              "c1",
+              "c2",
+              "c10"
+            ]
+          ]
+        ],
+        "nlb_curr_node": 2,
+        "nlb_sequence": [
+          "n1",
+          "n2",
+          "n3"
+        ],
+        "queue_clients": [
+          "c1",
+          "c2",
+          "c3"
+        ]
+      }
+    }
+  ],
+  "terminal_deadlock": true,
+  "observations": null
+}
