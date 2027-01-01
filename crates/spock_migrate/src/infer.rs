@@ -595,6 +595,7 @@ impl TypeEnv {
 }
 
 /// Union-find type solver.
+#[derive(Clone)]
 struct Solver {
     /// Only widen heterogeneous record slots on the configured-layout retry.
     join_fields: bool,
@@ -1565,6 +1566,60 @@ fn infer_layout(
     // several passes after the pass-1 reset. Keep the ordinary bound when
     // there are no widened sums to propagate.
     let mut inferred_tags = HashSet::new();
+    // `Init` states each state variable's concrete shape (`mlog = [n \in
+    // Node |-> <<>>]`). Probe it first in a sandboxed copy so a helper that
+    // indexes the same map with a different atom (`mtxnSnapshots[tid]` in a
+    // conflict check) cannot fix the domain to the wrong set before `Init`
+    // anchors it. Only the key domains are kept; the value shapes and record
+    // numbering are left to the ordinary pass order.
+    let mut anchored_keys: Vec<(String, Ty)> = Vec::new();
+    if let Some(init) = cfg.init.as_deref() {
+        let mut names = HashSet::new();
+        names.insert(init.to_string());
+        let mut pending = vec![init.to_string()];
+        while let Some(name) = pending.pop() {
+            if let Some(def) = defs_by_name.get(&name) {
+                let mut deps = HashSet::new();
+                crate::action::free_idents(&def.body, &mut deps);
+                pending.extend(deps.into_iter().filter(|dep| names.insert(dep.clone())));
+            }
+        }
+        let mut probe_env = env.clone();
+        let mut probe_solver = solver.clone();
+        probe_solver.pass = 0;
+        for def in &module.defs {
+            if !names.contains(&def.name)
+                || probe_env.set_def_types.contains_key(&def.name)
+                || probe_env.sentinels.contains_key(&def.name)
+                || is_type_invariant_name(&def.name)
+            {
+                continue;
+            }
+            let (params, _) = op_raw_sigs[&def.name].clone();
+            let mut locals: HashMap<String, Ty> = params.iter().cloned().collect();
+            let _ = infer_expr(
+                &def.body,
+                &mut locals,
+                &defs_by_name,
+                &op_raw_sigs,
+                &var_set,
+                &mut probe_env,
+                &mut probe_solver,
+            );
+        }
+        for v in &module.variables {
+            let Some(probe_ty) = probe_env.vars.get(v) else { continue };
+            let Ty::Map(key, _) = probe_solver.resolve(probe_ty) else { continue };
+            let key = probe_solver.resolve(&key);
+            if matches!(key, Ty::Var(_) | Ty::Unknown(_) | Ty::Int | Ty::Nat | Ty::Range { .. }) {
+                continue;
+            }
+            let Some(real) = env.vars.get(v).cloned() else { continue };
+            let fresh_value = solver.fresh();
+            solver.unify(&real, &Ty::Map(Box::new(key.clone()), Box::new(fresh_value)));
+            anchored_keys.push((v.clone(), key));
+        }
+    }
     for pass in 0..8 {
         if pass >= 5 && solver.field_supersets.is_empty() {
             break;
@@ -1767,6 +1822,13 @@ fn infer_layout(
                         def.params.iter().map(|p| (p.name.clone(), solver.fresh())).collect();
                     let ret = solver.fresh();
                     op_raw_sigs.insert(def.name.clone(), (params, ret));
+                }
+            }
+            // Re-assert the key domains `Init` supplied before the reset.
+            for (v, key) in &anchored_keys {
+                if let Some(real) = env.vars.get(v).cloned() {
+                    let fresh_value = solver.fresh();
+                    solver.unify(&real, &Ty::Map(Box::new(key.clone()), Box::new(fresh_value)));
                 }
             }
         }
