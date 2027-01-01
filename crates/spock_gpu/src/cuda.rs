@@ -155,18 +155,21 @@ __device__ static inline uint warp_broadcast_first(uint v) {
 
 "#;
 
-/// Emits complete primary CUDA C++ source for `prog` (direct + rehash kernels only;
-/// partitioned scatter/insert kernels are emitted lazily when the table exceeds L2).
+/// Emits complete CUDA C++ source for `prog`: direct, rehash and the partitioned
+/// scatter/insert kernels (used once the table exceeds L2). They share one module so
+/// clang compiles the model's actions once.
 pub fn emit_cuda(prog: &PackedProgram) -> Result<String, SourceTooLarge> {
     let loop_switch = prog.layout.total_bits <= 63 || prog.actions.len() > 24;
     let mut s = emit_body(prog, CodegenTarget::Cuda, loop_switch)?;
     if prog.layout.total_bits <= 52 {
         s.push_str(CUDA_QUOT32_COMMON);
         s.push_str(CUDA_QUOT32_DIRECT);
+        s.push_str(CUDA_QUOT32_SCATTER);
         s.push_str(CUDA_QUOT32_AUX);
     } else if prog.layout.total_bits <= 63 {
         s.push_str(CUDA_INLINE63_COMMON);
         s.push_str(CUDA_INLINE63_DIRECT);
+        s.push_str(CUDA_INLINE63_SCATTER);
         s.push_str(CUDA_INLINE63_AUX);
     } else {
         s.push_str(CUDA_SLAB_KERNELS);
@@ -183,27 +186,11 @@ pub fn emit_cuda_liveness(prog: &PackedProgram) -> Result<String, SourceTooLarge
     within_cap(s, CodegenTarget::Cuda)
 }
 
-/// Emits lazy L2-resident partitioned QUOT32 scatter + insert kernels.
-pub fn emit_cuda_quot32_scatter(prog: &PackedProgram) -> Result<String, SourceTooLarge> {
-    let mut s = emit_body(prog, CodegenTarget::Cuda, false)?;
-    s.push_str(CUDA_QUOT32_COMMON);
-    s.push_str(CUDA_QUOT32_SCATTER);
-    within_cap(s, CodegenTarget::Cuda)
-}
-
 /// Emits INLINE63 explicitly (rare fallback if QUOT32 overflows probe distance).
 pub fn emit_cuda_inline63(prog: &PackedProgram) -> Result<String, SourceTooLarge> {
     let mut tmp = prog.clone();
     tmp.layout.total_bits = 53;
     emit_cuda(&tmp)
-}
-
-/// Emits lazy L2-resident partitioned INLINE63 scatter + insert kernels (native 64-bit CAS).
-pub fn emit_cuda_inline63_scatter(prog: &PackedProgram) -> Result<String, SourceTooLarge> {
-    let mut s = emit_body(prog, CodegenTarget::Cuda, false)?;
-    s.push_str(CUDA_INLINE63_COMMON);
-    s.push_str(CUDA_INLINE63_SCATTER);
-    within_cap(s, CodegenTarget::Cuda)
 }
 
 /// Emits two-phase exact SLAB kernels explicitly (rare fallback if QUOT32 & INLINE63 overflow).

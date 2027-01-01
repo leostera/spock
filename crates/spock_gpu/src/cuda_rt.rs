@@ -28,10 +28,7 @@ use std::{
 
 use crate::{
     GpuStats,
-    cuda::{
-        emit_cuda, emit_cuda_inline63, emit_cuda_inline63_scatter, emit_cuda_quot32_scatter,
-        emit_cuda_slab,
-    },
+    cuda::{emit_cuda, emit_cuda_inline63, emit_cuda_slab},
     eval::PackedOutcome,
     lower::PackedProgram,
 };
@@ -1664,8 +1661,7 @@ fn run_quot32(
 
     let f_step = module.func("expand_and_insert")?;
     let f_rehash = module.func("rehash_table")?;
-    let mut scatter_mod: Option<(CudaMod<'_>, CuFunction, CuFunction)> = None;
-    let mut lazy_compile_ms = 0.0;
+    let mut scatter_funcs: Option<(CuFunction, CuFunction)> = None;
 
     let t_bfs = Instant::now();
     let w = prog.layout.words;
@@ -1783,8 +1779,6 @@ fn run_quot32(
                 return Ok(None);
             }
             if let Some(out) = decode_fault(prog, st, depth) {
-                stats.compile_ms += lazy_compile_ms;
-                stats.bfs_ms = (t_bfs.elapsed().as_secs_f64() * 1000.0 - lazy_compile_ms).max(0.0);
                 stats.table_cap = table_cap;
                 return Ok(Some((out, stats)));
             }
@@ -1936,24 +1930,18 @@ fn run_quot32(
                 return Ok(None);
             }
             if let Some(out) = decode_fault(prog, st, depth) {
-                stats.compile_ms += lazy_compile_ms;
-                stats.bfs_ms = (t_bfs.elapsed().as_secs_f64() * 1000.0 - lazy_compile_ms).max(0.0);
                 stats.table_cap = table_cap;
                 return Ok(Some((out, stats)));
             }
             let lg = (u64::from(st.gen_hi) << 32) | u64::from(st.gen_lo);
             (lg, st.next_count as usize)
         } else {
-            let (_, f_scatter, f_insert) = match scatter_mod {
-                Some(ref loaded) => loaded,
+            let (f_scatter, f_insert) = match scatter_funcs {
+                Some(loaded) => loaded,
                 None => {
-                    let ts = Instant::now();
-                    let src_sc = emit_cuda_quot32_scatter(prog)?;
-                    let (m, _, _, _) = compile_and_load(ctx, &src_sc, compile_budget)?;
-                    let fs = m.func("expand_scatter")?;
-                    let fi = m.func("insert_partitions")?;
-                    lazy_compile_ms += ts.elapsed().as_secs_f64() * 1000.0;
-                    &*scatter_mod.insert((m, fs, fi))
+                    let fs = module.func("expand_scatter")?;
+                    let fi = module.func("insert_partitions")?;
+                    *scatter_funcs.insert((fs, fi))
                 }
             };
             if scatter_buf.is_none() {
@@ -2023,9 +2011,6 @@ fn run_quot32(
                         continue;
                     }
                     if let Some(out) = decode_fault(prog, st, depth) {
-                        stats.compile_ms += lazy_compile_ms;
-                        stats.bfs_ms =
-                            (t_bfs.elapsed().as_secs_f64() * 1000.0 - lazy_compile_ms).max(0.0);
                         stats.table_cap = table_cap;
                         return Ok(Some((out, stats)));
                     }
@@ -2093,9 +2078,6 @@ fn run_quot32(
                     return Ok(None);
                 }
                 if let Some(out) = decode_fault(prog, st, depth) {
-                    stats.compile_ms += lazy_compile_ms;
-                    stats.bfs_ms =
-                        (t_bfs.elapsed().as_secs_f64() * 1000.0 - lazy_compile_ms).max(0.0);
                     stats.table_cap = table_cap;
                     return Ok(Some((out, stats)));
                 }
@@ -2121,8 +2103,6 @@ fn run_quot32(
         if let Some(max) = max_distinct
             && seen_count as u64 > max
         {
-            stats.compile_ms += lazy_compile_ms;
-            stats.bfs_ms = (t_bfs.elapsed().as_secs_f64() * 1000.0 - lazy_compile_ms).max(0.0);
             stats.table_cap = table_cap;
             return Ok(Some((
                 PackedOutcome::MaxDistinctExceeded {
@@ -2137,8 +2117,6 @@ fn run_quot32(
         frontier_len = next_count;
     }
 
-    stats.compile_ms += lazy_compile_ms;
-    stats.bfs_ms = (t_bfs.elapsed().as_secs_f64() * 1000.0 - lazy_compile_ms).max(0.0);
     stats.table_cap = table_cap;
     Ok(Some((PackedOutcome::Ok { distinct: seen_count as u64, generated, depth }, stats)))
 }
@@ -2158,8 +2136,7 @@ fn run_inline63(
 
     let f_step = module.func("expand_and_insert_i63")?;
     let f_rehash = module.func("rehash_table_i63")?;
-    let mut scatter_mod: Option<(CudaMod<'_>, CuFunction, CuFunction)> = None;
-    let mut lazy_compile_ms = 0.0;
+    let mut scatter_funcs: Option<(CuFunction, CuFunction)> = None;
 
     let t_bfs = Instant::now();
     let w = prog.layout.words;
@@ -2267,8 +2244,6 @@ fn run_inline63(
                 return Ok(None);
             }
             if let Some(out) = decode_fault(prog, st, depth) {
-                stats.compile_ms += lazy_compile_ms;
-                stats.bfs_ms = (t_bfs.elapsed().as_secs_f64() * 1000.0 - lazy_compile_ms).max(0.0);
                 stats.table_cap = table_cap;
                 return Ok(Some((out, stats)));
             }
@@ -2407,24 +2382,18 @@ fn run_inline63(
                 return Ok(None);
             }
             if let Some(out) = decode_fault(prog, st, depth) {
-                stats.compile_ms += lazy_compile_ms;
-                stats.bfs_ms = (t_bfs.elapsed().as_secs_f64() * 1000.0 - lazy_compile_ms).max(0.0);
                 stats.table_cap = table_cap;
                 return Ok(Some((out, stats)));
             }
             let lg = (u64::from(st.gen_hi) << 32) | u64::from(st.gen_lo);
             (lg, st.next_count as usize)
         } else {
-            let (_, f_scatter, f_insert) = match scatter_mod {
-                Some(ref loaded) => loaded,
+            let (f_scatter, f_insert) = match scatter_funcs {
+                Some(loaded) => loaded,
                 None => {
-                    let ts = Instant::now();
-                    let src_sc = emit_cuda_inline63_scatter(prog)?;
-                    let (m, _, _, _) = compile_and_load(ctx, &src_sc, compile_budget)?;
-                    let fs = m.func("expand_scatter_i63")?;
-                    let fi = m.func("insert_partitions_i63")?;
-                    lazy_compile_ms += ts.elapsed().as_secs_f64() * 1000.0;
-                    &*scatter_mod.insert((m, fs, fi))
+                    let fs = module.func("expand_scatter_i63")?;
+                    let fi = module.func("insert_partitions_i63")?;
+                    *scatter_funcs.insert((fs, fi))
                 }
             };
             if scatter_buf.is_none() {
@@ -2494,9 +2463,6 @@ fn run_inline63(
                         continue;
                     }
                     if let Some(out) = decode_fault(prog, st, depth) {
-                        stats.compile_ms += lazy_compile_ms;
-                        stats.bfs_ms =
-                            (t_bfs.elapsed().as_secs_f64() * 1000.0 - lazy_compile_ms).max(0.0);
                         stats.table_cap = table_cap;
                         return Ok(Some((out, stats)));
                     }
@@ -2562,9 +2528,6 @@ fn run_inline63(
                     return Ok(None);
                 }
                 if let Some(out) = decode_fault(prog, st, depth) {
-                    stats.compile_ms += lazy_compile_ms;
-                    stats.bfs_ms =
-                        (t_bfs.elapsed().as_secs_f64() * 1000.0 - lazy_compile_ms).max(0.0);
                     stats.table_cap = table_cap;
                     return Ok(Some((out, stats)));
                 }
@@ -2590,8 +2553,6 @@ fn run_inline63(
         if let Some(max) = max_distinct
             && seen_count as u64 > max
         {
-            stats.compile_ms += lazy_compile_ms;
-            stats.bfs_ms = (t_bfs.elapsed().as_secs_f64() * 1000.0 - lazy_compile_ms).max(0.0);
             stats.table_cap = table_cap;
             return Ok(Some((
                 PackedOutcome::MaxDistinctExceeded {
@@ -2606,8 +2567,6 @@ fn run_inline63(
         frontier_len = next_count;
     }
 
-    stats.compile_ms += lazy_compile_ms;
-    stats.bfs_ms = (t_bfs.elapsed().as_secs_f64() * 1000.0 - lazy_compile_ms).max(0.0);
     stats.table_cap = table_cap;
     Ok(Some((PackedOutcome::Ok { distinct: seen_count as u64, generated, depth }, stats)))
 }
