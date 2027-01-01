@@ -6,13 +6,16 @@ changes on `main` between releases.
 
 ## 0.22.0 — 2027-01-01
 
-`spock diff` compares the behaviour of two specs: it reports whether they are
-identical, bisimilar, or refine one another, or gives a verified witness of the
-difference. The TLA+ importer now migrates 1,270 of 1,336 real-world
-configurations, the exact-state engine is more compact and explores graphs in
-parallel, and Linux releases include CUDA builds. The
-[release post](https://spocklang.dev/changelog/v0.22) works through a two-phase
-commit example.
+In two-phase commit, waiting for two votes from two resource managers works
+until the network delivers the same vote twice. The
+[release post](https://spocklang.dev/changelog/v0.22) uses the new `spock diff`
+to compare counting votes with tracking senders. With duplicates, the counter
+reaches two more committed states. Deduplicate by sender and the graphs are
+identical.
+
+The TLA+ importer now migrates 1,270 of 1,336 real-world configurations. The
+exact-state engine stores graphs more compactly and explores them in parallel,
+and Linux releases include CUDA builds.
 
 ### Added
 

@@ -42,8 +42,9 @@ export const V0_22: ReleasePost = {
     'Spock 0.22.0 adds spock diff, which compares the behaviour of two specs, alongside TLA+ migration for 1,270 of 1,336 real-world configurations, a more compact and parallel exact-state engine, and CUDA builds for Linux.',
   ogImage: 'https://spocklang.dev/og/v0.22.png',
   intro: [
-    "When you refactor a spec, a text diff shows which guard changed, and rerunning the checker shows whether your invariants still pass. Neither tells you whether the protocol can now take a step it couldn’t take before. Spock 0.22.0 adds **`spock diff`**, which explores both versions and compares their transition systems: `identical`, `bisimilar`, a refinement in one direction, or `differs` with a verified witness.",
-    "It also reads TLA+ and Quint, so you can compare a port with the spec it came from. The importer now migrates **1,270 of 1,336** configurations in our real-world TLA+ corpus, up from 1,135. The exact-state engine stores graphs more compactly and explores them in parallel, and Linux releases include **CUDA** builds.",
+    "In the [two-phase commit example from 0.19](/changelog/v0.19#actors), the transaction manager waits for every resource manager to prepare. With two resource managers, waiting for two `Prepared` messages gives you the same protocol right up until the network delivers one twice.",
+    "Spock 0.22.0 adds **`spock diff`**, which explores both versions and compares their transition systems: `identical`, `bisimilar`, a refinement in one direction, or `differs` with a verified witness. If it can’t establish a verdict, it reports `unknown`.",
+    "`spock diff` also reads TLA+ and Quint, so you can compare a port with the spec it came from. The importer now migrates **1,270 of 1,336** configurations in our real-world TLA+ corpus, up from 1,135. The exact-state engine stores graphs more compactly and explores them in parallel, and Linux releases include **CUDA** builds.",
     "If you already have Spock 0.19 or later, run `spock upgrade`. For a fresh install:",
   ],
   installCmd: 'curl -fsSL https://spocklang.dev/install.sh | sh',
@@ -54,7 +55,7 @@ export const V0_22: ReleasePost = {
       blocks: [
         {
           kind: 'p',
-          text: "Take the transaction manager from two-phase commit. It keeps the set of resource managers that have prepared, and commits once everyone is in it. Here it is with two RMs, a `votes` counter beside the set, and a network that may deliver the same `Prepared` message twice:",
+          text: "Here’s the decision to commit in isolation. Each call to `on_prepared` records the sender in a set and counts the delivery. The counter saturates at two, since the guard only cares whether we’ve reached that threshold:",
         },
         {
           kind: 'code',
@@ -64,7 +65,7 @@ export const V0_22: ReleasePost = {
         },
         {
           kind: 'p',
-          text: "Since `votes` is already there, `count.spock` simplifies the guard in `commit` from `all rm: RM { rm in self.prepared }` to `self.votes == 2`. Everything else stays the same:",
+          text: "Copy `set.spock` to `count.spock` and change just the guard in `commit` to `require self.votes == 2;`.",
         },
         {
           kind: 'code',
@@ -81,11 +82,11 @@ set.spock (two_rms)  <->  count.spock (two_rms)
         },
         {
           kind: 'p',
-          text: "`count.spock` can do everything `set.spock` can, plus reach two more states. In those, `r1` or `r2` was counted twice and the manager committed without hearing from the other. If delivery is deduplicated, the rewrite is fine: add `require !(rm in self.prepared);` to `on_prepared` in both files and the verdict is `identical`, with five states on each side.",
+          text: "`count.spock` can do everything `set.spock` can, plus reach two more states. Deliver `Prepared(r1)` twice and the manager can commit with `prepared = {r1}`. The other extra state is its mirror image, with only `r2` prepared. If delivery is deduplicated, the rewrite is fine: add `require !(rm in self.prepared);` to `on_prepared` in both files and the verdict is `identical`, with five states on each side.",
         },
         {
           kind: 'p',
-          text: "With no arguments, `spock diff` compares the specs changed on your branch and in your working tree against `origin/main`. Each verdict has its own exit code, and `--json` prints one object per model pair, so it fits in CI:",
+          text: "With no arguments, `spock diff` compares the specs changed on your branch and in your working tree against `origin/main` (or `HEAD` if there’s no `origin/main`). For CI, `--json` prints one object per model pair:",
         },
         {
           kind: 'code',
@@ -98,7 +99,7 @@ $ spock diff set.spock count.spock --workers 4`,
         {
           kind: 'bullets',
           items: [
-            "*What the verdicts cover:* `identical` is a bijection between the two explored graphs, up to renaming fields and values. Bisimulation and refinement compare the fields both specs share. If a state or search budget runs out before there’s an answer, the verdict is `unknown`.",
+            "*What the verdicts cover:* `identical` is a bijection between the two explored graphs, up to renaming fields and values. Bisimulation and refinement compare the fields both specs share. Run the original pair with `--max-states 4` and the prefixes match, but exploration stops there: `unknown`.",
             "*Parallel exploration:* `--workers N` explores both sides concurrently when `N` is at least 2. JSON output and error precedence are byte-identical to `--workers 1`.",
             "*Migration cache:* migrated TLA+ and Quint output is cached by content, options, and binary build, including transitive imports and paths that were probed and missing. `--no-cache` bypasses it, and `SPOCK_TIMINGS=1` prints phase timings.",
             "*Solvers:* isomorphism uses color refinement with twin/component reduction and verified automorphism orbits, bisimulation uses Paige–Tarjan partition refinement, and simulation explores lazily over shared quotients and produces compact HML witnesses. All of them run under checked state and memory budgets.",
@@ -124,7 +125,7 @@ $ spock diff set.spock count.spock --workers 4`,
         },
         {
           kind: 'p',
-          text: "For example, here is `TwoPhase.tla` from [tlaplus/Examples](https://github.com/tlaplus/Examples/tree/master/specifications/transaction_commit), migrated and then compared with the result:",
+          text: "For the full two-phase commit spec, run these commands from the [transaction_commit directory in tlaplus/Examples](https://github.com/tlaplus/Examples/tree/fd8de28dded6278d5091ab981923843aad787a4c/specifications/transaction_commit), with `TCommit.tla` alongside `TwoPhase.tla` and `TwoPhase.cfg`:",
         },
         {
           kind: 'code',
@@ -184,7 +185,7 @@ TwoPhase.tla (two_phase)  <->  TwoPhase.spock (two_phase)
         },
         {
           kind: 'p',
-          text: "Compare times within a host only. Each cell is the fastest verified launch and matched the exact state count. Spock ran with `--gpu`, a warm compiled-kernel cache, and its report store cleared before every launch; cold-cache CUDA launches are slower. Other checkers used all cores, and their GPU path where they had a usable one; ttla fell back to CPU on these models. The timings come from a 0.22.0 development build (`ff76c531`). The [benchmarks page](https://spocklang.dev/benchmarks) has the full matrix, and the [raw timings](https://github.com/leostera/spock/blob/v0.22.0/bench/results/2026-12-31-checkers.json) include versions and commands.",
+          text: "Compare times within a host only. Each cell is the fastest verified launch and matched the exact state count. Spock ran with `--gpu`, a warm compiled-kernel cache, and its report store cleared before every launch; cold-cache CUDA launches are slower. warpspec 0.5.0 ran with `--gpu`; the run notes record CPU fallback for ttla on both hosts. The timings come from a 0.22.0 development build (`ff76c531`). The [benchmarks page](https://spocklang.dev/benchmarks) has the full matrix, and the [raw timings](https://github.com/leostera/spock/blob/v0.22.0/bench/results/2026-12-31-checkers.json) include versions and commands.",
         },
       ],
     },
@@ -209,7 +210,7 @@ $ spock check specs/two_phase.spock --gpu`,
         },
         {
           kind: 'p',
-          text: "`spock check` still uses the CPU by default. Pass `--gpu` for a single run, or set `[check].gpu = true` in `spock.toml` for a project. With the config setting, Spock tries the CPU for 50 ms first, so small models finish without paying for a GPU launch; an explicit `--gpu` always goes to the GPU.",
+          text: "`spock check` still uses the CPU by default. Pass `--gpu` for a single run, or set `[check].gpu = true` in `spock.toml` for a project. On a cache miss with the config setting, Spock can try the CPU for up to 50 ms first, so small models finish without paying for a GPU launch. An explicit `--gpu` skips that probe.",
         },
       ],
     },
