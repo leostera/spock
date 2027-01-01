@@ -1943,7 +1943,7 @@ fn run_quot32(
                 None => {
                     let fs = module.func("expand_scatter")?;
                     let fi = module.func("insert_partitions")?;
-                    *scatter_funcs.insert((fs, fi))
+                    scatter_funcs.insert((fs, fi));
                 }
             };
             if scatter_buf.is_none() {
@@ -1995,7 +1995,7 @@ fn run_quot32(
                         (&mut params as *mut ParamsWords).cast(),
                     ];
                     ctx.launch(
-                        *f_scatter,
+                        f_scatter,
                         cur_u32.div_ceil(BLOCK_THREADS),
                         BLOCK_THREADS,
                         &mut args,
@@ -2067,7 +2067,7 @@ fn run_quot32(
                     (&mut params as *mut ParamsWords).cast(),
                 ];
                 ctx.launch(
-                    *f_insert,
+                    f_insert,
                     checked_u32(num_parts * tgs_per_part, "cuda quot32 insert grid")?,
                     BLOCK_THREADS,
                     &mut args,
@@ -2395,7 +2395,7 @@ fn run_inline63(
                 None => {
                     let fs = module.func("expand_scatter_i63")?;
                     let fi = module.func("insert_partitions_i63")?;
-                    *scatter_funcs.insert((fs, fi))
+                    scatter_funcs.insert((fs, fi));
                 }
             };
             if scatter_buf.is_none() {
@@ -2447,7 +2447,7 @@ fn run_inline63(
                         (&mut params as *mut ParamsWords).cast(),
                     ];
                     ctx.launch(
-                        *f_scatter,
+                        f_scatter,
                         cur_u32.div_ceil(BLOCK_THREADS),
                         BLOCK_THREADS,
                         &mut args,
@@ -2517,7 +2517,7 @@ fn run_inline63(
                     (&mut params as *mut ParamsWords).cast(),
                 ];
                 ctx.launch(
-                    *f_insert,
+                    f_insert,
                     checked_u32(num_parts * tgs_per_part, "cuda inline63 insert grid")?,
                     BLOCK_THREADS,
                     &mut args,
