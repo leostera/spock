@@ -239,6 +239,14 @@ def main():
     if a.versions:
         versions = json.loads(Path(a.versions).read_text())["versions"]
     versions["spock"] = a.spock_version
+    # The two hosts can run different builds. When they do, the top-level version cannot
+    # name just one of them, or a development build would read as the release.
+    seen = {b.get("spock_version") for b in platforms.values() if b.get("spock_version")}
+    if len(seen) > 1:
+        versions["spock"] = "; ".join(
+            f"{platforms[p]['spock_version']} on {platforms[p]['label']}"
+            for p in sorted(platforms, key=lambda k: platforms[k]['label'])
+        )
 
     if a.checkers:
         snapshot = json.loads(Path(a.checkers).read_text())

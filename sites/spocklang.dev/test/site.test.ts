@@ -846,7 +846,12 @@ describe('spocklang.dev worker', () => {
       expect(platformId).toBeTruthy();
     }
     // The release version is only claimed once the tag exists: an unreleased build says so.
-    expect(cold.versions.spock).toMatch(/^0\.22\.0(-dev)? \([0-9a-f]{8}\)$/);
+    // When the hosts ran different builds the top-level field names both, so a dev build
+    // can never read as the release.
+    expect(cold.versions.spock).toMatch(/^0\.22\.0(-dev)? \([0-9a-f]{8}\)( on (macOS|Linux))?(; 0\.22\.0(-dev)? \([0-9a-f]{8}\) on (macOS|Linux))?$/);
+    for (const p of Object.values(cold.platforms)) {
+      if (p.spock_version) expect(cold.versions.spock).toContain(p.spock_version);
+    }
   });
 
   test('only complete samples with matching generated and distinct counts can win', () => {

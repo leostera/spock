@@ -3,7 +3,7 @@
   "timeout_s": 120,
   "method": "Cold: a fresh SPOCK_CACHE_DIR per launch, no warmup and no --no-cache, so the PTX or Metal kernel compiles and the report store is empty (a first-time user). Warm: the compiled-kernel cache is kept and only the report store is cleared per launch. Each host was gated on a 1-minute load average below 4.0; the fastest of 3 launches is shown and all samples are kept.",
   "versions": {
-    "spock": "0.22.0 (6cf58e0a)",
+    "spock": "0.22.0 (6cf58e0a) on Linux; 0.22.0-dev (ff76c531) on macOS",
     "sTLA+": "1.47.0",
     "warpspec": "0.5.0",
     "manyan": "0.39.0",
