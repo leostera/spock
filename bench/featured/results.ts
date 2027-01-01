@@ -96,7 +96,7 @@ function featuredRows(platform: (typeof platforms)[number]): CheckerMatrixRow[] 
     const results = platform.results[key] as Record<string, Sample | undefined>;
     const cells = Object.fromEntries(
       names.map(([key, rowKey]) => [rowKey, verifiedTime(results[key], model)]),
-    ) as Record<string, MatrixCell>;
+    ) as Record<(typeof names)[number][1], MatrixCell>;
     const scale = model.distinct.toLocaleString('en-US');
     const bars = names.map(([key, rowKey]) => ({ checker: key, cell: cells[rowKey]! }));
     const valid = bars.flatMap(({ checker, cell }) => (cell.kind === 'ok' ? [{ checker, secs: cell.secs, ours: checker === 'spock' }] : []));
@@ -122,7 +122,7 @@ function featuredRows(platform: (typeof platforms)[number]): CheckerMatrixRow[] 
         bars: ranked,
         barsCaption: 'Same-host comparison. Multipliers compare each elapsed time to the fastest completed run. Small differences can vary between runs.',
       },
-    } as CheckerMatrixRow;
+    };
   });
 }
 

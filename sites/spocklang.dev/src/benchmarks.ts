@@ -137,19 +137,20 @@ const COLD_CASE_LABELS: Readonly<Record<string, string>> = {
 
 /** The cold-start Spock times the v0.22 changelog promises on this page. */
 function renderColdCacheNote(): string {
+  type Case = keyof typeof coldCacheJson.platforms.linux.cold_s;
   type ColdPlatform = {
     label: string;
-    cold_s: Record<string, number>;
-    warm_s: Record<string, number>;
-    no_daemon_s?: Record<string, number>;
+    cold_s: Record<Case, number>;
+    warm_s: Record<Case, number>;
+    no_daemon_s?: Record<Case, number>;
     first_launch_s?: number;
     first_launch_samples_s?: number[];
     cold_resident_worker?: boolean;
     fastest_other?: Record<string, { tool: string; secs: number }>;
     spock_version?: string;
   };
-  const platforms = Object.entries(coldCacheJson.platforms) as [string, ColdPlatform][];
-  const cases = Object.keys(platforms[0]?.[1].cold_s ?? {});
+  const platforms: [string, ColdPlatform][] = Object.entries(coldCacheJson.platforms);
+  const cases = Object.keys(coldCacheJson.platforms.linux.cold_s) as Case[];
   const header = platforms
     .map(([, p]) =>
       `<th class="is-num">${esc(p.label)} cold</th>` +
@@ -178,7 +179,8 @@ function renderColdCacheNote(): string {
   // reader to compare two tables.
   const behind = platforms.flatMap(([, p]) => {
     const fastest = p.fastest_other ?? {};
-    return Object.entries(p.cold_s).flatMap(([key, cold]) => {
+    return cases.flatMap((key) => {
+      const cold = p.cold_s[key];
       const other = fastest[key];
       if (!other || cold < other.secs) return [];
       const warm = p.warm_s[key as keyof typeof p.warm_s];

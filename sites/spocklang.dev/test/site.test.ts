@@ -746,6 +746,7 @@ describe('spocklang.dev worker', () => {
         label: string;
         cold_s: Record<string, number>;
         warm_s: Record<string, number>;
+        no_daemon_s?: Record<string, number>;
         fastest_other?: Record<string, { tool: string; secs: number }>;
       }>;
     };
@@ -783,13 +784,11 @@ describe('spocklang.dev worker', () => {
     }
     // A launch with no GPU worker at all is its own column, and a first launch on a fresh
     // machine (worker stopped) is disclosed with its time.
-    const withNoDaemon = Object.values(cold.platforms).filter((p) =>
-      (p as { no_daemon_s?: Record<string, number> }).no_daemon_s,
-    ) as Array<{ label: string; no_daemon_s: Record<string, number> }>;
+    const withNoDaemon = Object.values(cold.platforms).filter((p) => p.no_daemon_s);
     expect(withNoDaemon.length).toBeGreaterThan(0);
     for (const p of withNoDaemon) {
       expect(section).toContain(`${p.label} cold, no worker`);
-      for (const secs of Object.values(p.no_daemon_s)) expect(section).toContain(fmt(secs));
+      for (const secs of Object.values(p.no_daemon_s!)) expect(section).toContain(fmt(secs));
     }
     for (const p of Object.values(cold.platforms)) {
       const first = (p as { first_launch_s?: number }).first_launch_s;
@@ -807,6 +806,7 @@ describe('spocklang.dev worker', () => {
       platforms: Record<string, {
         label: string;
         spock_sha256_16: string;
+        spock_version?: string;
         commit?: string;
         cold_s: Record<string, number>;
         cold_samples_s: Record<string, number[]>;
