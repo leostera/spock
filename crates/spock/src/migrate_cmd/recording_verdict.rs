@@ -2,6 +2,7 @@
 
 use spock_engine::{ExploredGraph, GraphOptions, explore_graph};
 use spock_ir::{Program, Value};
+use spock_migrate::tracekit::recording::{CompletedRecording, StreamEvent};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Verdict {
@@ -18,9 +19,10 @@ pub(super) enum Verdict {
 pub(super) fn replay(
     program: &Program,
     cursor: &str,
-    count: usize,
+    recording: &CompletedRecording,
     eof: &str,
 ) -> Result<Verdict, String> {
+    let count = recording.len();
     let model = &program.model;
     if model.deadlock
         || model.view.is_some()
@@ -54,10 +56,16 @@ pub(super) fn replay(
     // Do not propagate engine diagnostics: they may contain recording data.
     let options = GraphOptions { workers: 1, ..GraphOptions::default() };
     let graph = explore_graph(program, &options).map_err(|_| "exact replay failed")?;
-    classify(&graph, field, end, eof)
+    classify(&graph, field, end, eof, recording)
 }
 
-fn classify(graph: &ExploredGraph, field: usize, end: usize, eof: &str) -> Result<Verdict, String> {
+fn classify(
+    graph: &ExploredGraph,
+    field: usize,
+    end: usize,
+    eof: &str,
+    recording: &CompletedRecording,
+) -> Result<Verdict, String> {
     if !graph.assumptions_failed.is_empty() {
         return Err("replay assumptions failed".into());
     }
@@ -96,7 +104,8 @@ fn classify(graph: &ExploredGraph, field: usize, end: usize, eof: &str) -> Resul
             }
         }
     }
-    if !within_window(&graph.state_depth, &cursors, end - 1) {
+    let first_end = graph.invariant_violations.get(eof).map(|&state| state as usize);
+    if !retained(graph, &cursors, recording, first_end) {
         return Ok(Verdict::Incomplete);
     }
     match graph.invariant_violations.get(eof) {
@@ -107,29 +116,54 @@ fn classify(graph: &ExploredGraph, field: usize, end: usize, eof: &str) -> Resul
     }
 }
 
-/// TraceKit retains 4096 events; End itself is not enqueued. Single-worker graph BFS
-/// checks new states' invariants immediately. While expanding depth d, a read at d may
-/// therefore follow any earlier level's reads *or* an observer read at d+1.
-fn within_window(depths: &[u32], cursors: &[usize], count: usize) -> bool {
-    const KEEP: usize = 4096;
-    if count <= KEEP {
-        return true;
+/// Every `StreamEvent` read the model actually performs, in the order single-worker
+/// breadth-first exploration evaluates them: an initial state's invariants at insertion;
+/// then, for each level in index order, the guards of one parent's expansion followed by
+/// the invariants of the states that expansion first discovered. The observer reads only
+/// until it first fails, since a failed invariant is not re-checked.
+fn read_order(graph: &ExploredGraph, cursors: &[usize], first_end: Option<usize>) -> Vec<usize> {
+    let observes = |state: usize| first_end.is_none_or(|stop| state <= stop);
+    let mut order: Vec<usize> = (0..graph.initial_count)
+        .filter(|&state| observes(state))
+        .map(|state| cursors[state])
+        .collect();
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); cursors.len()];
+    for (state, parent) in graph.parent.iter().enumerate().skip(graph.initial_count) {
+        if let Some((parent, _)) = parent {
+            children[*parent as usize].push(state);
+        }
     }
-    let mut high = 0;
-    let mut previous_low = usize::MAX;
-    let mut remaining = cursors;
-    for level in depths.chunk_by(|a, b| a == b) {
-        let (current, rest) = remaining.split_at(level.len());
-        remaining = rest;
-        let mut low = usize::MAX;
-        for &i in current {
-            low = low.min(i);
-            high = high.max(i.min(count));
+    let mut start = 0;
+    while start < cursors.len() {
+        let level = graph.state_depth[start];
+        let end = start + graph.state_depth[start..].partition_point(|&d| d == level);
+        for parent in start..end {
+            order.push(cursors[parent]);
+            order.extend(children[parent].iter().filter(|&&c| observes(c)).map(|&c| cursors[c]));
         }
-        if previous_low.min(low) <= high.saturating_sub(KEEP) {
-            return false;
+        start = end;
+    }
+    order
+}
+
+/// Drive the real FIFO `Reader` with those reads. A read the model makes that the Java
+/// reader would reject as expired (or as `End` before N+1) is not a replay: the immutable
+/// table cannot answer it, so acceptance is withheld rather than guessed.
+fn retained(
+    graph: &ExploredGraph,
+    cursors: &[usize],
+    recording: &CompletedRecording,
+    first_end: Option<usize>,
+) -> bool {
+    let end = recording.len() + 1;
+    let mut reader = recording.reader();
+    for index in read_order(graph, cursors, first_end) {
+        let Ok(index) = i32::try_from(index) else { return false };
+        match reader.read(index) {
+            Ok(StreamEvent::Input(_)) if (index as usize) <= recording.len() => {}
+            Ok(StreamEvent::End) if index as usize == end => {}
+            _ => return false,
         }
-        previous_low = low;
     }
     true
 }
@@ -171,15 +205,30 @@ model m {
         spock_types::load("fixture.spock", source, Some("m")).unwrap()
     }
 
+    /// A private completed recording of `n` events with the sibling completion marker.
+    fn recording(n: usize) -> CompletedRecording {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stream.ndjson");
+        let mut text = String::with_capacity(n * 12);
+        for _ in 0..n {
+            text.push_str("{\"e\":\"ok\"}\n");
+        }
+        std::fs::write(&path, text).unwrap();
+        let mut marker = path.as_os_str().to_owned();
+        marker.push(".eof");
+        std::fs::write(std::path::Path::new(&marker), "").unwrap();
+        CompletedRecording::read(&path).unwrap()
+    }
+
     fn run(source: &str) -> Result<Verdict, String> {
-        replay(&model(source), "i", 2, EOF)
+        replay(&model(source), "i", &recording(2), EOF)
     }
 
     #[test]
     fn matches_in_order_with_gc_between_reads_and_before_end() {
         assert_eq!(run(SOURCE), Ok(Accepted));
         let empty = SOURCE.replace("i <= 2", "i <= 0");
-        assert_eq!(replay(&model(&empty), "i", 0, EOF), Ok(Accepted));
+        assert_eq!(replay(&model(&empty), "i", &recording(0), EOF), Ok(Accepted));
     }
 
     #[test]
@@ -198,7 +247,7 @@ model m {
         );
         assert_eq!(run(&no_read), Ok(Incomplete));
         assert!(run(&SOURCE.replace("i <= 2", "i <= 1")).is_err());
-        assert!(replay(&model(SOURCE), "i", 1, EOF).is_err());
+        assert!(replay(&model(SOURCE), "i", &recording(1), EOF).is_err());
     }
 
     #[test]
@@ -236,7 +285,7 @@ model m {
         let extra = SOURCE.replace("require stream_event", "require self.i <= 3 || stream_event");
         let graph = explore_graph(&model(&extra), &options).unwrap();
         assert!(graph.truncated && graph.invariant_violations.contains_key(EOF));
-        assert_eq!(classify(&graph, 0, 3, EOF), Ok(Incomplete));
+        assert_eq!(classify(&graph, 0, 3, EOF, &recording(2)), Ok(Incomplete));
         let failing =
             SOURCE.replace("require stream_event", "require 1 / (3 - self.i) == 0 || stream_event");
         assert_eq!(run(&failing), Ok(Incomplete));
@@ -256,9 +305,8 @@ model m {
     #[test]
     fn rejects_reductions_and_invalid_inputs_before_exploration() {
         let mut program = model(SOURCE);
-        assert!(replay(&program, "i", usize::MAX, EOF).is_err());
-        assert!(replay(&program, "missing", 2, EOF).is_err());
-        assert!(replay(&program, "gc", 2, EOF).is_err());
+        assert!(replay(&program, "missing", &recording(2), EOF).is_err());
+        assert!(replay(&program, "gc", &recording(2), EOF).is_err());
         for option in ["view = State::safe;", "constraints = [State::safe];"] {
             assert!(
                 run(&SOURCE.replace("deadlock = false;", &format!("deadlock = false; {option}")))
@@ -266,17 +314,57 @@ model m {
             );
         }
         program.model.deadlock = true;
-        assert!(replay(&program, "i", 2, EOF).is_err());
+        assert!(replay(&program, "i", &recording(2), EOF).is_err());
+    }
+
+    fn topology(depths: &[u32], cursors: &[usize]) -> ExploredGraph {
+        let mut graph = ExploredGraph::from_topology(
+            1,
+            depths.to_vec(),
+            depths.iter().copied().max().unwrap_or(0),
+            Vec::new(),
+            &vec![Vec::new(); depths.len()],
+        );
+        graph.parent = vec![None; depths.len()];
+        let _ = cursors;
+        graph
     }
 
     #[test]
-    fn window_includes_earlier_levels_and_interleaved_child_observations() {
-        assert!(within_window(&[1, 2], &[1, 4097], 4096));
-        assert!(within_window(&[1, 2], &[1, 4096], 4097));
-        assert!(!within_window(&[1, 2], &[1, 4097], 4097));
-        assert!(!within_window(&[1, 2, 3], &[4097, 2, 1], 4097));
-        assert!(within_window(&[1, 2, 3], &[1, 2, 4097], 4097));
+    fn drives_the_reader_over_the_actual_model_read_order() {
+        // One state per level: the reader sees exactly 1, 2, ..., N+1.
+        let mut monotone = topology(&[1, 2], &[1, 4097]);
+        monotone.parent = vec![None, Some((0, None))];
+        assert_eq!(read_order(&monotone, &[1, 4097], None), vec![1, 1, 4097, 4097]);
+        assert!(retained(&monotone, &[1, 4097], &recording(4096), None));
+        assert!(retained(&monotone, &[1, 4096], &recording(4097), None));
+        // Reading an index the FIFO has already evicted is rejected, not answered.
+        let evicted = topology(&[1, 2, 2], &[1, 8193, 1]);
+        assert!(!retained(&evicted, &[1, 8193, 1], &recording(8193), None));
+        // End at N+1 is not enqueued, so it never evicts.
+        assert!(retained(&topology(&[1, 2], &[4096, 4097]), &[4096, 4097], &recording(4096), None));
+    }
+
+    #[test]
+    fn child_reads_are_observed_before_the_next_parent_expands() {
+        // Expanding state 0 (i=1) discovers state 1 (i=2) and state 2 (i=8193).
+        let mut graph = topology(&[1, 2, 2], &[1, 2, 8193]);
+        graph.parent = vec![None, Some((0, None)), Some((0, None))];
+        assert_eq!(read_order(&graph, &[1, 2, 8193], None), vec![1, 1, 2, 8193, 2, 8193]);
+        // Re-reading state 1's cursor during its expansion is now past the 4096 window.
+        assert!(!retained(&graph, &[1, 2, 8193], &recording(8193), None));
+        // Within the window the same access pattern is answered by the reader.
+        let small = topology(&[1, 2, 2], &[1, 2, 3]);
+        assert!(retained(&small, &[1, 2, 3], &recording(3), None));
+        let mut later = topology(&[1, 2, 2], &[1, 8193, 2]);
+        later.parent = vec![None, Some((0, None)), Some((0, None))];
+        assert_eq!(read_order(&later, &[1, 8193, 2], None), vec![1, 1, 8193, 2, 8193, 2]);
+        assert!(!retained(&later, &[1, 8193, 2], &recording(8193), None));
+    }
+
+    #[test]
+    fn accepts_a_long_monotone_replay_through_the_reader() {
         let long = SOURCE.replace("i <= 2", "i <= 4808");
-        assert_eq!(replay(&model(&long), "i", 4808, EOF), Ok(Accepted));
+        assert_eq!(replay(&model(&long), "i", &recording(4808), EOF), Ok(Accepted));
     }
 }

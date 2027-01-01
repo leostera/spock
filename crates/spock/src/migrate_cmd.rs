@@ -287,7 +287,7 @@ fn run_recording(args: &MigrateArgs, recording_path: &std::path::Path) -> ExitCo
     let verdict = match recording_verdict::replay(
         &replay.program,
         &replay.cursor,
-        count,
+        &recording,
         &replay.observer,
     ) {
         Ok(verdict) => verdict,
