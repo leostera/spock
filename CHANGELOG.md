@@ -102,11 +102,12 @@ real-world TLA+/Quint migration support.
   before the next guard, fell back on recursive payloads before packed layouts,
   and fixed trace logger/action/field merging plus malformed DST control
   replies.
-- **GPU opt-in probe**: with `--gpu` (or `[check].gpu = true`), a model the CPU
-  finishes within a 50 ms budget stays on CPU instead of paying a GPU launch
-  (device, kernel library, pipeline). CPU beats GPU on 54 of 60 GPU-eligible
-  specs in `specs/` (often 5–50×), including the 13k-state Rational models;
-  the multi-million-state models still use the GPU.
+- **GPU opt-in probe**: when GPU checking is opted in via `[check].gpu = true`,
+  a model the CPU finishes within a 50 ms budget stays on CPU instead of paying
+  a GPU launch (device, kernel library, pipeline). CPU beats GPU on 54 of 60
+  GPU-eligible specs in `specs/` (often 5–50×), including the 13k-state
+  Rational models; explicit `--gpu` still exercises the GPU, and the
+  multi-million-state models still use it.
 - **Diff soundness**: scoped `spock_diff` docs so `NotIsomorphic` and
   `NotBisimilar` without a separate certificate are not described as certified;
   treated verifier failure as undecided and degraded post-violation runtime
