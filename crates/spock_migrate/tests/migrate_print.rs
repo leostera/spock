@@ -3,21 +3,72 @@ use spock_engine::{Options, Outcome, check};
 use spock_migrate::{MigrateOptions, migrate_str};
 
 #[test]
-fn printing_invalid_primitive_membership_cannot_produce_a_clean_model() {
-    for (value, set) in [(r#""a""#, "Int"), ("1", "STRING"), (r#""a""#, "Nat")] {
+fn invalid_primitive_membership_in_print_reports_the_type_mismatch() {
+    // The TLC suite's etest10, etest11 and etest9 fail during Init. An
+    // unsupported Print argument is not evidence of the intended error.
+    for (modules, value, set) in [
+        ("TLC, Integers", r#""a""#, "Int"),
+        ("TLC", "1", "STRING"),
+        ("TLC, Naturals", r#""a""#, "Nat"),
+    ] {
         let tla = format!(
             r#"---- MODULE Logging ----
-EXTENDS TLC, Integers
+EXTENDS {modules}
 VARIABLE x
-Init == x = {value} /\ Print(x \in {set}, TRUE)
-Next == x' = x
+Init == /\ x = {value}
+        /\ Print("before", TRUE)
+        /\ Print(x \in {set}, TRUE)
+Next == x' = x /\ Print("after", TRUE)
 ===="#
         );
-        let result = migrate_str(&tla, Some("INIT Init\nNEXT Next\n"), &MigrateOptions::default());
-        let result = result.expect("parse valid TLC module");
-        assert!(!result.typecheck_errors.is_empty(), "{tla}\n{}", result.code);
+        let result =
+            migrate_str(&tla, Some("INIT Init\nNEXT Next\n"), &MigrateOptions::default()).unwrap();
+        assert_eq!(
+            result.typecheck_errors,
+            ["expected `String`, found `Int`"],
+            "{tla}\n{}",
+            result.code
+        );
         assert!(spock_types::load("logging.spock", &result.code, None).is_err());
     }
+}
+
+#[test]
+fn indexing_a_model_value_between_prints_is_not_a_function_application() {
+    // etest4: the record field is a configured model value, not a function.
+    let tla = r#"---- MODULE Logging ----
+EXTENDS TLC, Naturals
+VARIABLE x
+CONSTANT A
+Req == [mask |-> A]
+Init == /\ x = 1
+        /\ Print("before", TRUE)
+        /\ Req.mask[1] = 1
+        /\ Print("after", TRUE)
+Next == UNCHANGED x
+===="#;
+    let cfg = "INIT Init\nNEXT Next\nCONSTANT A = ModelValue\n";
+    let result = migrate_str(tla, Some(cfg), &MigrateOptions::default()).unwrap();
+    assert!(
+        matches!(result.typecheck_errors.as_slice(), [error] if error.contains("ModelVal") && error.contains("can't be indexed")),
+        "{:?}\n{}",
+        result.typecheck_errors,
+        result.code
+    );
+    assert!(spock_types::load("logging.spock", &result.code, None).is_err());
+}
+
+#[test]
+fn string_membership_demands_its_operand_before_the_print_result() {
+    assert_eq!(run(r#"Safe == "" \in STRING"#), Outcome::Ok);
+    assert!(matches!(run(r#"Safe == "a" \notin STRING"#), Outcome::InvariantViolated { .. }));
+    let bad = r#"Print(ToString(1 \div x) \in STRING, Assert(FALSE, "later"))"#;
+    let outcome = run(&format!("Safe == {bad}"));
+    assert!(
+        matches!(&outcome, Outcome::Error { message, .. } if message.contains("zero")),
+        "{outcome:?}"
+    );
+    assert_eq!(run(&format!(r"Safe == x = 0 \/ {bad}")), Outcome::Ok);
 }
 
 fn run(definitions: &str) -> Outcome {

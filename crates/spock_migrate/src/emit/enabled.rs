@@ -125,14 +125,6 @@ impl<'a> Search<'_, 'a> {
 
     fn predicate(&mut self, expr: &Expr, scope: &Scope) -> Result<String, String> {
         let scope = &self.read_scope(expr, scope)?;
-        // An assigned string can be checked without enumerating STRING.
-        if let ExprKind::Infix(InfixOp::In, lhs, rhs) = &expr.kind
-            && matches!(rhs.kind, ExprKind::StrSet)
-            && self.emitter.builtin_domain("STRING")
-        {
-            let value = self.emitter.emit_expr(lhs, scope, Some(&Ty::Str));
-            return Ok(format!("{{ let _string_value: String = {value}; true }}"));
-        }
         Ok(self.emitter.emit_expr(expr, scope, Some(&Ty::Bool)))
     }
 

@@ -12108,6 +12108,20 @@ impl<'a> Emitter<'a> {
                 return if matches!(op, InfixOp::NotIn) { format!("!{test}") } else { test };
             }
         }
+        if matches!(op, InfixOp::In | InfixOp::NotIn)
+            && matches!(rhs.kind, ExprKind::StrSet)
+            && self.builtin_domain("STRING")
+            && !self.cfg.constants.iter().any(|c| c.name == "STRING")
+        {
+            // STRING is infinite. Demand the candidate once and let the type
+            // checker reject non-strings. Only decode string enums/literals:
+            // asking for String on an Option could substitute a default.
+            let decode = matches!(lhs.kind, ExprKind::Str(_))
+                || matches!(self.guess_expr_ty(lhs, scope), Some(Ty::Enum(_)));
+            let value = self.emit_expr(lhs, scope, decode.then_some(&Ty::Str));
+            let answer = matches!(op, InfixOp::In);
+            return format!("{{ let _string_value: String = {value}; {answer} }}");
+        }
         if matches!(op, InfixOp::In | InfixOp::NotIn) && matches!(rhs.kind, ExprKind::IntSet) {
             let value = self.emit_expr(lhs, scope, Some(&Ty::Int));
             let v = fresh_local_name("_int_value", scope);
