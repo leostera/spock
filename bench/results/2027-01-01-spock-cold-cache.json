@@ -1,0 +1,93 @@
+{
+  "date": "2027-01-01",
+  "timeout_s": 120,
+  "method": "Fresh SPOCK_CACHE_DIR per launch, no warmup, no --no-cache: the first-time-user cold start (compiles PTX/Metal kernel and checks with an empty report store). Each host gated on 1-minute load average < 4.0.",
+  "versions": {
+    "spock": "0.22.0-dev (ff76c531)",
+    "sTLA+": "1.47.0",
+    "warpspec": "0.5.0",
+    "manyan": "0.39.0",
+    "everystate": "0.4.15",
+    "ttla": "0.19.0",
+    "TLC": "1.8.0 (rev 7695719)",
+    "Quint": "0.35.1 (Apalache 0.63.0, TLC backend)"
+  },
+  "platforms": {
+    "macos": {
+      "label": "macOS",
+      "cold_s": {
+        "two_phase_9": 0.187652,
+        "tcommit_14": 0.12731,
+        "readers_writers_4": 0.12399,
+        "ewd426_7": 0.180725
+      },
+      "warm_s": {
+        "two_phase_9": 0.12896,
+        "tcommit_14": 0.092336,
+        "readers_writers_4": 0.075709,
+        "ewd426_7": 0.09948
+      },
+      "cold_samples_s": {
+        "two_phase_9": [
+          0.514873,
+          0.231223,
+          0.187652
+        ],
+        "tcommit_14": [
+          0.149784,
+          0.138932,
+          0.12731
+        ],
+        "readers_writers_4": [
+          0.12399,
+          0.126435,
+          0.124202
+        ],
+        "ewd426_7": [
+          0.183269,
+          0.180725,
+          0.183339
+        ]
+      },
+      "warm_samples_s": {}
+    },
+    "linux": {
+      "label": "Linux",
+      "cold_s": {
+        "two_phase_9": 0.971531,
+        "tcommit_14": 1.819603,
+        "readers_writers_4": 1.696837,
+        "ewd426_7": 0.448685
+      },
+      "warm_s": {
+        "two_phase_9": 0.07202,
+        "tcommit_14": 0.065363,
+        "readers_writers_4": 0.038183,
+        "ewd426_7": 0.17745
+      },
+      "cold_samples_s": {
+        "two_phase_9": [
+          1.791003,
+          0.973117,
+          0.971531
+        ],
+        "tcommit_14": [
+          1.851456,
+          1.819603,
+          1.833043
+        ],
+        "readers_writers_4": [
+          1.753077,
+          1.710085,
+          1.696837
+        ],
+        "ewd426_7": [
+          0.480728,
+          0.494682,
+          0.448685
+        ]
+      },
+      "warm_samples_s": {}
+    }
+  }
+}
