@@ -434,6 +434,14 @@ fn cpu_report_within_gpu_launch(
     program: &Program,
     options: &Options,
 ) -> Option<spock_engine::Report> {
+    cpu_report_within_budget(program, options, GPU_LAUNCH_BUDGET)
+}
+
+fn cpu_report_within_budget(
+    program: &Program,
+    options: &Options,
+    budget: Duration,
+) -> Option<spock_engine::Report> {
     if options.max_distinct.is_some()
         || options.max_generated.is_some()
         || options.max_duration.is_some()
@@ -446,7 +454,7 @@ fn cpu_report_within_gpu_launch(
         progress: false,
         max_distinct: None,
         max_generated: None,
-        max_duration: Some(GPU_LAUNCH_BUDGET),
+        max_duration: Some(budget),
         max_memory_bytes: None,
         coi: options.coi,
         por: options.por,
@@ -658,7 +666,7 @@ mod tests {
         assert!(!tiny_state_space(&p), "the static budget cannot size f32");
         let one = Options { workers: 1, ..Options::default() };
         assert!(
-            cpu_report_within_gpu_launch(&p, &one).is_some(),
+            cpu_report_within_budget(&p, &one, Duration::from_secs(5)).is_some(),
             "a 11-state float model must not build a GPU pipeline"
         );
 
