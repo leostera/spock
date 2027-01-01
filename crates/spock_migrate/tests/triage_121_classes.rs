@@ -271,3 +271,29 @@ Next == /\ node' = IF vslot \in Node THEN vslot ELSE unassigned
         m.code
     );
 }
+
+#[test]
+fn option_sum_projects_onto_a_narrower_sum() {
+    // SwarmKit's `slot |-> IF vslot \in Slot THEN vslot ELSE GLOBAL` reads
+    // `Option<Node \cup Slot \cup {unassigned}>` as the narrower `SlotVal`.
+    let spec = r#"---- MODULE M ----
+EXTENDS Naturals
+CONSTANTS n1, unassigned
+Node == {n1}
+Slot == 1..2
+VARIABLES vslot, slot
+Init == /\ vslot \in Node \cup Slot \cup {unassigned}
+        /\ slot \in Slot \cup {unassigned}
+Next == /\ slot' = IF vslot \in Slot THEN vslot ELSE unassigned
+        /\ vslot' = vslot
+===="#;
+    let cfg = "INIT Init\nNEXT Next\nCONSTANT n1 = n1\nCONSTANT unassigned = unassigned\n";
+    let m = migrate_str(spec, Some(cfg), &MigrateOptions::default())
+        .unwrap_or_else(|err| panic!("migrate failed: {err}"));
+    assert!(
+        !m.typecheck_errors.iter().any(|e| e.contains("found `UnionVal")),
+        "{:?}\n{}",
+        m.typecheck_errors,
+        m.code
+    );
+}

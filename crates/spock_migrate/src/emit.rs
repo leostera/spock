@@ -8034,6 +8034,34 @@ impl<'a> Emitter<'a> {
             && raw != "None"
             && !raw.starts_with("Some(")
         {
+            // `Option<SumA>` into a wider `SumB` (SwarmKit's `slot |-> vslot`
+            // reading `Option<Node \cup Slot \cup {unassigned}>` as `SlotVal`).
+            if let Ty::Sum(s2) = inner.as_ref()
+                && let Ty::Sum(sn) = exp_ty
+                && s2 != sn
+                && let Some(sd2) = self.env.sums.get(s2)
+                && let Some(sd_n) = self.env.sums.get(sn)
+            {
+                // Project the variants the target sum shares. A guard such as
+                // SwarmKit's `vslot \in Slot` means only those variants reach
+                // this point; any other is an unreachable default.
+                let arms: Vec<String> = sd2
+                    .variants
+                    .iter()
+                    .filter_map(|(c2, vt)| {
+                        let (c1, _) = self.env.find_sum_variant(sn, vt)?;
+                        let fq2 = self.env.format_ctor(s2, c2);
+                        let fq1 = self.env.format_ctor(sn, &c1);
+                        Some(format!("Some({fq2} {{ val }}) => {fq1} {{ val }}"))
+                    })
+                    .collect();
+                if !arms.is_empty() && !sd_n.variants.is_empty() {
+                    return format!(
+                        "(match {raw} {{ {}, Some(_o) => (choose _d: {sn} {{ false }}), None => (choose _d: {sn} {{ false }}) }})",
+                        arms.join(", ")
+                    );
+                }
+            }
             // Auto-unwrap `Option<T>` when a non-Option `T` is expected (including non-finite
             // `Option<Int>` via `match` and `Option<Sum>` -> `T`!).
             let unwrapped = if inner.is_finite_type(self.env) {
