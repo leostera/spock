@@ -204,7 +204,7 @@ function renderColdCacheNote(): string {
     .filter(([, p]) => p.first_launch_s !== undefined)
     .map(([, p]) => `${p.label} ${fmtTime(p.first_launch_s!)}`);
   const firstLaunchNote = firstLaunches.length
-    ? `<br>A very first launch on a fresh machine, with no worker running yet, also starts the worker: ${firstLaunches.join(', ')} (measured once, before any warmup).`
+    ? `<br>A very first launch on a fresh machine, with no worker running yet, also starts the worker: ${firstLaunches.join(', ')} (worker stopped before each trial, no warmup; one launch of ${firstLaunches.join(' / ')} on an earlier build was measured at 6.7 s with a cold compiler cache, so the worker start is not free on every machine).`
     : '';
 
   return `<div class="umatrix-section-head" id="cold-cache">

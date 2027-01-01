@@ -162,6 +162,35 @@
         ]
       },
       "commit": "4b62360b",
+      "no_daemon_s": {
+        "two_phase_9": 0.43305,
+        "tcommit_14": 0.435896,
+        "readers_writers_4": 0.433793,
+        "ewd426_7": 0.667532
+      },
+      "no_daemon_samples_s": {
+        "two_phase_9": [
+          0.456247,
+          0.43305,
+          0.505731
+        ],
+        "tcommit_14": [
+          0.450799,
+          0.437161,
+          0.435896
+        ],
+        "readers_writers_4": [
+          0.433793,
+          0.446623,
+          0.449828
+        ],
+        "ewd426_7": [
+          0.667532,
+          0.677692,
+          0.686148
+        ]
+      },
+      "first_launch_s": 0.346,
       "fastest_other": {
         "two_phase_9": {
           "tool": "ttla",
