@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Build bench/results/2027-01-01-spock-cold-cache.json from raw JSONL runs.
+
+The page renders two questions per host: how long Spock takes on a first-time
+launch (fresh SPOCK_CACHE_DIR, no warmup) and on a warm compiled-kernel cache
+with the report store cleared per launch. Both sides must come from the same
+binary and under the same load gate, or the table compares two different
+machines to itself.
+
+    python3 bench/featured/cold_cache.py \
+        --cold macos=cold_mac.jsonl --cold linux=cold_linux.jsonl \
+        --warm macos=warm_mac.jsonl --warm linux=warm_linux.jsonl \
+        --spock-version '0.22.0-dev (ff76c531)' \
+        --out bench/results/2027-01-01-spock-cold-cache.json
+
+Each input is one of the JSONL files the featured harness writes: a `meta` line
+(host, os, workers, max_load, mode, spock_sha256_16) followed by one record per
+launch. The fastest of the last `--samples` complete launches is the cell, and
+the samples themselves are kept so a reader can see the spread.
+"""
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+HERE = Path(__file__).resolve().parent
+CASES = json.loads((HERE / "cases.json").read_text())
+PLATFORM_LABELS = {"macos": "macOS", "linux": "Linux"}
+
+
+def load(path, label, gate):
+    """Return (meta, {case: [timed wall_s, ...]}) for one raw JSONL file."""
+    meta = None
+    rows = {}
+    for line in Path(path).read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        record = json.loads(line)
+        if "meta" in record:
+            if meta is not None:
+                sys.exit(f"{label}: {path} has more than one meta line")
+            meta = record["meta"]
+        elif record.get("summary"):
+            continue
+        elif record.get("warmup"):
+            continue
+        else:
+            rows.setdefault(record["case"], []).append(record)
+    if meta is None:
+        sys.exit(f"{label}: {path} has no meta line")
+    for case, rs in rows.items():
+        for r in rs:
+            if not r.get("ok"):
+                sys.exit(f"{label}: {path} has a failed {case} launch: {r}")
+            expected = CASES[case]["distinct"]
+            if r.get("distinct") != expected:
+                sys.exit(f"{label}: {path} {case} distinct {r.get('distinct')} != {expected}")
+            load = max(r.get("load_before", 0.0), r.get("load_after", 0.0))
+            if load > gate:
+                sys.exit(f"{label}: {path} {case} ran at load {load} above the {gate} gate")
+    samples = {case: [r["wall_s"] for r in rs] for case, rs in rows.items()}
+    return meta, samples
+
+
+def cell(samples, case, count, label):
+    chosen = samples[-count:]
+    if len(chosen) != count:
+        sys.exit(f"{label} {case}: {len(chosen)} samples, need {count}")
+    return [round(s, 6) for s in chosen]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--cold", action="append", default=[], metavar="PLATFORM=FILE")
+    ap.add_argument("--warm", action="append", default=[], metavar="PLATFORM=FILE")
+    ap.add_argument("--samples", type=int, default=3, help="timed launches per cell (a warmup is dropped)")
+    ap.add_argument("--gate", type=float, default=4.0, help="refuse a run above this 1-minute load average")
+    ap.add_argument("--spock-version", required=True)
+    ap.add_argument("--versions", metavar="FILE", help="snapshot whose versions block to copy")
+    ap.add_argument("--date", default="2027-01-01")
+    ap.add_argument("--timeout", type=int, default=120)
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+
+    def pairs(items, kind):
+        out = {}
+        for item in items:
+            platform, _, path = item.partition("=")
+            if platform not in PLATFORM_LABELS or not path:
+                sys.exit(f"--{kind} needs PLATFORM=FILE with PLATFORM in {sorted(PLATFORM_LABELS)}")
+            out[platform] = path
+        return out
+
+    cold_files, warm_files = pairs(a.cold, "cold"), pairs(a.warm, "warm")
+    if set(cold_files) != set(warm_files):
+        sys.exit("every platform needs both a --cold and a --warm file")
+    if not cold_files:
+        sys.exit("nothing to build")
+
+    platforms = {}
+    for platform, cold_path in cold_files.items():
+        label = PLATFORM_LABELS[platform]
+        cold_meta, cold = load(cold_path, f"{label} cold", a.gate)
+        warm_meta, warm = load(warm_files[platform], f"{label} warm", a.gate)
+        if cold_meta["spock_sha256_16"] != warm_meta["spock_sha256_16"]:
+            sys.exit(f"{label}: cold is {cold_meta['spock_sha256_16']} but warm is "
+                     f"{warm_meta['spock_sha256_16']}; a cold and a warm cell must be the same binary")
+        platform_block = {
+            "label": label,
+            "host": cold_meta.get("host"),
+            "os": cold_meta.get("os"),
+            "workers": cold_meta.get("workers"),
+            "spock_sha256_16": cold_meta["spock_sha256_16"],
+            "cold_s": {},
+            "warm_s": {},
+            "cold_samples_s": {},
+            "warm_samples_s": {},
+        }
+        for case in CASES:
+            for samples, kind, key, sample_key in (
+                (cold, "cold", "cold_s", "cold_samples_s"),
+                (warm, "warm", "warm_s", "warm_samples_s"),
+            ):
+                chosen = cell(samples.get(case, []), case, a.samples, f"{label} {kind}")
+                platform_block[sample_key][case] = chosen
+                platform_block[key][case] = min(chosen)
+        platforms[platform] = platform_block
+
+    versions = {}
+    if a.versions:
+        versions = json.loads(Path(a.versions).read_text())["versions"]
+    versions["spock"] = a.spock_version
+
+    doc = {
+        "date": a.date,
+        "timeout_s": a.timeout,
+        "method": (
+            "Cold: a fresh SPOCK_CACHE_DIR per launch, no warmup and no --no-cache, so the PTX or Metal "
+            "kernel compiles and the report store is empty (a first-time user). Warm: the compiled-kernel "
+            "cache is kept and only the report store is cleared per launch. Each host was gated on a "
+            f"1-minute load average below {a.gate}; the fastest of {a.samples} launches is shown and all "
+            "samples are kept."
+        ),
+        "versions": versions,
+        "platforms": platforms,
+    }
+    Path(a.out).write_text(json.dumps(doc, indent=2) + "\n")
+    for platform, p in platforms.items():
+        for kind in ("cold", "warm"):
+            for case, secs in p[f"{kind}_s"].items():
+                print(f"{p['label']:<6} {kind:<4} {case:<18} {secs:.6f}  {p[f'{kind}_samples_s'][case]}")
+    print(f"wrote {a.out}")
+
+
+if __name__ == "__main__":
+    main()

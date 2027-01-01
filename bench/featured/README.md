@@ -87,6 +87,25 @@ PTX cache and pays a 0.4–1.7 s clang++ compile per launch, so it is not used. 
 timed launch is gated on the 1-minute load average (< 4.0); raw JSONL records the load
 averages and binary hashes.
 
+## Cold and warm starts
+
+[`cold_cache.py`](cold_cache.py) builds
+[`2027-01-01-spock-cold-cache.json`](../results/2027-01-01-spock-cold-cache.json), the
+cold-vs-warm table on `/benchmarks`, from raw JSONL runs. Cold is a fresh
+`SPOCK_CACHE_DIR` per launch; warm keeps the compiled-kernel cache and clears only the
+report store. It refuses to mix a cold and a warm cell from different binaries or a
+launch above the load gate, so the two sides are always the same build on the same
+host.
+
+```sh
+python3 bench/featured/cold_cache.py \
+  --cold macos=cold_mac.jsonl --warm macos=warm_mac.jsonl \
+  --cold linux=cold_linux.jsonl --warm linux=warm_linux.jsonl \
+  --spock-version '0.22.0-dev (ff76c531)' \
+  --versions bench/results/2027-01-01-spock-cold-cache.json \
+  --out bench/results/2027-01-01-spock-cold-cache.json
+```
+
 **Compare tools only within one host.** These are same-host comparisons: the two
 machines have different core counts and GPUs, so a time from one row must not be
 compared with a time from the other. Hardware and startup costs affect the results,
