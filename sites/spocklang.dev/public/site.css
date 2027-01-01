@@ -2510,6 +2510,7 @@ body:not(.play) > main {
 }
 
 .umatrix-section-head {
+  scroll-margin-top: 76px;
   margin-bottom: 14px;
 }
 
@@ -2977,6 +2978,7 @@ body:not(.play) > main {
 }
 
 .umatrix-viz-box {
+  container-type: inline-size;
   padding: 14px 16px;
   border-radius: 10px;
   background: var(--surface);
@@ -2995,6 +2997,7 @@ body:not(.play) > main {
 }
 
 .umatrix-viz-title {
+  overflow-wrap: anywhere;
   font: 700 11px/1.2 var(--font-mono);
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -3252,11 +3255,17 @@ body:not(.play) > main {
   .umatrix-row td:not(:first-child), .umatrix-table thead th:not(:first-child) { padding-inline: 9px; }
   .umatrix-table .umatrix-cell-sub { max-width: 120px; overflow-wrap: anywhere; }
   .umatrix-table tbody tr:not(.umatrix-row) > .umatrix-col-name { padding: 8px 10px; }
+}
+
+/* A narrow chart can be a phone drawer or one of three desktop panels. */
+@container (max-width: 360px) {
   .umatrix-bar-row {
-    grid-template-columns: 98px minmax(52px, 1fr) 58px 44px;
-    gap: 7px;
+    grid-template-columns: minmax(0, 1fr) 62px 54px;
+    gap: 4px 7px;
     font-size: 12px;
   }
+  .umatrix-bar-label { white-space: normal; overflow-wrap: anywhere; }
+  .umatrix-bar-svg { grid-row: 2; grid-column: 1 / -1; }
 }
 
 /* ── Shared page kicker and stat strip (pageHead / statStrip) ─────────── */
