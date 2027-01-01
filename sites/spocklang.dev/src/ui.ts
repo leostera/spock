@@ -16,7 +16,7 @@ import { paintTerminal } from './sessions.ts';
 export const REPO = 'https://github.com/leostera/spock';
 export const LATEST_CHANGELOG_PATH = `/changelog/v${EXAMPLES_VERSION.replace(/\.0$/, '')}`;
 /** Cache-busting revision for /site.css, /site.js, and /changelog-viz.js. */
-export const ASSET_REV = '20270101c';
+export const ASSET_REV = '20270101d';
 
 export type NavSection =
   | 'home'
