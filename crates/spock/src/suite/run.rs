@@ -512,10 +512,9 @@ fn gpu_check(
     if std::env::var_os("SPOCK_GPU_DAEMON").as_deref() != Some(std::ffi::OsStr::new("0"))
         && std::env::var_os("SPOCK_GPU_DEBUG").is_none()
         && std::env::var_os("SPOCK_CUDA_DEBUG").is_none()
+        && let Ok((pid, result)) = spock_cli::daemon::cuda::check(program, options, root.clone())
     {
-        if let Ok((pid, result)) = spock_cli::daemon::cuda::check(program, options, root.clone()) {
-            return (Ok(result), Some(pid));
-        }
+        return (Ok(result), Some(pid));
     }
     let backend = spock_gpu::Backend::Auto;
     let result = match root.as_deref() {

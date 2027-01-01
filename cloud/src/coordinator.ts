@@ -180,9 +180,6 @@ export class JobCoordinatorCore {
                 shardTimedOut = true;
                 shardAc.abort("tier1_timeout");
               }, t1TimeoutMs);
-              if (typeof (t1Timer as unknown as { unref?: () => void }).unref === "function") {
-                (t1Timer as unknown as { unref: () => void }).unref();
-              }
               try {
                 const res = await dispatchT1(tier1Meta, body, shard, shardAc.signal);
                 if (t1Controller.signal.aborted || controller.signal.aborted) return;
@@ -326,9 +323,6 @@ export class JobCoordinatorCore {
             const shardTimer = setTimeout(() => {
               shardAc.abort(new Error(`shard timed out after ${shardTimeoutMs}ms`));
             }, shardTimeoutMs);
-            if (typeof (shardTimer as unknown as { unref?: () => void }).unref === "function") {
-              (shardTimer as unknown as { unref: () => void }).unref();
-            }
             try {
               const res = await this.deps.dispatchShard(runnerName, shardReq, shardAc.signal);
               if (!res.ok) {
