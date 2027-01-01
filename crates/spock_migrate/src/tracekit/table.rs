@@ -54,6 +54,14 @@ fn sequence(rows:&[Expr])->Expr{
     expr(ExprKind::TupleLit(rows.to_vec()))
 }
 
+/// Replace the reviewed `StreamEvent` placeholder with an immutable table of the
+/// completed recording plus a trailing `End` row. This is sound only under the
+/// protocol invariant `binding::instrument` enforces (sole `StreamEvent(cursor)`
+/// read, cursor starts at 1 and advances by one per read, non-reading GC arm,
+/// no other `StreamEvent` anywhere): it makes every read index equal the state's
+/// own cursor, which is nondecreasing, so the 4096-entry FIFO can never evict a
+/// value before the model reads it. The verdict consumer re-proves that window
+/// over the explored graph before reporting `Accepted`.
 pub(super) fn install(module:&mut TlaModule,recording:&recording::CompletedRecording)->Result<(),String>{
     let mut rows=recording.events().iter().map(literal).collect::<Result<Vec<_>,_>>()?;
     rows.push(literal(&Value::Record(BTreeMap::from([("e".into(),Value::String("End".into()))])))?);

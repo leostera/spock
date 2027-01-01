@@ -50,6 +50,18 @@ pub(super) fn check_origin(root:&TlaModule, modules:&HashMap<String,TlaModule>, 
 
 /// The only consumer of this program must classify the End observer and
 /// verify cursor edges, complete exploration and FIFO retention together.
+///
+/// The immutable table installed by [`table::install`] matches the Java reader
+/// only under the invariant [`binding::instrument`] enforces: every user
+/// `StreamEvent` occurrence is `StreamEvent(cursor)` (plus the observer the
+/// builder installs behind the same guard), the cursor starts at 1, a reading
+/// step advances it by exactly one, the frame/GC arm is `UNCHANGED cursor` and
+/// reads nothing, and no other definition, assumption or configured invariant
+/// reads the stream. Under it every model read index equals that state's cursor
+/// and the cursor never decreases, so a read can never ask for an index the
+/// 4096-entry FIFO already evicted (index == loaded). The consumer still checks
+/// this over the explored graph and reports `Incomplete` rather than `Accepted`
+/// when its conservative window cannot prove it.
 pub struct Replay {
     pub program: spock_ir::Program,
     pub cursor: String,
