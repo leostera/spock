@@ -109,12 +109,20 @@ python3 bench/featured/cold_cache.py \
   --cold linux=cold_linux.jsonl --warm linux=warm_linux.jsonl \
   --no-daemon linux=cold_linux_nodaemon.jsonl \
   --first-launch linux=first_launch_linux.jsonl \
-  --spock-version '0.22.0 (6cf58e0a)' \
+  --spock-version '0.22.0 (6cf58e0a) on Linux; 0.22.0-dev (ff76c531) on macOS' \
+  --platform-version 'linux=0.22.0 (6cf58e0a)' \
+  --platform-version 'macos=0.22.0-dev (ff76c531)' \
   --commit macos=ff76c531 --commit linux=6cf58e0a \
   --versions bench/results/2026-12-31-checkers.json \
   --checkers bench/results/2026-12-31-checkers.json \
   --out bench/results/2027-01-01-spock-cold-cache.json
 ```
+
+`--platform-version` names the build each host actually measured; `--spock-version` is
+the combined label the snapshot records at the top level, so it must name both hosts
+when they differ (the hosts above ran the v0.22.0 release on Linux and a development
+build on macOS). If only one host carries a `--platform-version`, the top-level version
+still comes from `--spock-version`.
 
 `--commit` records the source commit behind each host's measured binary, and
 `--checkers` copies the fastest competing tool per case into `fastest_other`, so the
