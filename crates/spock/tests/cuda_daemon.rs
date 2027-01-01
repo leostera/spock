@@ -236,9 +236,27 @@ fn gpu_successes_are_cached_like_cpu_ones_and_fallback_still_populates_it() {
     assert_eq!(cached, gpu);
     // A fresh model that falls back to the CPU populates the same cache.
     f.counter(5);
-    let (cpu, notes) = run(true);
+    let fallback = |hide_gpu: bool| {
+        let mut cmd = f.spock();
+        cmd.args([
+            "check",
+            "--local",
+            "counter.spock",
+            "--gpu",
+            "--exact",
+            "--workers",
+            "1",
+            "--no-config",
+            "--json",
+        ]);
+        if hide_gpu {
+            cmd.env("CUDA_VISIBLE_DEVICES", "");
+        }
+        check(&mut cmd, 6)
+    };
+    let (cpu, notes) = fallback(true);
     assert!(notes.contains("falling back to CPU"), "{notes}");
-    let (cached_cpu, notes) = run(true);
+    let (cached_cpu, notes) = fallback(true);
     assert!(notes.contains("answered from the cache"), "{notes}");
     assert_eq!(cached_cpu, cpu);
 }
