@@ -349,20 +349,28 @@ Measured on the Linux host (`starbase2`, 64 CPUs, RTX 2080 Ti, `sm_75`, 68 SMs, 
 Cold starts from a fresh `SPOCK_CACHE_DIR` per launch with a resident CUDA worker and
 keeps the driver's `~/.nv/ComputeCache`; warm reuses the PTX cache and the resident
 worker; `--no-cache` skips only the answer cache (RFD0002) and still reuses the PTX
-disk cache and the resident worker, while `SPOCK_CUDA_NO_CACHE=1` runs without both.
-Each row is the median of three runs, all with the expected exact distinct counts.
+disk cache and the resident worker (it used to drop both), while
+`SPOCK_CUDA_NO_CACHE=1` runs without either. Each row is the median of three runs, all
+with the expected exact distinct counts.
 
-| Model | Distinct | Cold before (2027-01-01 00:18) | Cold now | Warm now | `--no-cache` | No cache, no worker |
-|---|---:|---:|---:|---:|---:|---:|
-| `two_phase_9` | 10,340,352 | 0.981 s | 0.332 s | 0.097 s | 0.332 s | 0.622 s |
-| `tcommit_14` | 4,799,352 | 1.802 s | 0.360 s | 0.081 s | 0.361 s | 0.620 s |
-| `readers_writers_4` | 2,192,020 | 1.672 s | 0.407 s | 0.063 s | 0.414 s | 0.682 s |
-| `ewd426_7` | 823,543 | 0.436 s | 0.396 s | 0.199 s | 0.409 s | 0.689 s |
+| Model | Distinct | Cold before (2027-01-01 00:18) | Cold now | Warm now | No cache, no worker |
+|---|---:|---:|---:|---:|---:|
+| `two_phase_9` | 10,340,352 | 0.981 s | 0.338 s | 0.094 s | 0.622 s |
+| `tcommit_14` | 4,799,352 | 1.802 s | 0.362 s | 0.056 s | 0.620 s |
+| `readers_writers_4` | 2,192,020 | 1.672 s | 0.328 s | 0.043 s | 0.682 s |
+| `ewd426_7` | 823,543 | 0.436 s | 0.385 s | 0.180 s | 0.689 s |
 
-The cold compile (`jit`) is now 247, 280, 346 and 186 ms, with BFS 63, 28, 11 and
-14 ms. `clang++ -O1` alone (stdin to stdout, one thread, `sm_75`) takes 232, 265, 328
-and 160 ms for the emitted modules (66.0, 107.3, 118.6 and 30.3 KB). The first launch
-after the previous daemon has exited adds about 0.2 s for driver and context setup.
+A further change shares actions across two flattened choices: when an action flattens
+`N * M` ground actions whose emitted bodies differ by both the outer and inner index,
+the shared function reads them back as `_choice / M` and `_choice % M`. That merges
+`readers_writers_4`'s two 38 KB action functions into one 16 KB function of eight
+choices, and the module from 118.6 to 54.7 KB. Actions are grouped by body shape rather
+than name; the switch still visits each ground action by index.
+
+The cold compile (`jit`) is now 238, 286, 289 and 200 ms, with BFS 63, 28, 11 and 15 ms.
+`clang++ -O1` alone (stdin to stdout, one thread, `sm_75`) takes 220, 260, 200 and
+150 ms for the emitted modules (65.0, 107.3, 54.7 and 30.3 KB). The first launch after
+the previous daemon has exited adds about 0.2 s for driver and context setup.
 `-O1` is the default because it compiles about a quarter faster than `-O2` on these
 modules and the kernels run the same; `SPOCK_CUDA_OPT` overrides it. A daemon left
 over from another spock build is now stopped and replaced rather than refusing the

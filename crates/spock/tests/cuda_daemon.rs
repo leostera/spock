@@ -177,6 +177,32 @@ fn checks_reuse_one_worker_across_edits_and_recover_after_worker_exit() {
     assert_eq!(recovered, local);
 }
 
+/// Milliseconds after "jit " in a GPU note, e.g. "jit 237.8 ms".
+fn jit_ms(note: &str) -> f64 {
+    let (_, rest) = note.split_once("jit ").unwrap_or_else(|| panic!("{note}"));
+    rest.split_once(" ms").unwrap().0.parse().unwrap()
+}
+
+#[test]
+#[ignore = "requires an NVIDIA GPU"]
+fn no_cache_still_reuses_compiled_cuda_kernels() {
+    let f = Fixture::new();
+    f.counter(3);
+    let (_, first) = resident(&f, 4);
+    let ptx = f.0.path().join("cache/cuda-ptx");
+    assert!(fs::read_dir(&ptx).unwrap().next().is_some(), "the compiler cache is kept");
+    // The same model and cache dir compile no kernel again, still without the answer cache.
+    let (_, notes) = check(f.check().arg("--gpu"), 4);
+    assert!(notes.contains("resident worker"), "{notes}");
+    assert!(jit_ms(&notes) < 50.0, "{notes}");
+    let (_, again) = resident(&f, 4);
+    assert_eq!(first, again);
+    // SPOCK_CUDA_NO_CACHE=1 still bypasses the PTX cache and module reuse.
+    let (_, bypassed) = check(f.check().arg("--gpu").env("SPOCK_CUDA_NO_CACHE", "1"), 4);
+    assert!(bypassed.contains("checked on CUDA GPU"), "{bypassed}");
+    assert!(jit_ms(&bypassed) > 50.0, "{bypassed}");
+}
+
 #[test]
 #[ignore = "requires an NVIDIA GPU"]
 fn gpu_only_runs_skip_the_cpu_cache_and_fallback_still_populates_it() {
