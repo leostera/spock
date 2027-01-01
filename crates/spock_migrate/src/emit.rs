@@ -787,8 +787,10 @@ fn emit_layout(
     }
     // Keep the original diagnostics unless the configured slice checks
     // without any warnings. Unsupported syntax is never a layout failure.
+    // A configured layout must be pinned even when the generic sum layout
+    // happens to typecheck, so editing the emitted model's constants can
+    // never select a different layout.
     if let Some(original) = original
-        && !typecheck_errors.is_empty()
         && em.unsupported_errors.is_empty()
         && let Some(selected) = crate::configured_records::slice(original, cfg)
     {
@@ -10204,6 +10206,33 @@ impl<'a> Emitter<'a> {
                         return format!("{b}.1");
                     }
                 }
+                // A record table whose rows share one shape can still read a
+                // field only some rows carry (`Drives[d].wq`). TLA+ makes that
+                // read an evaluation error, not a static one, so keep the
+                // failure lazy instead of emitting a field the struct lacks.
+                if let Some(Ty::Struct(sn)) = &bty
+                    && let Some(sd) = self.env.structs.get(sn)
+                    && !sd.fields.iter().any(|(k, _)| k == field)
+                {
+                    let ty = expected
+                        .filter(|t| !matches!(t, Ty::Var(_) | Ty::Unknown(_)))
+                        .cloned()
+                        .or_else(|| {
+                            self.env
+                                .structs
+                                .values()
+                                .find_map(|other| {
+                                    other
+                                        .fields
+                                        .iter()
+                                        .find(|(k, _)| k == field)
+                                        .map(|(_, t)| t.clone())
+                                })
+                        })
+                        .unwrap_or(Ty::Int);
+                    let absent = missing_field_value(&ty);
+                    return format!("({{ let _record = {b}; {absent} }})");
+                }
                 format!("{b}.{}", to_snake(field))
             }
             ExprKind::TupleLit(items) => {
@@ -15907,6 +15936,15 @@ impl<'a> Emitter<'a> {
     // A bare sentinel `None` in a record field needs the field's option type,
     // because the literal itself carries no type for inference.
     fn typed_field_value(&mut self, val: &Expr, scope: &Scope, fty: &Ty) -> String {
+        // A record table row may write `<<>>` in a slot whose siblings (and
+        // therefore the field type) are sets, as AtomicLog's SingletonDrive
+        // does with `childDrives`. `<<>>` is the empty set only in that
+        // record-field position, so keep the reconciliation local.
+        if matches!(fty, Ty::Set(_))
+            && matches!(&val.kind, ExprKind::TupleLit(items) if items.is_empty())
+        {
+            return "{}".into();
+        }
         let vs = self.emit_expr(val, scope, Some(fty));
         if vs == "None"
             && let Ty::Option(inner) = fty

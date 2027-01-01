@@ -874,6 +874,205 @@ impl Solver {
         true
     }
 
+    // A configured constant bound to an operator denotes that operator's
+    // value. Where both sides hold one record shape per key (a drive table,
+    // a configured layout), keep every shape in a sum instead of letting
+    // unification keep only the first one.
+    fn merge_row_shapes(&mut self, current: &Ty, target: &Ty, env: &mut TypeEnv) -> Ty {
+        let cur = self.resolve(current);
+        let tgt = self.resolve(target);
+        match (&cur, &tgt) {
+            (Ty::Map(k1, v1), Ty::Map(k2, v2)) => {
+                let key = self.merge_row_shapes(k1, k2, env);
+                let value = self.merge_row_shapes(v1, v2, env);
+                Ty::Map(Box::new(key), Box::new(value))
+            }
+            (Ty::Struct(a), Ty::Struct(b))
+                if a != b
+                    && self.record_rows_are_distinct(a, b, env)
+                    && !has_tagged_discriminant(a, b, env, self) =>
+            {
+                let sum = find_or_create_sum_type(&cur, &tgt, "configured", env);
+                self.record_sum_supersets(&sum, env);
+                if let Ty::Sum(name) = &sum {
+                    self.join_sum_row_fields(name, env);
+                }
+                sum
+            }
+            // An unconstrained hole (`<<>>`, `{}`) takes the concrete sibling
+            // shape without binding the hole: two constants may override the
+            // same operator with separately declared element types.
+            (Ty::Var(_), _) | (Ty::Unknown(_), _) => tgt,
+            (_, Ty::Var(_)) | (_, Ty::Unknown(_)) => cur,
+            (Ty::Set(a), Ty::Set(b)) => {
+                Ty::Set(Box::new(self.merge_row_shapes(a, b, env)))
+            }
+            (Ty::Seq(a), Ty::Seq(b)) => {
+                Ty::Seq(Box::new(self.merge_row_shapes(a, b, env)))
+            }
+            (Ty::Option(a), Ty::Option(b)) => {
+                Ty::Option(Box::new(self.merge_row_shapes(a, b, env)))
+            }
+            (Ty::Tuple(xs), Ty::Tuple(ys)) if xs.len() == ys.len() => Ty::Tuple(
+                xs.iter()
+                    .zip(ys)
+                    .map(|(x, y)| self.merge_row_shapes(x, y, env))
+                    .collect(),
+            ),
+            _ => self.unify(&cur, &tgt),
+        }
+    }
+
+    // Two record layouts can share one slot only when the TLA+ value itself
+    // names the variant: their field sets must differ and neither payload may
+    // reach the other shape (that would make the sum infinitely nested).
+    fn record_rows_are_distinct(&self, a: &str, b: &str, env: &TypeEnv) -> bool {
+        let (Some(sa), Some(sb)) = (env.structs.get(a), env.structs.get(b)) else {
+            return false;
+        };
+        let keys = |sd: &StructDef| -> BTreeSet<String> {
+            sd.fields.iter().map(|(k, _)| k.clone()).collect()
+        };
+        if keys(sa) == keys(sb) {
+            return false;
+        }
+        // A projection over the sum must return one type from every variant.
+        // Shared fields may leave a hole (`{}` / `<<>>`) for a sibling to
+        // fill, but two different concrete storages (`Set` vs `Seq`) cannot
+        // be joined and the sum would be unprojectable.
+        for (name, ta) in &sa.fields {
+            let Some((_, tb)) = sb.fields.iter().find(|(k, _)| k == name) else { continue };
+            let ra = self.resolve(ta);
+            let rb = self.resolve(tb);
+            if ra == rb {
+                continue;
+            }
+            let empty_a = matches!(&ra, Ty::Set(e) | Ty::Seq(e)
+                if matches!(self.resolve_head(e), Ty::Var(_)));
+            let empty_b = matches!(&rb, Ty::Set(e) | Ty::Seq(e)
+                if matches!(self.resolve_head(e), Ty::Var(_)));
+            if !empty_a && !empty_b {
+                return false;
+            }
+        }
+        !self.reaches_struct(sa, b, env) && !self.reaches_struct(sb, a, env)
+    }
+
+    fn reaches_struct(&self, from: &StructDef, target: &str, env: &TypeEnv) -> bool {
+        let mut pending: Vec<Ty> = from.fields.iter().map(|(_, t)| t.clone()).collect();
+        let mut seen = HashSet::new();
+        while let Some(ty) = pending.pop() {
+            match self.resolve_head(&ty) {
+                Ty::Struct(n) => {
+                    if n == target {
+                        return true;
+                    }
+                    if seen.insert(n.clone())
+                        && let Some(sd) = env.structs.get(&n)
+                    {
+                        pending.extend(sd.fields.iter().map(|(_, t)| t.clone()));
+                    }
+                }
+                Ty::Set(t) | Ty::Seq(t) | Ty::Option(t) => pending.push((*t).clone()),
+                Ty::Map(k, v) => {
+                    pending.push((*k).clone());
+                    pending.push((*v).clone());
+                }
+                Ty::Tuple(ts) => pending.extend(ts),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    // Rows of one table can leave a shared field unconstrained (`kids |-> {}`)
+    // while a sibling row supplies its element type. Fill only those holes;
+    // distinct concrete field types keep their own storage.
+    fn join_sum_row_fields(&mut self, sum_name: &str, env: &mut TypeEnv) {
+        let Some(sd) = env.sums.get(sum_name) else { return };
+        let mut rows: Vec<(String, Vec<(String, Ty)>)> = Vec::new();
+        for (_, vt) in &sd.variants {
+            let Ty::Struct(n) = vt else { return };
+            let Some(st) = env.structs.get(n) else { return };
+            rows.push((n.clone(), st.fields.clone()));
+        }
+        let Some((_, first)) = rows.first() else { return };
+        let mut updates: Vec<(String, String, Ty)> = Vec::new();
+        for (name, _) in first {
+            let mut slots = Vec::new();
+            for (_, fields) in &rows {
+                let Some((_, t)) = fields.iter().find(|(k, _)| k == name) else {
+                    slots.clear();
+                    break;
+                };
+                slots.push(self.resolve(t));
+            }
+            if slots.is_empty() || slots.iter().all(|t| t == &slots[0]) {
+                continue;
+            }
+            // `<<>>` is both the empty sequence and the empty function. One
+            // configured row may write it in a slot where its siblings write
+            // `{}` (or the reverse); the empty literal takes the sibling shape.
+            let shape = |t: &Ty| -> Option<(bool, Ty)> {
+                match t {
+                    Ty::Set(e) if !matches!(self.resolve_head(e), Ty::Var(_)) => {
+                        Some((false, (**e).clone()))
+                    }
+                    Ty::Seq(e) if !matches!(self.resolve_head(e), Ty::Var(_)) => {
+                        Some((true, (**e).clone()))
+                    }
+                    _ => None,
+                }
+            };
+            let concrete: Vec<(bool, Ty)> = slots.iter().filter_map(shape).collect();
+            let empty_literal = |t: &Ty| -> bool {
+                matches!(t, Ty::Set(e) | Ty::Seq(e) if matches!(self.resolve_head(e), Ty::Var(_)))
+            };
+            if let Some((seq, elem)) = concrete.first()
+                && concrete.iter().all(|(s, e)| s == seq && e == elem)
+                && slots.iter().any(empty_literal)
+            {
+                let target = if *seq {
+                    Ty::Seq(Box::new(elem.clone()))
+                } else {
+                    Ty::Set(Box::new(elem.clone()))
+                };
+                for ((sn, _), slot) in rows.iter().zip(slots.iter()) {
+                    if empty_literal(slot) {
+                        updates.push((sn.clone(), name.clone(), target.clone()));
+                    }
+                }
+                continue;
+            }
+            let concrete: Vec<&Ty> = slots.iter().filter(|t| !ty_has_var(t)).collect();
+            let Some(first_concrete) = concrete.first() else { continue };
+            if !concrete.iter().all(|t| t == first_concrete) {
+                continue;
+            }
+            for ((sn, _), slot) in rows.iter().zip(slots.iter()) {
+                if ty_has_var(slot) {
+                    updates.push((sn.clone(), name.clone(), (*first_concrete).clone()));
+                }
+            }
+        }
+        for (sn, name, ty) in updates {
+            if let Some(st) = env.structs.get_mut(&sn)
+                && let Some((_, slot)) = st.fields.iter_mut().find(|(k, _)| k == &name)
+            {
+                // An unconstrained empty literal (`<<>>` or `{}`) adopts the
+                // shape its sibling rows use; this is the TLA+ convention that
+                // `<<>>` is also the empty function, kept local to one table.
+                let empty_literal = matches!(slot, Ty::Set(e) | Ty::Seq(e)
+                    if matches!(self.resolve_head(e), Ty::Var(_)));
+                if empty_literal && matches!(ty, Ty::Set(_) | Ty::Seq(_)) {
+                    *slot = ty;
+                } else {
+                    self.unify(slot, &ty);
+                }
+            }
+        }
+    }
+
     fn splits_string_sequence(&self, strs: &[String]) -> bool {
         self.seq_string_sets.iter().any(|seq| {
             strs.iter().any(|s| seq.contains(s)) && !seq.iter().all(|s| strs.contains(s))
@@ -1872,6 +2071,25 @@ fn infer_layout(
     }
 
     // 10. Resolve final state variable types, sentinel base types, and constant types.
+    // A configured constant bound to an operator (`Drives <- SingletonDrive`)
+    // denotes that operator's value, so its declared type follows the
+    // operator's inferred result instead of only the uses that mention it.
+    let override_types: Vec<(String, Ty)> = env
+        .cfg_overrides
+        .iter()
+        .filter(|(name, _)| env.consts.contains_key(*name))
+        .filter_map(|(name, target)| {
+            let (params, ret) = op_raw_sigs.get(target)?;
+            params.is_empty().then(|| (name.clone(), ret.clone()))
+        })
+        .collect();
+    for (name, target_ty) in override_types {
+        let Some(current) = env.consts.get(&name).map(|ci| ci.ty.clone()) else { continue };
+        let merged = solver.merge_row_shapes(&current, &target_ty, &mut env);
+        if let Some(ci) = env.consts.get_mut(&name) {
+            ci.ty = merged;
+        }
+    }
     let var_names: Vec<_> = env.vars.keys().cloned().collect();
     for v in var_names {
         let resolved = solver.resolve(&env.vars[&v]);
@@ -5393,6 +5611,50 @@ fn infer_expr(
                         let value = find_or_create_sum_type(&lv, &rv, "override_value", env);
                         return Ty::Map(Box::new(key), Box::new(value));
                     }
+                    // Override selects between record rows of different shapes
+                    // (`(0 :> [.., N |-> 3]) @@ [d \in 1..2 |-> [..]]`).
+                    if let (Ty::Map(lk, lv), Ty::Map(rk, rv)) =
+                        (solver.resolve(&lt), solver.resolve(&rt))
+                        && let (Ty::Struct(a), Ty::Struct(b)) = (lv.as_ref(), rv.as_ref())
+                        && a != b
+                        && solver.record_rows_are_distinct(a, b, env)
+                        && !has_tagged_discriminant(a, b, env, solver)
+                    {
+                        // `f @@ g` keeps every key of both operands, so the key
+                        // type is their union, not one operand's declared range.
+                        let lkr = solver.resolve(&lk);
+                        let rkr = solver.resolve(&rk);
+                        let key = if lkr == rkr {
+                            solver.unify(&lk, &rk)
+                        } else if lkr.is_int_like() && rkr.is_int_like() {
+                            Ty::Int
+                        } else {
+                            solver.unify(&lk, &rk)
+                        };
+                        let value = find_or_create_sum_type(&lv, &rv, "override_value", env);
+                        solver.record_sum_supersets(&value, env);
+                        if let Ty::Sum(name) = &value {
+                            solver.join_sum_row_fields(name, env);
+                        }
+                        return Ty::Map(Box::new(key), Box::new(value));
+                    }
+                    // `f @@ g` keeps every key of both operands. When one row
+                    // literal supplies a key outside the other's declared
+                    // range (`0 :> row @@ [d \in 1..2 |-> row]`), unifying the
+                    // keys would narrow to `1..=2` and drop key `0`.
+                    if let (Ty::Map(lk, lv), Ty::Map(rk, rv)) =
+                        (solver.resolve(&lt), solver.resolve(&rt))
+                    {
+                        let lkr = solver.resolve(&lk);
+                        let rkr = solver.resolve(&rk);
+                        let key = if lkr.is_int_like() && rkr.is_int_like() && lkr != rkr {
+                            Ty::Int
+                        } else {
+                            solver.unify(&lk, &rk)
+                        };
+                        let value = solver.unify(&lv, &rv);
+                        return Ty::Map(Box::new(key), Box::new(value));
+                    }
                     solver.unify(&lt, &rt)
                 }
                 _ => solver.fresh(),
@@ -6004,6 +6266,23 @@ fn infer_expr(
                 solver.record_sum_supersets(&sum, env);
                 return sum;
             }
+            // A condition can select between two record layouts (configured
+            // drive trees, tables whose rows carry different fields). Their
+            // field names decide the variant, so keep both shapes in a sum
+            // instead of silently dropping the second one. A string tag is
+            // still lowered to a tagged enum by the clash pass.
+            if let (Ty::Struct(a), Ty::Struct(b)) = (&r1, &r2)
+                && a != b
+                && solver.record_rows_are_distinct(a, b, env)
+                && !has_tagged_discriminant(a, b, env, solver)
+            {
+                let sum = find_or_create_sum_type(&r1, &r2, "conditional", env);
+                solver.record_sum_supersets(&sum, env);
+                if let Ty::Sum(name) = &sum {
+                    solver.join_sum_row_fields(name, env);
+                }
+                return sum;
+            }
             if let (Ty::Sum(s1), Ty::Sum(s2)) = (&r1, &r2)
                 && s1 != s2
             {
@@ -6528,7 +6807,26 @@ fn infer_expr(
                                 slot.1 = joint;
                             }
                         } else {
-                            solver.unify_field(ft, et, env);
+                            let before = solver.resolve(ft);
+                            let merged = solver.unify_field(ft, et, env);
+                            // Joining an unconstrained empty literal (`<<>>` or
+                            // `{}`) with a concrete sibling produces a fresh
+                            // composite type instead of binding a variable in
+                            // place, so the struct slot keeps its stale shape.
+                            // Write it back only for that empty-literal case: a
+                            // free `Var` slot stays free so later rows can still
+                            // widen it (`field_join`).
+                            let empty_literal = matches!(&before, Ty::Set(e) | Ty::Seq(e)
+                                if matches!(solver.resolve_head(e), Ty::Var(_)));
+                            if empty_literal
+                                && matches!(merged, Ty::Set(_) | Ty::Seq(_))
+                                && let Some(slot) = env
+                                    .structs
+                                    .get_mut(&sname)
+                                    .and_then(|r| r.fields.iter_mut().find(|(n, _)| n == fk))
+                            {
+                                slot.1 = merged;
+                            }
                         }
                     }
                 }
@@ -9069,6 +9367,27 @@ fn sum_parts(a: &Ty, b: &Ty, env: &TypeEnv) -> Vec<Ty> {
 
 fn find_or_create_sum_type(a: &Ty, b: &Ty, hint_name: &str, env: &mut TypeEnv) -> Ty {
     find_or_create_sum_from_parts(sum_parts(a, b, env), hint_name, env)
+}
+
+/// A shared string field the clash pass lowers to a tagged enum keeps its
+/// own representation, so the record-row sum must not take it over.
+fn has_tagged_discriminant(a: &str, b: &str, env: &TypeEnv, solver: &Solver) -> bool {
+    let candidates = ["type", "kind", "tag", "mtype", "op", "procedure", "t"];
+    let (Some(sa), Some(sb)) = (env.structs.get(a), env.structs.get(b)) else { return false };
+    candidates.iter().any(|name| {
+        let lookup = |sd: &StructDef| {
+            sd.fields
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, t)| solver.resolve(t))
+        };
+        match (lookup(sa), lookup(sb)) {
+            (Some(x), Some(y)) => {
+                matches!(x, Ty::Str | Ty::Enum(_)) && matches!(y, Ty::Str | Ty::Enum(_))
+            }
+            _ => false,
+        }
+    })
 }
 
 fn find_or_create_sum_from_parts(parts: Vec<Ty>, hint_name: &str, env: &mut TypeEnv) -> Ty {
