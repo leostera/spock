@@ -9997,7 +9997,13 @@ impl<'a> Emitter<'a> {
                             Ty::Int | Ty::Nat | Ty::Range { .. } | Ty::Alias(_) => "0".to_string(),
                             Ty::Bool => "false".to_string(),
                             Ty::Str => "\"\"".to_string(),
-                            Ty::Option(_) => "None".to_string(),
+                            // `None` needs its option type at the empty map's
+                            // value position, as hudi's `EmptyFileEntries`.
+                            Ty::Option(inner)
+                                if !matches!(inner.as_ref(), Ty::Unknown(_) | Ty::Var(_)) =>
+                            {
+                                format!("{{ let _none: {} = None; _none }}", vt.render())
+                            }
                             // The body of a map over no keys is unreachable.
                             // Its value type need not be enumerable.
                             _ => missing_field_value(vt),
