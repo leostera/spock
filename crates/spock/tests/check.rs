@@ -330,10 +330,11 @@ fn a_second_run_is_answered_from_the_cache_with_the_same_output() {
     let dir = tempfile::tempdir().unwrap();
     let location = dir.path().to_str().unwrap();
     let args = ["check", "specs/two_phase.spock", "--cache-dir", location];
-    let first = spock(&args);
+    // Ask for the GPU so the first run takes the GPU path where the machine has one
+    // (elsewhere it falls back to the CPU). A GPU success is the same answer as the
+    // CPU, so it is stored under the same report key and a default run must not re-check.
+    let first = spock(&[&args[..], &["--gpu"]].concat());
     let second = spock(&args);
-    // Default GPU checks two_phase on Metal when it can. That success is the same
-    // answer as the CPU, so it is stored and the second run must not re-check.
     assert_eq!((second.code, &second.stdout), (first.code, &first.stdout));
     assert!(!first.stderr.contains("answered from the cache"), "{}", first.stderr);
     assert!(
