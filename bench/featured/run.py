@@ -17,6 +17,10 @@ TOOLS = ("spock", "sTLA+", "warpspec", "manyan", "everystate", "TLC", "Quint")
 COUNTS = re.compile(r"([\d,]+) states generated, ([\d,]+) distinct states found, 0 states left on queue")
 
 
+WORKERS = 12
+WARPSPEC_CPU = False
+
+
 def prepare(work, key, tool):
     case = CASES[key]
     if tool == "spock":
@@ -24,7 +28,7 @@ def prepare(work, key, tool):
         file = key + ".spock"
         (work / file).write_text(source + "\n\n" + case["model"] + "\n")
         model = case["model"].split()[1]
-        return ["spock", "check", file, "--model", model, "--workers", "12", "--no-cache", "--json"]
+        return ["spock", "check", file, "--model", model, "--workers", str(WORKERS), "--json"]
 
     if tool == "Quint":
         source = ""
@@ -33,7 +37,7 @@ def prepare(work, key, tool):
             source = path.read_text() + "\n"
         file = key + ".qnt"
         (work / file).write_text(source + (HERE / file).read_text())
-        (work / "quint-tlc.json").write_text('{"workers":12, "maxHeap":"-Xmx5g","stackSize":"-Xss16m"}\n')
+        (work / "quint-tlc.json").write_text(f'{{"workers":{WORKERS}, "maxHeap":"-Xmx5g","stackSize":"-Xss16m"}}\n')
         return ["quint", "verify", "--backend", "tlc", "--tlc-config", "quint-tlc.json",
                 "--verbosity", "3", "--main", case["main"], *case["args"], file]
 
@@ -50,13 +54,15 @@ def prepare(work, key, tool):
     spec = case["tla"] + ".tla"
     (work / cfg).write_text(case["config"])
     if tool == "warpspec":
-        return [tool, "check", "--cpu", "--threads", "12", spec, cfg]
+        if WARPSPEC_CPU:
+            return [tool, "check", "--cpu", "--threads", str(WORKERS), spec, cfg]
+        return [tool, "check", "--gpu", spec, cfg]
     if tool in ("manyan", "everystate"):
         jit = ["-jit"] if tool == "manyan" else []
-        return [tool, "-workers", "12", *jit, "-lncheck", "final", "-config", cfg, spec]
+        return [tool, "-workers", str(WORKERS), *jit, "-lncheck", "final", "-config", cfg, spec]
     command = (["stla", "-Xmx6g", "tlc"] if tool == "sTLA+" else
                ["java", "-XX:+UseParallelGC", "-Xmx6g", "-cp", os.environ["TLC_JAR"], "tlc2.TLC"])
-    return [*command, "-workers", "12", "-lncheck", "final", "-cleanup", "-metadir", "states",
+    return [*command, "-workers", str(WORKERS), "-lncheck", "final", "-cleanup", "-metadir", "states",
             "-config", cfg, spec]
 
 
@@ -88,7 +94,7 @@ def measure(key, tool, *, gpu=False, warmup=False):
     samples = []
     env = os.environ.copy()
     if tool == "Quint":
-        env.update(_JAVA_OPTIONS="-Xmx5g -XX:ActiveProcessorCount=12", NODE_OPTIONS="--max-old-space-size=4096")
+        env.update(_JAVA_OPTIONS=f"-Xmx5g -XX:ActiveProcessorCount={WORKERS}", NODE_OPTIONS="--max-old-space-size=4096")
     for trial in range(-1 if warmup else 0, 3):
         with tempfile.TemporaryDirectory(prefix="spock-checkers-") as folder:
             args = prepare(Path(folder), key, tool)
@@ -124,7 +130,11 @@ if __name__ == "__main__":
     parser.add_argument("--tool", choices=[*TOOLS, "all"], default="spock")
     parser.add_argument("--gpu", action="store_true", help="require Spock to finish on Metal or CUDA")
     parser.add_argument("--warmup", action="store_true", help="validate one extra launch before timing")
+    parser.add_argument("--workers", type=int, default=12, help="worker count (12 on M4 Pro, 64 on the 2990WX)")
+    parser.add_argument("--warpspec-cpu", action="store_true", help="run warpspec with --cpu --threads N")
     options = parser.parse_args()
+    WORKERS = options.workers
+    WARPSPEC_CPU = options.warpspec_cpu
     if options.gpu and options.tool != "spock":
         parser.error("--gpu requires --tool spock")
     for model in CASES if options.model == "all" else [options.model]:

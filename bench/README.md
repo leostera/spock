@@ -79,10 +79,10 @@ Spock is the build of `de99e3c`, not the v0.12.0 release that shares its version
 
 Use a saved release-build Spock from the named commit. Install external tools **before** timing; nothing
 requires a system-wide install. The reference versions are native [NuSMV 2.7.0](https://nusmv.fbk.eu/downloads.html),
-[PRISM 4.11](https://github.com/prismmodelchecker/prism/releases/tag/v4.11),
-[`@informalsystems/quint@0.35.0`](https://github.com/quint-co/quint/releases/tag/v0.35.0), a JDK 21,
-and [Apalache 0.62.4](https://github.com/apalache-mc/apalache/releases/tag/v0.62.4) extracted at
-`$QUINT_HOME/apalache-dist-0.62.4/apalache/`. Do not launch a shared translation service.
+[PRISM 4.12](https://github.com/prismmodelchecker/prism/releases/tag/v4.12),
+[`@informalsystems/quint@0.35.1`](https://github.com/quint-co/quint/releases/tag/v0.35.1), a JDK 21,
+and [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) extracted at
+`$QUINT_HOME/apalache-dist-0.63.0/apalache/`. Do not launch a shared translation service.
 
 ```sh
 export SPOCK_BIN="$HOME/.cache/spock/spock-$(git rev-parse --short HEAD)" SPOCK_REV="$(git rev-parse HEAD)"

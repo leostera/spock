@@ -219,31 +219,31 @@ export function compareTlaPage(): string {
               <th scope="row">TLC</th>
               <td>TLA+</td>
               <td>JVM explicit-state</td>
-              <td>The gold-standard reference oracle for 25+ years; full LTL + fairness; slow on multi-million-state models (49.5 s on TwoPhase 9 RMs) and uses lossy 64-bit fingerprints by default.</td>
+              <td>The gold-standard reference oracle for 25+ years; full LTL + fairness; slow on multi-million-state models (38.1 s on TwoPhase 9 RMs) and uses lossy 64-bit fingerprints by default.</td>
             </tr>
             <tr>
               <th scope="row">warpspec</th>
               <td>TLA+</td>
               <td>Native CPU + Metal GPU</td>
-              <td>Blazing-fast compiled GPU checker for safety/invariants on TLA+ specs (168 ms on TwoPhase 9 RMs, 72.3 s on 562M LamportMutex); no liveness/fairness, no unbounded proofs, no trace checking.</td>
+              <td>Blazing-fast compiled GPU checker for safety/invariants on TLA+ specs (187 ms on TwoPhase 9 RMs, 88.3 s on 562M LamportMutex); no liveness/fairness, no unbounded proofs, no trace checking.</td>
             </tr>
             <tr>
               <th scope="row">everystate</th>
               <td>TLA+</td>
               <td>Rust native + WASM</td>
-              <td>Clean Rust TLA+ checker with liveness, browser WASM, and <code>conform</code> trace validation; 2–285× slower than Spock on large finite models (4.1 s on TwoPhase 9 RMs, 25.2 s on TCommit 14 RMs).</td>
+              <td>Clean Rust TLA+ checker with liveness, browser WASM, and <code>conform</code> trace validation; 2–176× slower than Spock on large finite models (2.20 s on TwoPhase 9 RMs, 11.9 s on TCommit 14 RMs).</td>
             </tr>
             <tr>
               <th scope="row">manyan</th>
               <td>TLA+</td>
               <td>Go native + C JIT</td>
-              <td>Fast multi-process Go TLA+ checker with optional C JIT (<code>-jit</code>), bounded <code>-symbolic</code> mode, and trace/MBT tools; 3–60× slower than Spock on large finite models (7.95 s on TwoPhase 9 RMs, 4.19 s on TCommit 14 RMs).</td>
+              <td>Fast multi-process Go TLA+ checker with optional C JIT (<code>-jit</code>), bounded <code>-symbolic</code> mode, and trace/MBT tools; 1.4–140× slower than Spock on large finite models (4.38 s on TwoPhase 9 RMs, 2.27 s on TCommit 14 RMs).</td>
             </tr>
             <tr>
               <th scope="row">Spock</th>
               <td>Typed <code>.spock</code></td>
               <td>CPU JIT + Metal/CUDA GPU + WASM + SMT/EPR</td>
-              <td>Static types enable packed exact-state bit representations (zero lossy fingerprints), dense atomic GPU bitmaps, formally proved COI/POR reductions, and direct SMT/EPR translation — <strong>136 ms</strong> on TwoPhase 9 RMs, <strong>17.9 s</strong> on 562M LamportMutex, plus unbounded proofs in milliseconds.</td>
+              <td>Static types enable packed exact-state bit representations (zero lossy fingerprints), dense atomic GPU bitmaps, formally proved COI/POR reductions, and direct SMT/EPR translation — <strong>129 ms</strong> on TwoPhase 9 RMs, <strong>22.5 s</strong> on 562M LamportMutex, plus unbounded proofs in milliseconds.</td>
             </tr>
           </tbody>
         </table>
@@ -387,30 +387,30 @@ export function compareQuintPage(): string {
             <tr>
               <th scope="row">TwoPhase (9 RMs)</th>
               <td>10,340,352</td>
-              <td><strong>136 ms</strong></td>
-              <td>108 s</td>
-              <td><strong>794×</strong></td>
+              <td><strong>129 ms</strong></td>
+              <td>62.8 s</td>
+              <td><strong>487×</strong></td>
             </tr>
             <tr>
               <th scope="row">TCommit (14 RMs)</th>
               <td>4,799,352</td>
-              <td><strong>88 ms</strong></td>
-              <td>37.0 s</td>
-              <td><strong>420×</strong></td>
+              <td><strong>92 ms</strong></td>
+              <td>20.4 s</td>
+              <td><strong>221×</strong></td>
             </tr>
             <tr>
               <th scope="row">ReadersWriters (4)</th>
               <td>2,192,020</td>
-              <td><strong>214 ms</strong></td>
-              <td>23.0 s</td>
-              <td><strong>107×</strong></td>
+              <td><strong>76 ms</strong></td>
+              <td>12.9 s</td>
+              <td><strong>171×</strong></td>
             </tr>
             <tr>
               <th scope="row">EWD426 TokenRing (7)</th>
               <td>823,543</td>
-              <td><strong>115 ms</strong></td>
-              <td>7.19 s</td>
-              <td><strong>63×</strong></td>
+              <td><strong>99 ms</strong></td>
+              <td>17.5 s</td>
+              <td><strong>176×</strong></td>
             </tr>
           </tbody>
         </table>

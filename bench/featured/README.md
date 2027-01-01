@@ -2,7 +2,7 @@
 
 The homepage and the first group on [/benchmarks](https://spocklang.dev/benchmarks#checkers)
 use the same four workloads. Run one of them from the repository root with Python 3 and
-Spock 0.21.0 on your PATH.
+Spock `ff76c531` on your PATH.
 
 ```sh
 python3 bench/featured/run.py ewd426_7
@@ -29,16 +29,20 @@ same counter pattern as `UniqueToken` in TLA+ and includes weak fairness. The st
 
 ## Reproduce the comparison
 
-On Linux x86-64 we used the releases of [Spock 0.21.0](https://github.com/leostera/spock/releases/tag/v0.21.0),
-[sTLA+ 1.12.0](https://github.com/vjeux/stlaplus/releases/tag/v1.12.0),
-[warpspec 0.4.0](https://github.com/praveenperera/warpspec/releases/tag/v0.4.0),
-[manyan 0.37.6](https://github.com/soasme/manyan/releases/tag/v0.37.6),
-[everystate 0.4.14](https://github.com/mattzcarey/everystate/releases/tag/v0.4.14),
-[TLC 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) with OpenJDK 27.0.1.1,
-and `@informalsystems/quint@0.35.1` with Node 26.13.1 and its TLC backend.
-The TLC jar reported revision `52a6ba2`. Quint uses its own bundled tools, including
-Apalache 0.62.4. Install these tools on PATH and set the three paths below to the
-corresponding local files or checkouts.
+Both hosts used the same tool versions, taken from the latest releases on
+2026-12-31:
+
+- Spock `ff76c531` (reports 0.21.0; shipped as v0.22.0)
+- [sTLA+ 1.47.0](https://github.com/vjeux/stlaplus/releases/tag/v1.47.0)
+- warpspec 0.5.0 (commit `a2a8d54e`; no tag yet)
+- [manyan 0.39.0](https://github.com/soasme/manyan/releases/tag/v0.39.0)
+- everystate 0.4.15 (no tag yet; latest release is 0.4.14)
+- [ttla 0.19.0](https://github.com/voiys/tiger-tla/releases/tag/v0.19.0)
+- [TLC 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) with OpenJDK 27.0.1.1
+- `@informalsystems/quint@0.35.1` with Node 26.13.1 and its TLC backend (Apalache 0.63.0)
+
+Install these tools on PATH and set the three paths below to the corresponding local
+files or checkouts.
 
 ```sh
 export TLA_EXAMPLES=/path/to/Examples
@@ -46,40 +50,44 @@ export QUINT_REPO=/path/to/quint
 export TLC_JAR=/path/to/tla2tools.jar
 
 python3 bench/featured/run.py two_phase_9 --tool sTLA+
-taskset -c 2-13 python3 bench/featured/run.py all --tool all
+python3 bench/featured/run.py all --tool all --workers 64
 ```
 
 Use [tlaplus/Examples at edebd2a](https://github.com/tlaplus/Examples/tree/edebd2a47f09eb49e8c5a2fe6ea02259bed252f2)
 and [quint-co/quint at c61f2fe](https://github.com/quint-co/quint/tree/c61f2fe6b42eec930d917571e38c8efed1e55250).
-Let Quint finish installing its backend before timing. Omit `taskset` on hosts without
-that CPU layout.
-
-On the Apple M1 Ultra we ran the macOS arm64 releases of Spock 0.21.0 and sTLA+
-1.12.0 with the same inputs and 12 workers. To repeat that comparison, use the same
-`TLA_EXAMPLES` checkout and install both releases on PATH.
-
-```sh
-python3 bench/featured/run.py all --tool spock --gpu --warmup
-python3 bench/featured/run.py all --tool sTLA+ --warmup
-```
+Let Quint finish installing its backend before timing.
 
 ## Reading the times
 
-The chart shows **the fastest verified wall time per tool and model** across the
-configurations in [the raw timings](../results/v0.21-checkers.json). The clock starts
-at process launch and stops at exit. It includes startup, compilation and checking.
+The chart shows **the fastest verified wall time per tool and model** on each host,
+from [the raw timings](../results/2026-12-31-checkers.json). The clock starts at
+process launch and stops at exit. It includes startup, compilation and checking.
 It excludes preparing inputs and downloading tools. Each launch gets a fresh working
 directory and a 120-second limit. We take three measurements if the first finishes in
 under 15 seconds, otherwise one. A timeout or incomplete series cannot win.
 
-All seven tools ran on the same 12 physical cores of a Linux Threadripper 2990WX.
-The additional Mac runs cover only Spock and sTLA+. They use the same versions,
-worker budget, properties and timeout as the Linux runs. Each Mac series starts with
-one extra, untimed verification to warm the system caches. Spock runs with
-`--no-cache` on both hosts. Its Mac command requests Metal, and the runner rejects
-CPU fallback. sTLA+ uses its native compiler on both hosts. TokenRing includes
-the full liveness check on both.
+Both hosts run the same seven tools, each with every core it has and its GPU path
+where the GPU is usable:
 
-These are best observed times across the tested machines. Hardware and startup
-costs affect the results, and small differences can vary from run to run.
-The older Metal and arena results use their own machines, releases and test configurations.
+| Host | Machine | Workers | GPU |
+| --- | --- | ---: | --- |
+| macOS 27.3 | Apple M4 Pro | 12 | Metal |
+| Linux 7.0.0-43 | Threadripper 2990WX | 64 | RTX 2080 Ti (CUDA) |
+
+Spock uses `--gpu` (Metal on macOS, CUDA on Linux), sTLA+ its native compiler,
+manyan `-jit -lncheck final`, everystate `-lncheck final`, ttla `--gpu` (which
+declines to CPU on these models), TLC `-lncheck final`, and Quint its TLC backend.
+warpspec 0.5.0's Metal path fails or hangs on the four larger protocol models in the
+earlier-runs group, so those entries ran with `--cpu --threads N`.
+
+Spock is timed with a warm compiled-kernel cache and no cached answers: the report
+store is cleared before every launch. On Linux, `--no-cache` also discards the CUDA
+PTX cache and pays a 0.4–1.7 s clang++ compile per launch, so it is not used. Each
+timed launch is gated on the 1-minute load average (< 4.0); raw JSONL records the load
+averages and binary hashes.
+
+**Compare tools only within one host.** These are same-host comparisons: the two
+machines have different core counts and GPUs, so a time from one row must not be
+compared with a time from the other. Hardware and startup costs affect the results,
+and small differences can vary from run to run. The older Metal and arena results use
+their own machines, releases and test configurations.

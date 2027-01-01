@@ -6,7 +6,7 @@ import type { FeatureCase, Target } from './case.ts';
 
 export const LIMITS = { timeoutMs: 30_000, rssMiB: 2048, outputBytes: 4 << 20 };
 export const STATE_CAP = 70_000;
-export const APALACHE = '0.62.4';
+export const APALACHE = '0.63.0';
 const flag = (name: string) => {
   if (!process.env[name]) throw Error(`set ${name} (see bench/README.md)`);
   return resolve(process.env[name]!);
