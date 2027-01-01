@@ -30,6 +30,7 @@ describe('spocklang.dev worker', () => {
       '/benchmarks',
       '/changelog',
       '/changelog/v0.21',
+      '/changelog/v0.22',
     ]) {
       const res = handle(new Request(`https://www.spocklang.dev${path}`));
       expect(res?.status).toBe(200);
@@ -318,7 +319,7 @@ describe('spocklang.dev worker', () => {
     expect(idx?.headers.get('content-security-policy')).toContain("default-src 'none'");
     const idxHtml = await idx!.text();
     expect(idxHtml).toContain('<h1 id="changelog-title">Changelog</h1>');
-    for (const slug of ['v0.21', 'v0.20', 'v0.19', 'v0.18', 'v0.17', 'v0.16', 'v0.15', 'v0.14', 'v0.13']) {
+    for (const slug of ['v0.22', 'v0.21', 'v0.20', 'v0.19', 'v0.18', 'v0.17', 'v0.16', 'v0.15', 'v0.14', 'v0.13']) {
       expect(idxHtml).toContain(`id="${slug}"`);
       expect(idxHtml).toContain(`href="/changelog/${slug}"`);
       const postRes = handle(new Request(`https://spocklang.dev/changelog/${slug}`));
@@ -330,6 +331,12 @@ describe('spocklang.dev worker', () => {
       expect(handle(new Request(`https://spocklang.dev/changelog/${slug}/`))?.status).toBe(301);
       expect(handle(new Request(`https://spocklang.dev/changelog/${slug}.0`))?.status).toBe(301);
     }
+
+    const v22Html = await handle(new Request('https://spocklang.dev/changelog/v0.22'))!.text();
+    expect(v22Html).toContain('<h1 id="post-title">Does it really behave the same?</h1>');
+    expect(v22Html).toContain('https://spocklang.dev/og/v0.22.png');
+    expect(v22Html).toContain('compare/v0.21.0...v0.22.0');
+    expect(v22Html).toContain('spock diff');
 
     const v21Html = await handle(new Request('https://spocklang.dev/changelog/v0.21'))!.text();
     expect(v21Html).toContain('<h1 id="post-title">Who broke the contract?</h1>');
@@ -585,10 +592,10 @@ describe('spocklang.dev worker', () => {
     const repo = 'https://github.com/leostera/spock';
     const html = await handle(new Request(`${origin}/features`))!.text();
     const guide = await handle(new Request(`${origin}/install.md`))!.text();
-    expect(html).toContain('Spock 0.21.0 CLI');
-    expect(guide).toContain('## Examples from Spock 0.21.0');
-    expect(html).toContain(`href="${repo}/tree/v0.21.0/examples"`);
-    expect(guide).toContain(`${repo}/tree/v0.21.0/examples`);
+    expect(html).toContain('Spock 0.22.0 CLI');
+    expect(guide).toContain('## Examples from Spock 0.22.0');
+    expect(html).toContain(`href="${repo}/tree/v0.22.0/examples"`);
+    expect(guide).toContain(`${repo}/tree/v0.22.0/examples`);
 
     for (const [file, chapter] of [
       ['recovery_routes.spock', 'paths-and-deadlines'],
@@ -597,7 +604,7 @@ describe('spocklang.dev worker', () => {
       ['retry_delivery.spock', 'chance-and-schedulers'],
       ['sequence_window.spock', 'machine-arithmetic'],
     ] as const) {
-      const source = `${repo}/blob/v0.21.0/examples/${file}`;
+      const source = `${repo}/blob/v0.22.0/examples/${file}`;
       expect(html).toContain(`href="${source}"`);
       expect(guide).toContain(source);
       expect(readFileSync(resolve(import.meta.dir, '../../../examples', file), 'utf8').trim()).not.toBe('');
@@ -616,7 +623,7 @@ describe('spocklang.dev worker', () => {
   });
 
   test('all pages share consistent shell, prose column width, strict CSP, and defined CSS tokens', async () => {
-    const pages = ['/', '/learn', '/features', '/research', '/benchmarks', '/benchmarks/arena-158-auto', '/compare', '/changelog', '/changelog/v0.21', '/changelog/v0.20', '/changelog/v0.19', '/changelog/v0.18', '/changelog/v0.17', '/changelog/v0.16'];
+    const pages = ['/', '/learn', '/features', '/research', '/benchmarks', '/benchmarks/arena-158-auto', '/compare', '/changelog', '/changelog/v0.22', '/changelog/v0.21', '/changelog/v0.20', '/changelog/v0.19', '/changelog/v0.18', '/changelog/v0.17', '/changelog/v0.16'];
     for (const path of pages) {
       const res = handle(new Request(`https://spocklang.dev${path}`));
       expect(res?.status).toBe(200);
@@ -624,11 +631,11 @@ describe('spocklang.dev worker', () => {
       const html = await res!.text();
       expect(html).toContain('media="(prefers-color-scheme: dark)"');
       expect(html).toContain('href="/fonts/bricolage.woff2"');
-      expect(html).toContain('href="/changelog/v0.21"');
+      expect(html).toContain('href="/changelog/v0.22"');
       expect(html).toContain('href="/changelog"');
       expect(html).not.toMatch(/ style=/);
     }
-    for (const prosePath of ['/research', '/changelog', '/changelog/v0.21', '/changelog/v0.20', '/changelog/v0.19', '/changelog/v0.18', '/changelog/v0.17', '/changelog/v0.16']) {
+    for (const prosePath of ['/research', '/changelog', '/changelog/v0.22', '/changelog/v0.21', '/changelog/v0.20', '/changelog/v0.19', '/changelog/v0.18', '/changelog/v0.17', '/changelog/v0.16']) {
       const html = await handle(new Request(`https://spocklang.dev${prosePath}`))!.text();
       expect(html).toContain('class="container col-prose"');
     }
@@ -659,6 +666,7 @@ describe('spocklang.dev worker', () => {
       ['/compare/tla', ['<span class="k">VARIABLES</span>', '<span class="b">\\in</span>', '<span class="k">action</span>', '<span class="t">RMState</span>']],
       ['/compare/quint', ['<span class="k">action</span>', '<span class="t">Set</span>', '<span class="f">tmCommit</span>']],
       ['/compare/lemmascript', ['<span class="b">//@</span>', '<span class="k">requires</span>', '<span class="k">function</span>', '<span class="k">invariant</span>']],
+      ['/changelog/v0.22', ['<span class="k">struct</span>', '<span class="k">action</span>', '<span class="k">model</span>']],
       ['/changelog/v0.21', ['<span class="k">where</span>', '<span class="k">requires</span>', '<span class="k">ensures</span>']],
       ['/changelog/v0.20', ['<span class="f">guarantees</span>', '<span class="f">after</span>', '<span class="b">always</span>', '<span class="k">via</span>']],
       ['/changelog/v0.19', ['<span class="k">actor</span>', '<span class="k">receive</span>', '<span class="k">send_all</span>']],

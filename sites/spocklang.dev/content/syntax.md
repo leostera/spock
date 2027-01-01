@@ -1,6 +1,6 @@
 # Spock Syntax Reference
 
-> **`spock skill`** prints the full coding-agent guide (`skills/spock/SKILL.md`). This document is the exhaustive `.spock` language and syntax reference for Spock **0.21.0**.
+> **`spock skill`** prints the full coding-agent guide (`skills/spock/SKILL.md`). This document is the exhaustive `.spock` language and syntax reference for Spock **0.22.0**.
 >
 > Related guides: [Install](install.md) · [Migrating from TLA+](migrate_from_tla.md) · [Migrating from Quint](migrate_from_quint.md) · [Version Migration](migration.md) · [Semantic Diff](diff.md)
 
