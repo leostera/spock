@@ -86,7 +86,7 @@ state counts; quiet and JSON suppress it.
 
 `spock init [DIR]` creates a commented starter without replacing existing files.
 The starter preserves built-in behavior. Set `[check].max_distinct` to cap explicit
-state exploration, or `[check].gpu = true` to try GPU checking with CPU fallback.
+state exploration; GPU checking is opt-in with `[check].gpu = true` (CPU fallback).
 
 Bare `spock` and `spock check` discover the nearest manifest from the current
 directory, stopping at the Git root. CLI flags override its fields independently;
@@ -247,12 +247,12 @@ uses `SourceRootError`, preserving the underlying I/O cause. See
 ## Create project defaults and connect your editor
 
 `spock init [DIR]` creates a commented `spock.toml` without replacing existing files.
-Uncomment settings to opt in:
+The starter keeps the built-in defaults (CPU checking); uncomment or edit to opt in:
 
 ```toml
 [check]
 max_distinct = 1000000
-gpu = true
+gpu = false
 ```
 
 Bare `spock` and `spock check` load the nearest config up to the Git root. CLI flags

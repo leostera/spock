@@ -134,14 +134,15 @@ keeps today's defaults; edit it to share your project's checking preferences:
 ```toml
 [check]
 max_distinct = 1_000_000
-gpu = true
+gpu = false
 ```
 
 Bare `spock` and `spock check` use the nearest config from the working directory
 up to the Git root. Explicit flags win: `--max-distinct N`, `--gpu` or `--no-gpu`.
 Use `--config FILE` to select a file or `--no-config` to ignore configuration.
-The limit stops incomplete exploration with an error, never a proof; GPU use
-still falls back to CPU when unsupported. Unknown settings are errors.
+The limit stops incomplete exploration with an error, never a proof. GPU checking
+is opt-in with `gpu = true` or `--gpu`, and still falls back to CPU when
+unsupported. Unknown settings are errors.
 
 These defaults affect explicit-state checking only. They do not change where
 `./spec` or imports resolve, and other commands do not load this configuration.

@@ -733,7 +733,7 @@ spock init [DIR]           # creates starter spock.toml without overwriting an e
 ```toml
 [check]
 # max_distinct = 1_000_000
-gpu = true
+gpu = false
 ```
 
 - Bare `spock` and `spock check` discover the nearest `spock.toml` up to the Git root.

@@ -24,19 +24,21 @@ remove a limit, and a limit must never turn incomplete checking into a proof.
 spock init
 ```
 
-The starter file leaves the state limit commented out and enables GPU use, which
-falls back to the CPU whenever a model or machine is ineligible. It also lists the
-next steps after initialization. Edit it to share your project's preferences:
+The starter file leaves the state limit commented out and keeps GPU checking off;
+set `gpu = true` to opt in, and it falls back to the CPU whenever a model or machine
+is ineligible. It also lists the next steps after initialization. Edit it to share
+your project's preferences:
 
 ```toml
 [check]
 max_distinct = 1_000_000
-gpu = true
+gpu = false
 ```
 
 ```sh
 spock check                              # use the project's defaults
 spock check --max-distinct 2_000_000      # override just the limit
+spock check --gpu                        # try GPU checking (CPU fallback)
 spock check --no-gpu                     # use CPU even when gpu = true
 spock check --config ci/spock.toml       # select exactly this file
 spock check --no-config                  # use only CLI and built-in defaults

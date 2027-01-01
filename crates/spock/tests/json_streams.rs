@@ -147,7 +147,8 @@ fn check_json_emits_only_json_lines_on_cache_hit_and_errors() {
 fn check_json_gpu_note_is_not_part_of_the_report() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = tmp.path();
-    // A model larger than the tiny-state CPU probe, so the default GPU path runs.
+    // GPU checking is opt-in, so ask for it; a model larger than the tiny-state CPU probe
+    // so the GPU path runs and writes its note.
     fs::write(dir.join("counter.spock"), SPEC.replace("const LIMIT = 2;", "const LIMIT = 5000;"))
         .unwrap();
     let args = [
@@ -156,6 +157,7 @@ fn check_json_gpu_note_is_not_part_of_the_report() {
         "--model",
         "small",
         "--json",
+        "--gpu",
         "--no-cache",
         "--no-config",
         "--ignore-expect",
@@ -171,7 +173,7 @@ fn check_json_gpu_note_is_not_part_of_the_report() {
     assert_eq!(stdout[0]["outcome"]["kind"], "ok");
     assert_eq!(stdout[0]["model"], "small");
     assert!(stdout[0].get("kind").is_none(), "a report has no top-level kind: {stdout:?}");
-    assert!(!stderr.is_empty(), "default GPU writes a note: {}", separate.stderr);
+    assert!(!stderr.is_empty(), "--gpu writes a note: {}", separate.stderr);
     assert!(stderr.iter().all(|line| line["kind"] == "note" && line["version"] == 1));
     let message = stderr[0]["message"].as_str().unwrap_or("");
     assert!(message.contains("GPU"), "{stderr:?}");
