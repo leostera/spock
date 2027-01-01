@@ -264,7 +264,7 @@ fn run_import(args: MigrateArgs) -> ExitCode {
     if exit_ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-fn run_recording(args: &MigrateArgs, recording_path: &PathBuf) -> ExitCode {
+fn run_recording(args: &MigrateArgs, recording_path: &std::path::Path) -> ExitCode {
     use recording_verdict::Verdict;
 
     let recording = match spock_migrate::tracekit::recording::CompletedRecording::read(recording_path)

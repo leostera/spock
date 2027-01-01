@@ -1,6 +1,7 @@
 //! Build an immutable, one-based table and an exact record-layout hint. Never
 //! widen a missing field into a key: both Has and DOMAIN can observe absence.
 use super::*;
+use crate::infer::to_variant_name;
 use crate::tracekit::recording::Value;
 use std::collections::BTreeMap;
 
@@ -62,11 +63,16 @@ pub(super) fn install(module:&mut TlaModule,recording:&recording::CompletedRecor
 
 pub(super) fn install_rows(module:&mut TlaModule,rows:Vec<Expr>)->Result<(),String>{
     let mut variants=BTreeMap::new();
+    // Two tags that differ only in punctuation would name one constructor and
+    // silently merge distinct events. Require one tag per constructor name.
+    let mut ctors:BTreeMap<String,String>=BTreeMap::new();
     for (index,row) in rows.iter().enumerate(){
         let ExprKind::RecordLit(fields)=&row.kind else{return Err(BAD.into())};
         let Some((_,tag))=fields.iter().find(|(k,_)|k=="e") else{return Err(BAD.into())};
         let ExprKind::Str(name)=&tag.kind else{return Err(BAD.into())};
+        if name.is_empty(){return Err("recording contains an empty event tag".into())}
         if name=="End" && index+1!=rows.len(){return Err("recording contains a premature End".into())}
+        if ctors.insert(to_variant_name(name),name.clone()).is_some_and(|old|old!=*name){return Err("recording tags collide on one event constructor".into())}
         let keys=fields.iter().map(|(k,_)|k.clone()).collect::<Vec<_>>();
         let mut layout=shape_row(row)?;
         let ExprKind::RecordSet(domains)=&mut layout.kind else{return Err(BAD.into())};

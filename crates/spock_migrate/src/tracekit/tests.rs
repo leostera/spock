@@ -37,6 +37,23 @@ fn refuses_nonlocal_reads_and_non_sequential_models() {
 }
 
 #[test]
+fn refuses_empty_or_colliding_tags_and_in_band_end() {
+    let row=|tag:&str|expr(ExprKind::RecordLit(vec![("e".into(),expr(ExprKind::Str(tag.into())))]));
+    let end=row("End");
+    for (rows,message) in [
+        (vec![row("")], "recording contains an empty event tag"),
+        (vec![row("log.store"),row("log_store")], "recording tags collide on one event constructor"),
+        (vec![row("End"),row("Amount")], "recording contains a premature End"),
+    ] {
+        let mut m=parse_tla(MODEL).unwrap();
+        assert_eq!(table::install_rows(&mut m,rows),Err(message.into()));
+    }
+    // The appended row is the only place End may appear.
+    let mut m=parse_tla(MODEL).unwrap();
+    assert!(table::install_rows(&mut m,vec![row("Amount"),end]).is_ok());
+}
+
+#[test]
 fn matches_and_observes_end_only_after_gc_without_demanding_end_payload() {
     let mut m=parse_tla(MODEL).unwrap();
     let mut cfg=crate::cfg::parse_cfg(CONFIG).unwrap();
