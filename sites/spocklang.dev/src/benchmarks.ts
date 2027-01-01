@@ -137,10 +137,23 @@ const COLD_CASE_LABELS: Readonly<Record<string, string>> = {
 
 /** The cold-start Spock times the v0.22 changelog promises on this page. */
 function renderColdCacheNote(): string {
-  const platforms = Object.entries(coldCacheJson.platforms);
+  type ColdPlatform = {
+    label: string;
+    cold_s: Record<string, number>;
+    warm_s: Record<string, number>;
+    no_daemon_s?: Record<string, number>;
+    first_launch_s?: number;
+    cold_resident_worker?: boolean;
+    fastest_other?: Record<string, { tool: string; secs: number }>;
+  };
+  const platforms = Object.entries(coldCacheJson.platforms) as [string, ColdPlatform][];
   const cases = Object.keys(platforms[0]?.[1].cold_s ?? {});
   const header = platforms
-    .map(([, p]) => `<th class="is-num">${esc(p.label)} cold</th><th class="is-num">${esc(p.label)} warm</th>`)
+    .map(([, p]) =>
+      `<th class="is-num">${esc(p.label)} cold</th>` +
+      `<th class="is-num">${esc(p.label)} warm</th>` +
+      (p.no_daemon_s ? `<th class="is-num">${esc(p.label)} cold, no worker</th>` : ''),
+    )
     .join('');
   const rows = cases
     .map((key) => {
@@ -148,8 +161,10 @@ function renderColdCacheNote(): string {
         .map(([, p]) => {
           const cold = p.cold_s[key as keyof typeof p.cold_s];
           const warm = p.warm_s[key as keyof typeof p.warm_s];
+          const nod = p.no_daemon_s?.[key as keyof typeof p.warm_s];
           return `<td class="umatrix-col-num"><span class="umatrix-plain">${esc(fmtTime(cold))}</span></td>` +
-            `<td class="umatrix-col-num"><span class="umatrix-plain">${esc(fmtTime(warm))}</span></td>`;
+            `<td class="umatrix-col-num"><span class="umatrix-plain">${esc(fmtTime(warm))}</span></td>` +
+            (nod === undefined ? '' : `<td class="umatrix-col-num"><span class="umatrix-plain">${esc(fmtTime(nod))}</span></td>`);
         })
         .join('');
       return `<tr><td class="umatrix-col-name"><span class="umatrix-name">${esc(COLD_CASE_LABELS[key] ?? key)}</span></td>${cells}</tr>`;
@@ -160,7 +175,7 @@ function renderColdCacheNote(): string {
   // Spock behind the fastest competing tool, say so with the numbers rather than leave the
   // reader to compare two tables.
   const behind = platforms.flatMap(([, p]) => {
-    const fastest = (p as { fastest_other?: Record<string, { tool: string; secs: number }> }).fastest_other ?? {};
+    const fastest = p.fastest_other ?? {};
     return Object.entries(p.cold_s).flatMap(([key, cold]) => {
       const other = fastest[key];
       if (!other || cold < other.secs) return [];
@@ -173,12 +188,23 @@ function renderColdCacheNote(): string {
     ? `<br>A cold start is not the fastest time in every cell: ${behind.join(', ')}. Those competing times are the same-host numbers from the table above.`
     : '';
   // A cold kernel cache on an already-running GPU worker is not the same as a first launch on
-  // a fresh machine: the worker itself is started once and reused. Say which host did which.
+  // a fresh machine: the worker itself is started once and reused. Say which host did which,
+  // what a launch without the worker costs, and what the very first launch paid to start it.
   const resident = platforms
-    .filter(([, p]) => (p as { cold_resident_worker?: boolean }).cold_resident_worker)
+    .filter(([, p]) => p.cold_resident_worker)
     .map(([, p]) => p.label);
   const residentNote = resident.length
-    ? `<br>On ${resident.join(' and ')} the timed cold launches reuse an already-running GPU worker, so the one-time worker start is not in these numbers (a very first launch pays it once).`
+    ? `<br>On ${resident.join(' and ')} the timed cold launches reuse an already-running GPU worker, so the one-time worker start is not in these numbers.`
+    : '';
+  const noDaemon = platforms.filter(([, p]) => p.no_daemon_s).map(([, p]) => p.label);
+  const noDaemonNote = noDaemon.length
+    ? ` The "no worker" column is the same cold launch with no GPU worker at all (<code>SPOCK_GPU_DAEMON=0</code>), so every launch compiles and starts from scratch.`
+    : '';
+  const firstLaunches = platforms
+    .filter(([, p]) => p.first_launch_s !== undefined)
+    .map(([, p]) => `${p.label} ${fmtTime(p.first_launch_s!)}`);
+  const firstLaunchNote = firstLaunches.length
+    ? `<br>A very first launch on a fresh machine, with no worker running yet, also starts the worker: ${firstLaunches.join(', ')} (measured once, before any warmup).`
     : '';
 
   return `<div class="umatrix-section-head" id="cold-cache">
@@ -186,7 +212,7 @@ function renderColdCacheNote(): string {
       <p>The model checker table above uses a warm compiled-kernel cache with the report store cleared per run.
         A first-time user pays a cold start instead: a fresh cache directory per launch, no warmup, no <code>--no-cache</code>,
         so the PTX or Metal kernel compiles and the report store is empty. Each host was gated on a 1-minute load average below 4.0;
-        the fastest of three cold samples is shown.${residentNote}${behindNote}
+        the fastest of three cold samples is shown.${residentNote}${noDaemonNote}${firstLaunchNote}${behindNote}
         <a class="inline-link" href="${REPO_BLOB}bench/results/2027-01-01-spock-cold-cache.json">Raw cold timings</a></p>
     </div>
     <div class="umatrix-wrap">

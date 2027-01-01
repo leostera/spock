@@ -79,6 +79,20 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cold", action="append", default=[], metavar="PLATFORM=FILE")
     ap.add_argument("--warm", action="append", default=[], metavar="PLATFORM=FILE")
+    ap.add_argument(
+        "--no-daemon",
+        action="append",
+        default=[],
+        metavar="PLATFORM=FILE",
+        help="cold run with SPOCK_GPU_DAEMON=0 (no resident worker), shown as its own column",
+    )
+    ap.add_argument(
+        "--first-launch",
+        action="append",
+        default=[],
+        metavar="PLATFORM=SECONDS",
+        help="wall time of the very first launch with no GPU worker running (it starts one)",
+    )
     ap.add_argument("--samples", type=int, default=3, help="timed launches per cell (a warmup is dropped)")
     ap.add_argument("--gate", type=float, default=4.0, help="refuse a run above this 1-minute load average")
     ap.add_argument("--spock-version", required=True)
@@ -115,6 +129,15 @@ def main():
     if not cold_files:
         sys.exit("nothing to build")
     commits = pairs(a.commit, "commit")
+    no_daemon_files = pairs(a.no_daemon, "no-daemon")
+    if no_daemon_files and not set(no_daemon_files) <= set(cold_files):
+        sys.exit("--no-daemon needs the same platform as --cold")
+    first_launch = {}
+    for item in a.first_launch:
+        platform, _, value = item.partition("=")
+        if platform not in PLATFORM_LABELS or not value:
+            sys.exit("--first-launch needs PLATFORM=SECONDS")
+        first_launch[platform] = round(float(value), 3)
 
     platforms = {}
     for platform, cold_path in cold_files.items():
@@ -147,6 +170,21 @@ def main():
                 platform_block[key][case] = min(chosen)
         if platform in commits:
             platform_block["commit"] = commits[platform]
+        if platform in no_daemon_files:
+            nod_meta, nod, nod_resident = load(no_daemon_files[platform], f"{label} no-daemon", a.gate)
+            if nod_meta["spock_sha256_16"] != cold_meta["spock_sha256_16"]:
+                sys.exit(f"{label}: cold is {cold_meta['spock_sha256_16']} but no-daemon is "
+                         f"{nod_meta['spock_sha256_16']}; they must be the same binary")
+            if nod_resident:
+                sys.exit(f"{label}: no-daemon run was served by a resident worker")
+            platform_block["no_daemon_s"] = {}
+            platform_block["no_daemon_samples_s"] = {}
+            for case in CASES:
+                chosen = cell(nod.get(case, []), case, a.samples, f"{label} no-daemon")
+                platform_block["no_daemon_samples_s"][case] = chosen
+                platform_block["no_daemon_s"][case] = min(chosen)
+        if platform in first_launch:
+            platform_block["first_launch_s"] = first_launch[platform]
         platforms[platform] = platform_block
     versions = {}
     if a.versions:
