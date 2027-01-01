@@ -299,14 +299,50 @@ fn transitive_sequence_import_prevents_redeclaration() {
 }
 
 #[test]
-fn conflicting_public_exports_cannot_silently_replace_the_builtin() {
-    let files = Modules::new("sibling_tail");
-    files.write("Helper", "---- MODULE Helper ----\nEXTENDS Integers\nTail(s) == <<99>>\n====");
-    files.write(
-        "Wrapper",
-        "---- MODULE Wrapper ----\nEXTENDS Sequences, Helper\nF(s) == Tail(s)\n====",
-    );
-    files.rejects("ambiguous import of Tail");
+fn conflicting_public_exports_keep_the_first_listed_binding() {
+    // TLC warns about the duplicate and keeps the first-listed module's
+    // definition: `EXTENDS Sequences, Helper` selects the builtin, while
+    // `EXTENDS Helper, Sequences` selects Helper's Tail.
+    for (imports, expected) in [("Sequences, Helper", "<<2>>"), ("Helper, Sequences", "<<99>>")] {
+        let files = Modules::new("sibling_tail");
+        fs::write(
+            files.0.join("Wrapper.cfg"),
+            "INIT Init\nNEXT Next\nINVARIANT Inv\nCHECK_DEADLOCK FALSE\n",
+        )
+        .unwrap();
+        files.write("Helper", "---- MODULE Helper ----\nEXTENDS Integers\nTail(s) == <<99>>\n====");
+        files.write(
+            "Wrapper",
+            &format!(
+                r"---- MODULE Wrapper ----
+EXTENDS Integers, {imports}
+VARIABLE x
+Init == x = 0
+Next == x' = x
+Inv == Tail(<<1, 2>>) = {expected}
+===="
+            ),
+        );
+        for optimize in [true, false] {
+            let result = migrate_file(
+                &files.0.join("Wrapper.tla"),
+                None,
+                &MigrateOptions { optimize, ..Default::default() },
+            )
+            .unwrap();
+            assert!(
+                result.typecheck_errors.is_empty(),
+                "{:?}\n{}",
+                result.typecheck_errors,
+                result.code
+            );
+            let program = spock_types::load("wrapper.spock", &result.code, None).unwrap();
+            let report =
+                check(&program, &Options { workers: 1, max_distinct: Some(8), ..Options::exact() });
+            assert_eq!(report.outcome, Outcome::Ok, "{imports}\n{}", result.code);
+            assert!(report.unchecked.is_empty());
+        }
+    }
 }
 
 #[test]

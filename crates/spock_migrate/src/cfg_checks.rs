@@ -327,15 +327,11 @@ fn rewrite_literal_calls(expr: &Expr, source: &str, arity: usize, value: bool) -
     // A private marker survives binder shadowing through `subst_expr`.
     const MARKER: &str = "\u{0}cfg_literal";
     let mut bindings = HashMap::new();
-    bindings.insert(
-        source.to_owned(),
-        Expr::new(ExprKind::Ident(MARKER.to_owned()), expr.span),
-    );
+    bindings.insert(source.to_owned(), Expr::new(ExprKind::Ident(MARKER.to_owned()), expr.span));
     let substituted = crate::action::subst_expr(expr, &bindings);
     fn walk(expr: &Expr, source: &str, arity: usize, value: bool) -> Expr {
         match &expr.kind {
-            ExprKind::Apply { callee, .. }
-                if matches!(&callee.kind, ExprKind::Ident(n) if n == MARKER) =>
+            ExprKind::Apply { callee, .. } if matches!(&callee.kind, ExprKind::Ident(n) if n == MARKER) =>
             {
                 return Expr::new(ExprKind::Bool(value), expr.span);
             }

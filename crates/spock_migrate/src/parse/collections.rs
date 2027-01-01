@@ -34,6 +34,88 @@ pub(crate) fn collection_owner(name: &str) -> Option<&'static str> {
     })
 }
 
+fn collection_names() -> impl Iterator<Item = &'static str> {
+    [
+        "Tail",
+        "Append",
+        "SubSeq",
+        "Head",
+        "Len",
+        "SelectSeq",
+        "Seq",
+        "SetToBag",
+        "BagToSet",
+        "BagIn",
+        "CopiesIn",
+        "BagAdd",
+        "BagRemove",
+        "Cardinality",
+        "Last",
+        "Front",
+        "Cons",
+        "Snoc",
+        "InsertAt",
+        "Reverse",
+        "Contains",
+        "SelectInSeq",
+        "SelectLastInSeq",
+        "IsSuffix",
+        "ToSet",
+        "IsPrefix",
+        "IsStrictPrefix",
+        "BoundedSeq",
+        "LongestCommonPrefix",
+        "Range",
+        "Transpose",
+        "IsTreeWithRoot",
+    ]
+    .into_iter()
+}
+
+/// Standard-library modules implied by an import, in the order they become
+/// visible. Keeps the first-listed export ahead of later user modules.
+fn stdlib_expansion(name: &str) -> &'static [&'static str] {
+    match name {
+        "Graphs" => &[
+            "Graphs",
+            "SequencesExt",
+            "Sequences",
+            "Bags",
+            "FiniteSetsExt",
+            "FiniteSets",
+            "Functions",
+        ],
+        "SequencesExt" => {
+            &["SequencesExt", "Sequences", "Bags", "FiniteSetsExt", "FiniteSets", "Functions"]
+        }
+        "FiniteSetsExt" => &["FiniteSetsExt", "FiniteSets", "Functions"],
+        other => match other {
+            "Naturals" => &["Naturals"],
+            "Integers" => &["Integers"],
+            "Reals" => &["Reals"],
+            "Sequences" => &["Sequences"],
+            "FiniteSets" => &["FiniteSets"],
+            "Bags" => &["Bags"],
+            "BagsExt" => &["BagsExt"],
+            "TLC" => &["TLC"],
+            "TLCExt" => &["TLCExt"],
+            "DyadicRationals" => &["DyadicRationals"],
+            "TLAPS" => &["TLAPS"],
+            "Randomization" => &["Randomization"],
+            "Json" => &["Json"],
+            "IOUtils" => &["IOUtils"],
+            "CSV" => &["CSV"],
+            "Functions" => &["Functions"],
+            "Folds" => &["Folds"],
+            "Relation" => &["Relation"],
+            "UndirectedGraphs" => &["UndirectedGraphs"],
+            "Bitwise" => &["Bitwise"],
+            "Apalache" => &["Apalache"],
+            _ => &[],
+        },
+    }
+}
+
 pub(super) fn check_collection_bindings(
     module: &TlaModule,
     imports: &HashSet<&str>,
@@ -114,6 +196,8 @@ pub(super) fn check_collection_bindings(
 struct CollectionScope {
     visible: BTreeSet<String>,
     builtins: HashSet<String>,
+    /// Collection operator name -> first-listed module (or stdlib) that defines it.
+    winners: HashMap<String, String>,
 }
 
 // A hyphen cannot occur in a TLA+ identifier. Use the qualified module ID,
@@ -164,11 +248,25 @@ impl ModuleLoader {
     ) -> Result<(), String> {
         // Aliases already namespace their public definitions. Follow only
         // unqualified edges here, including private ones across multiple hops.
-        let mut flattened = HashSet::new();
+        let mut flattened: HashSet<String> = HashSet::new();
         let mut todo = vec![root];
         while let Some(id) = todo.pop() {
-            if flattened.insert(id) {
+            if flattened.insert(id.to_owned()) {
                 todo.extend(scopes[id].visible.iter().map(String::as_str));
+            }
+        }
+        // One merged module shares a namespace, so a collection operator's
+        // final spelling is decided by the root scope's precedence, not by
+        // each importer independently.
+        let mut global = HashMap::new();
+        for source in &flattened {
+            for def in &self.get(source)?.defs {
+                let Some(owner) = collection_owner(&def.name) else { continue };
+                let name =
+                    self.flattened_collection_name(root, scopes, &flattened, source, def, owner)?;
+                if let Some(name) = name {
+                    global.insert((source.clone(), def.name.clone()), name);
+                }
             }
         }
         let mut renames = BTreeMap::new();
@@ -176,44 +274,153 @@ impl ModuleLoader {
             let mut bindings = HashMap::new();
             for source in &scope.visible {
                 for def in &self.get(source)?.defs {
-                    let Some(owner) = collection_owner(&def.name) else { continue };
+                    if collection_owner(&def.name).is_none() {
+                        continue;
+                    }
                     if def.is_local && source != id {
                         continue;
                     }
                     if !def.is_local && !flattened.contains(source.as_str()) {
                         continue;
                     }
-                    let name = if source != root
-                        && (def.is_local || !scopes[root].visible.contains(source))
-                    {
-                        format!("Local-{source}-{}", def.name)
-                    } else if scopes.values().any(|s| s.builtins.contains(owner)) {
-                        // Another module privately uses the builtin. Keep its
-                        // spelling intact and qualify the outer operator instead.
-                        if source != root {
-                            return Err(format!(
-                                "cannot flatten {} across private {owner} imports",
-                                def.name
-                            ));
-                        }
-                        format!("Scoped-{}", def.name)
-                    } else {
+                    // Only rewrite a reference when this module resolves the
+                    // plain name to this definition.
+                    if source != id && scope.winners.get(&def.name) != Some(source) {
                         continue;
-                    };
-                    if bindings
-                        .insert(def.name.clone(), Expr::new(ExprKind::Ident(name), def.span))
-                        .is_some()
-                    {
-                        return Err(format!("ambiguous private import of {}", def.name));
+                    }
+                    if let Some(name) = global.get(&(source.clone(), def.name.clone())) {
+                        bindings.insert(
+                            def.name.clone(),
+                            Expr::new(ExprKind::Ident(name.clone()), def.span),
+                        );
                     }
                 }
             }
-            renames.insert(id, bindings);
+            // A losing definition keeps its own name inside its module, but
+            // the merged namespace must not let it shadow the winner.
+            for def in &self.get(id)?.defs {
+                if def.is_local || collection_owner(&def.name).is_none() {
+                    continue;
+                }
+                if let Some(name) = global.get(&(id.clone(), def.name.clone())) {
+                    bindings.insert(
+                        def.name.clone(),
+                        Expr::new(ExprKind::Ident(name.clone()), def.span),
+                    );
+                }
+            }
+            renames.insert(id.clone(), bindings);
         }
         for (id, bindings) in renames {
-            if let Some(module) = self.modules.get_mut(id) {
+            if let Some(module) = self.modules.get_mut(&id) {
                 qualify_collections(module, &bindings);
             }
+        }
+        Ok(())
+    }
+
+    /// The name a collection operator definition takes in the flattened
+    /// module. `None` keeps its plain spelling. SANY only warns on conflicting
+    /// public exports and keeps the first-listed one, so later definitions are
+    /// renamed rather than rejected.
+    fn flattened_collection_name(
+        &self,
+        root: &str,
+        scopes: &BTreeMap<String, CollectionScope>,
+        flattened: &HashSet<String>,
+        source: &str,
+        def: &OpDef,
+        owner: &str,
+    ) -> Result<Option<String>, String> {
+        let local_name = || Some(format!("Local-{source}-{}", def.name));
+        if source == root {
+            if scopes.values().any(|s| s.builtins.contains(owner)) {
+                // Another module privately uses the builtin. Keep its
+                // spelling intact and qualify the outer operator instead.
+                return Ok(Some(format!("Scoped-{}", def.name)));
+            }
+            return Ok(None);
+        }
+        if def.is_local || !scopes[root].visible.contains(source) {
+            return Ok(local_name());
+        }
+        if !flattened.contains(source) {
+            return Ok(local_name());
+        }
+        match scopes[root].winners.get(&def.name).map(String::as_str) {
+            Some(winner) if winner == source => Ok(None),
+            Some(_) => Ok(local_name()),
+            None => Err(format!("ambiguous import of {} from {source} and {owner}", def.name)),
+        }
+    }
+
+    /// First-listed definition wins for collection operators, matching SANY's
+    /// warning-only precedence across EXTENDS and unaliased INSTANCE lists. A
+    /// module's own non-local definition still collides with an import.
+    fn collection_winners(&self, root: &str) -> Result<HashMap<String, String>, String> {
+        let mut winners = HashMap::new();
+        for def in &self.get(root)?.defs {
+            if !def.is_local && collection_owner(&def.name).is_some() {
+                winners.insert(def.name.clone(), root.to_owned());
+            }
+        }
+        let mut order = Vec::new();
+        let mut visited = HashSet::new();
+        self.collection_import_order(root, root, &mut visited, &mut order)?;
+        for dep in order {
+            if is_stdlib_module(&dep) {
+                for name in collection_names() {
+                    if collection_owner(name) == Some(dep.as_str()) {
+                        winners.entry(name.to_owned()).or_insert_with(|| dep.clone());
+                    }
+                }
+                continue;
+            }
+            for def in &self.get(&dep)?.defs {
+                if def.is_local || collection_owner(&def.name).is_none() {
+                    continue;
+                }
+                if let Some(winner) = winners.get(&def.name)
+                    && winner == root
+                {
+                    return Err(format!("{} is already defined by {winner}", def.name));
+                }
+                winners.entry(def.name.clone()).or_insert_with(|| dep.clone());
+            }
+        }
+        Ok(winners)
+    }
+
+    fn collection_import_order(
+        &self,
+        id: &str,
+        root: &str,
+        visited: &mut HashSet<String>,
+        order: &mut Vec<String>,
+    ) -> Result<(), String> {
+        if is_stdlib_module(id) {
+            for name in stdlib_expansion(id) {
+                let name = name.to_string();
+                if visited.insert(name.clone()) {
+                    order.push(name);
+                }
+            }
+            return Ok(());
+        }
+        if !visited.insert(id.to_owned()) {
+            return Ok(());
+        }
+        let module = self.get(id)?;
+        for dep in &module.extends {
+            self.collection_import_order(dep, root, visited, order)?;
+        }
+        for inst in &module.instances {
+            if inst.alias.is_none() && (!inst.is_local || id == root) {
+                self.collection_import_order(&inst.module, root, visited, order)?;
+            }
+        }
+        if id != root {
+            order.push(id.to_owned());
         }
         Ok(())
     }
@@ -249,23 +456,9 @@ impl ModuleLoader {
         if imports.contains("FiniteSetsExt") {
             imports.extend(["FiniteSets", "Functions"]);
         }
-        // SANY can warn and select one of two public exports. Flattening
-        // loses this precedence, so refuse rather than picking the user body.
         let visible: BTreeSet<_> =
             seen.into_iter().filter(|id| !is_stdlib_module(id)).map(str::to_owned).collect();
-        for id in &visible {
-            if id == root {
-                continue;
-            }
-            for def in &self.get(id)?.defs {
-                if !def.is_local
-                    && let Some(owner) = collection_owner(&def.name)
-                    && imports.contains(owner)
-                {
-                    return Err(format!("ambiguous import of {} from {id} and {owner}", def.name));
-                }
-            }
-        }
+        let winners = self.collection_winners(root)?;
         // CommunityModules BagsExt uses LOCAL INSTANCE Bags. Its clients
         // can declare BagIn themselves but cannot use Bags implicitly.
         if imports.contains("BagsExt") && !imports.contains("Bags") {
@@ -301,7 +494,11 @@ impl ModuleLoader {
             }
         }
         check_collection_bindings(self.get(root)?, &imports)?;
-        Ok(CollectionScope { visible, builtins: imports.into_iter().map(str::to_owned).collect() })
+        Ok(CollectionScope {
+            visible,
+            builtins: imports.into_iter().map(str::to_owned).collect(),
+            winners,
+        })
     }
 }
 

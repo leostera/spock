@@ -73,12 +73,9 @@ Init == x = 0
 Next == \/ x' = x \/ \E n \in {1, 2} : Step(n)
 Inv == x \in {0, 1}
 ====";
-    let enabled = migrate_str(
-        src,
-        Some("INIT Init NEXT Next INVARIANT Inv"),
-        &MigrateOptions::default(),
-    )
-    .unwrap();
+    let enabled =
+        migrate_str(src, Some("INIT Init NEXT Next INVARIANT Inv"), &MigrateOptions::default())
+            .unwrap();
     assert!(matches!(outcome(&enabled.code), Outcome::InvariantViolated { .. }));
     let disabled = migrate_str(
         src,
