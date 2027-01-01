@@ -42,7 +42,7 @@ pub(crate) struct SuiteArgs {
     /// Grade actual outcomes, ignoring `expect` for pass/fail and exit codes (for debuggers/oracles).
     #[arg(long, hide = true)]
     pub(crate) ignore_expect: bool,
-    /// Check without the cache.
+    /// Check without the answer cache. Compiled GPU kernels are still reused.
     #[arg(long)]
     pub(crate) no_cache: bool,
     /// Keep the cache in DIR [default: $SPOCK_CACHE_DIR, else the user's cache directory].

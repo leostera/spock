@@ -495,6 +495,15 @@ fn tiny_state_space(program: &Program) -> bool {
     true
 }
 
+/// Where compiled GPU kernels live for this run. `--no-cache` skips the
+/// answer cache (RFD0002), not the compiler cache: a model checked again
+/// reuses its Metal archive or CUDA PTX instead of paying the JIT again.
+/// `SPOCK_CUDA_NO_CACHE=1` and `SPOCK_NO_METAL_CACHE=1` still disable each
+/// backend's compiler cache outright.
+fn compiler_cache_root(cache: &CacheSettings) -> Option<PathBuf> {
+    cache.dir.clone().or_else(Cache::default_path)
+}
+
 /// Keep full local execution available for older daemons, driver diagnostics
 /// and interrupted requests. Ineligibility still uses the normal CPU path.
 fn gpu_check(
@@ -502,22 +511,20 @@ fn gpu_check(
     options: &Options,
     cache: &CacheSettings,
 ) -> (Result<spock_gpu::GpuCheckResult, String>, Option<u32>) {
+    let root = compiler_cache_root(cache);
     #[cfg(all(target_os = "linux", not(target_env = "musl")))]
     if std::env::var_os("SPOCK_GPU_DAEMON").as_deref() != Some(std::ffi::OsStr::new("0"))
         && std::env::var_os("SPOCK_GPU_DEBUG").is_none()
         && std::env::var_os("SPOCK_CUDA_DEBUG").is_none()
     {
-        let root =
-            if cache.enabled { cache.dir.clone().or_else(Cache::default_path) } else { None };
-        if let Ok((pid, result)) = spock_cli::daemon::cuda::check(program, options, root) {
+        if let Ok((pid, result)) = spock_cli::daemon::cuda::check(program, options, root.clone()) {
             return (Ok(result), Some(pid));
         }
     }
     let backend = spock_gpu::Backend::Auto;
-    let result = match (cache.enabled, cache.dir.as_deref()) {
-        (false, _) => spock_gpu::check_with_cache(program, options, backend, None),
-        (true, Some(dir)) => spock_gpu::check_with_cache(program, options, backend, Some(dir)),
-        (true, None) => spock_gpu::check(program, options, backend),
+    let result = match root.as_deref() {
+        Some(dir) => spock_gpu::check_with_cache(program, options, backend, Some(dir)),
+        None => spock_gpu::check(program, options, backend),
     };
     (result, None)
 }
@@ -631,6 +638,15 @@ fn triage(
 mod tests {
     use super::*;
     use std::sync::Barrier;
+
+    #[test]
+    fn no_cache_still_reuses_compiled_gpu_kernels() {
+        let dir = PathBuf::from("/tmp/spock-compiler-cache");
+        let off = CacheSettings { enabled: false, dir: None };
+        assert_eq!(compiler_cache_root(&off), Cache::default_path());
+        let explicit = CacheSettings { enabled: false, dir: Some(dir.clone()) };
+        assert_eq!(compiler_cache_root(&explicit), Some(dir));
+    }
 
     #[test]
     fn a_model_the_cpu_finishes_inside_a_gpu_launch_stays_on_the_cpu() {

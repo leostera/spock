@@ -190,16 +190,18 @@ curl -fsSL https://spocklang.dev/install.sh | SPOCK_CUDA=1 sh
 
 Look for `checked on CUDA GPU`. Spock reports a CPU fallback when the
 model or host cannot use CUDA. To pin a release, pass its tag to
-`SPOCK_CUDA=1 sh -s -- "$TAG"`. If the release only ships musl binaries
-(as in v0.21.0), use the Cargo install above on a glibc host instead.
+`SPOCK_CUDA=1 sh -s -- "$TAG"`. Releases before v0.22 only shipped musl
+binaries; use the Cargo install above on a glibc host for those.
 
 On Linux with glibc, local `spock check --gpu` starts a CUDA worker through
 the local daemon on first use. Look for `resident worker` and its process ID
 in the GPU note. Repeated checks reuse the CUDA context and up to four
 loaded modules when the compiled PTX matches exactly. Each check gets
 fresh search buffers and the exact program the CLI loaded, including imports
-and model bindings. `--no-cache` bypasses both the Spock compiler cache and
-module reuse. The CUDA context stays warm.
+and model bindings. `--no-cache` skips the answer cache (RFD0002) but still
+reuses compiled kernels: set `SPOCK_CUDA_NO_CACHE=1` to bypass the PTX disk
+cache and module reuse too, and `SPOCK_NO_METAL_CACHE=1` for Metal archives.
+The CUDA context stays warm.
 
 To pay the context setup cost before your first check, run
 `spock daemon start --gpu`. The worker releases the GPU after five idle

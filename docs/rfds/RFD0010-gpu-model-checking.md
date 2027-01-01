@@ -348,9 +348,9 @@ Measured on the Linux host (`starbase2`, 64 CPUs, RTX 2080 Ti, `sm_75`, 68 SMs, 
 2.5–3.9) with `spock check --gpu --workers 64 --json` on the four featured models.
 Cold starts from a fresh `SPOCK_CACHE_DIR` per launch with a resident CUDA worker and
 keeps the driver's `~/.nv/ComputeCache`; warm reuses the PTX cache and the resident
-worker; `--no-cache` is the featured setting: it skips the PTX disk cache but still
-uses the resident worker, while `SPOCK_CUDA_NO_CACHE=1` runs without both. Each row is
-the median of three runs, all with the expected exact distinct counts.
+worker; `--no-cache` skips only the answer cache (RFD0002) and still reuses the PTX
+disk cache and the resident worker, while `SPOCK_CUDA_NO_CACHE=1` runs without both.
+Each row is the median of three runs, all with the expected exact distinct counts.
 
 | Model | Distinct | Cold before (2027-01-01 00:18) | Cold now | Warm now | `--no-cache` | No cache, no worker |
 |---|---:|---:|---:|---:|---:|---:|
