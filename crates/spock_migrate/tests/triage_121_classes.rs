@@ -141,3 +141,41 @@ Next == /\ log' = (IF Cardinality(DOMAIN log) = 0
     check_clean(&m.code);
 }
 
+
+#[test]
+fn int_keyed_function_reads_back_into_sequence_layout() {
+    // A TLA+ sequence is a function on `1..Len`; ObjWAL's
+    // `PrefixTrimmedEntries` returns `[pos \in remaming |-> entries[pos]]`
+    // which must read back as `Seq<EntryType>`.
+    let spec = r#"---- MODULE M ----
+EXTENDS Naturals, Sequences
+VARIABLES entries, snap
+Trim(es, s) ==
+    LET remaming == { pos \in DOMAIN es : es[pos] > s }
+    IN [pos \in remaming |-> es[pos]]
+Init == /\ entries = [i \in 1..3 |-> i]
+        /\ snap = 0
+Next == /\ entries' = Trim(entries, snap)
+        /\ snap' = (IF snap < 3 THEN snap + 1 ELSE snap)
+===="#;
+    let cfg = "INIT Init\nNEXT Next\n";
+    let code = migrate_clean(spec, cfg);
+    assert!(!code.contains("expected `Seq<Int>`"), "{code}");
+    check_clean(&code);
+}
+
+#[test]
+fn sum_variant_payload_absorbed_into_tagged_enum_is_dropped() {
+    // RaftBinding's `DataMsgVal` sum referenced `Rec3`/`Rec8` payload structs
+    // that the clash pass absorbed into a tagged enum, leaving dangling names.
+    let spec = r#"---- MODULE M ----
+EXTENDS Naturals
+VARIABLES msgs
+Init == msgs = {[type |-> "a", x |-> 1], [type |-> "b", y |-> "s"]}
+Next == msgs' = {m \in msgs : TRUE}
+===="#;
+    let cfg = "INIT Init\nNEXT Next\n";
+    let code = migrate_clean(spec, cfg);
+    assert!(!code.contains("there's no type"), "{code}");
+    check_clean(&code);
+}

@@ -112,6 +112,8 @@ struct Emitter<'a> {
     seqs_upto_helpers: BTreeMap<String, String>,
     /// Sequence-builder helpers `fn _seq_from_N(n: Int, f: fn(Int) -> T) -> Seq<T>` keyed by `T`.
     seq_from_helpers: BTreeMap<String, String>,
+    /// Int-keyed map -> sequence helpers `fn _map_seq_N(m, hi) -> Seq<T>` keyed by `T`.
+    map_seq_helpers: BTreeMap<String, String>,
     /// `Sequences!SelectSeq(s, pred)` helpers keyed by rendered elem type `T` -> fn name.
     select_seq_helpers: BTreeMap<String, String>,
     /// Undirected-graph strong-connectivity helpers keyed by rendered node type `T` -> fn name.
@@ -622,6 +624,7 @@ fn emit_layout(
         seqs_exact_helpers: BTreeMap::new(),
         seqs_upto_helpers: BTreeMap::new(),
         seq_from_helpers: BTreeMap::new(),
+        map_seq_helpers: BTreeMap::new(),
         select_seq_helpers: BTreeMap::new(),
         graph_conn_helpers: BTreeMap::new(),
         tc_helpers: BTreeMap::new(),
@@ -1344,6 +1347,12 @@ impl<'a> Emitter<'a> {
         for (elem_ty, fn_name) in &self.seqs_upto_helpers {
             out.push_str(&format!(
                 "fn {fn_name}(elems: Set<{elem_ty}>, k: Int) -> Set<Seq<{elem_ty}>> {{\n    if k <= 0 {{\n        {{[]}}\n    }} else {{\n        let prev = {fn_name}(elems, k - 1);\n        prev | {{s.push(x) for s in prev, x in elems}}\n    }}\n}}\n\n"
+            ));
+        }
+
+        for (elem_ty, fn_name) in &self.map_seq_helpers {
+            out.push_str(&format!(
+                "fn {fn_name}_upto(m: Map<Int, {elem_ty}>, hi: Int) -> Seq<{elem_ty}> {{\n    if hi < 1 {{\n        []\n    }} else if hi in m.keys() {{\n        {fn_name}_upto(m, hi - 1) ++ [m[hi]]\n    }} else {{\n        {fn_name}_upto(m, hi - 1)\n    }}\n}}\nfn {fn_name}(m: Map<Int, {elem_ty}>) -> Seq<{elem_ty}> {{\n    if m.keys().is_empty() {{ [] }} else {{ {fn_name}_upto(m, m.keys().max()) }}\n}}\n\n"
             ));
         }
 
@@ -7880,6 +7889,33 @@ impl<'a> Emitter<'a> {
         {
             let elems: Vec<String> = (0..ts.len()).map(|i| format!("{raw}.{i}")).collect();
             return format!("[{}]", elems.join(", "));
+        }
+
+        // A TLA+ sequence *is* a function on `1..Len`, so an integer-keyed
+        // function such as ObjWAL's `[pos \in remaming |-> entries[pos]]`
+        // reads back into sequence layout when a `Seq<T>` is expected. Take the
+        // present keys in ascending order, since the map may be sparse.
+        if let Some(Ty::Seq(elem)) = expected
+            && matches!(
+                expr.kind,
+                ExprKind::FuncLit { .. } | ExprKind::Ident(_) | ExprKind::Except { .. }
+            )
+            // Only rewrite a function that emitted as a map; one-based
+            // functions and `DOMAIN seq` domains already emit as sequences.
+            && raw.starts_with('{')
+            && let Some(Ty::Map(k, v)) = self.guess_expr_ty(expr, scope)
+            && k.is_int_like()
+            && &v == elem
+        {
+            let elem_ty_str = elem.render();
+            let idx = self.map_seq_helpers.len();
+            let helper = self
+                .map_seq_helpers
+                .entry(elem_ty_str.clone())
+                .or_insert_with(|| format!("_map_seq_{idx}"))
+                .clone();
+            let m = fresh_local_name("_map", scope);
+            return format!("{{ let {m}: Map<Int, {elem_ty_str}> = {raw}; {helper}({m}) }}");
         }
 
         // Auto-wrap plain value into `Some(v)` when expected type is `Option<T>` and expr isn't
