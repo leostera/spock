@@ -1759,6 +1759,7 @@ fn run_quot32(
             }
             if let Some(out) = decode_fault(prog, st, depth) {
                 stats.table_cap = table_cap;
+                stats.bfs_ms = t_bfs.elapsed().as_secs_f64() * 1000.0;
                 return Ok(Some((out, stats)));
             }
             if st.next_count % 2 != 0 {
@@ -1910,6 +1911,7 @@ fn run_quot32(
             }
             if let Some(out) = decode_fault(prog, st, depth) {
                 stats.table_cap = table_cap;
+                stats.bfs_ms = t_bfs.elapsed().as_secs_f64() * 1000.0;
                 return Ok(Some((out, stats)));
             }
             let lg = (u64::from(st.gen_hi) << 32) | u64::from(st.gen_lo);
@@ -1985,6 +1987,7 @@ fn run_quot32(
                     }
                     if let Some(out) = decode_fault(prog, st, depth) {
                         stats.table_cap = table_cap;
+                        stats.bfs_ms = t_bfs.elapsed().as_secs_f64() * 1000.0;
                         return Ok(Some((out, stats)));
                     }
                     break (u64::from(st.gen_hi) << 32) | u64::from(st.gen_lo);
@@ -2052,6 +2055,7 @@ fn run_quot32(
                 }
                 if let Some(out) = decode_fault(prog, st, depth) {
                     stats.table_cap = table_cap;
+                    stats.bfs_ms = t_bfs.elapsed().as_secs_f64() * 1000.0;
                     return Ok(Some((out, stats)));
                 }
                 level_gen_acc += chunk_gen;
@@ -2077,6 +2081,7 @@ fn run_quot32(
             && seen_count as u64 > max
         {
             stats.table_cap = table_cap;
+            stats.bfs_ms = t_bfs.elapsed().as_secs_f64() * 1000.0;
             return Ok(Some((
                 PackedOutcome::MaxDistinctExceeded {
                     distinct: seen_count as u64,
@@ -2091,6 +2096,7 @@ fn run_quot32(
     }
 
     stats.table_cap = table_cap;
+    stats.bfs_ms = t_bfs.elapsed().as_secs_f64() * 1000.0;
     Ok(Some((PackedOutcome::Ok { distinct: seen_count as u64, generated, depth }, stats)))
 }
 
@@ -2216,6 +2222,7 @@ fn run_inline63(
             }
             if let Some(out) = decode_fault(prog, st, depth) {
                 stats.table_cap = table_cap;
+                stats.bfs_ms = t_bfs.elapsed().as_secs_f64() * 1000.0;
                 return Ok(Some((out, stats)));
             }
             if st.next_count % 2 != 0 {
@@ -2354,6 +2361,7 @@ fn run_inline63(
             }
             if let Some(out) = decode_fault(prog, st, depth) {
                 stats.table_cap = table_cap;
+                stats.bfs_ms = t_bfs.elapsed().as_secs_f64() * 1000.0;
                 return Ok(Some((out, stats)));
             }
             let lg = (u64::from(st.gen_hi) << 32) | u64::from(st.gen_lo);
@@ -2429,6 +2437,7 @@ fn run_inline63(
                     }
                     if let Some(out) = decode_fault(prog, st, depth) {
                         stats.table_cap = table_cap;
+                        stats.bfs_ms = t_bfs.elapsed().as_secs_f64() * 1000.0;
                         return Ok(Some((out, stats)));
                     }
                     break (u64::from(st.gen_hi) << 32) | u64::from(st.gen_lo);
@@ -2494,6 +2503,7 @@ fn run_inline63(
                 }
                 if let Some(out) = decode_fault(prog, st, depth) {
                     stats.table_cap = table_cap;
+                    stats.bfs_ms = t_bfs.elapsed().as_secs_f64() * 1000.0;
                     return Ok(Some((out, stats)));
                 }
                 level_gen_acc += chunk_gen;
@@ -2519,6 +2529,7 @@ fn run_inline63(
             && seen_count as u64 > max
         {
             stats.table_cap = table_cap;
+            stats.bfs_ms = t_bfs.elapsed().as_secs_f64() * 1000.0;
             return Ok(Some((
                 PackedOutcome::MaxDistinctExceeded {
                     distinct: seen_count as u64,
@@ -2533,6 +2544,7 @@ fn run_inline63(
     }
 
     stats.table_cap = table_cap;
+    stats.bfs_ms = t_bfs.elapsed().as_secs_f64() * 1000.0;
     Ok(Some((PackedOutcome::Ok { distinct: seen_count as u64, generated, depth }, stats)))
 }
 
