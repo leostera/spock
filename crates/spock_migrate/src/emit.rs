@@ -7343,7 +7343,15 @@ impl<'a> Emitter<'a> {
         // When deterministic bindings are already in dependency order, place each
         // guard immediately after its preceding bindings. Otherwise retain the
         // choice/dependency schedule below. UNCHANGED fields are already in scope.
-        let ordered = topo_sort_primed_assigns(&primed_assigns);
+        let assign_deps: Vec<HashSet<String>> = primed_assigns
+            .iter()
+            .map(|(v, rhs)| {
+                let mut deps = self.primed_dependencies(rhs, scope);
+                deps.remove(v);
+                deps
+            })
+            .collect();
+        let ordered = topo_sort_primed_assigns(&primed_assigns, &assign_deps);
         let interleave = primed_choices.is_empty()
             && self.split_vars.is_empty()
             && ordered.iter().map(|(v, _)| v).eq(primed_assigns.iter().map(|(v, _)| v));
@@ -7359,8 +7367,7 @@ impl<'a> Emitter<'a> {
                     bound += 1;
                 }
             }
-            let mut prefs = HashSet::new();
-            primed_refs(g, &mut prefs);
+            let prefs = self.primed_dependencies(g, &local_scope);
             let predicate = predicate_from.is_some_and(|start| index >= start);
             if !predicate && post_guards.is_empty() && prefs.is_subset(&ready) {
                 if bound == 0 {
@@ -7407,10 +7414,10 @@ impl<'a> Emitter<'a> {
 
         // Collect primed dependencies across choices & deterministic assigns (including primed 0-arg ops).
         for (_, dom) in kept_choices.iter().chain(&choice_post_guards) {
-            primed_refs(dom, &mut needed_as_let);
+            needed_as_let.extend(self.primed_dependencies(dom, scope));
         }
         for (_, rhs) in &ordered {
-            primed_refs(rhs, &mut needed_as_let);
+            needed_as_let.extend(self.primed_dependencies(rhs, scope));
         }
         // Any state var referenced primed in a post-guard (e.g. `fd'[p] = TRUE` inside a `WF_vars`
         // subaction) that is neither assigned, chosen, nor UNCHANGED is existentially quantified over
@@ -7466,8 +7473,7 @@ impl<'a> Emitter<'a> {
         let mut pre_choice_assigns = Vec::new();
         let mut post_choice_assigns = Vec::new();
         for (v, rhs) in ordered {
-            let mut prefs = HashSet::new();
-            primed_refs(&rhs, &mut prefs);
+            let prefs = self.primed_dependencies(&rhs, scope);
             if prefs.iter().any(|p| {
                 after_choice.contains(p)
                     || operator_fields
@@ -7771,6 +7777,65 @@ impl<'a> Emitter<'a> {
             }
         }
         fields
+    }
+
+    // State fields read primed inside a state-reading operator, followed
+    // through the call graph. An action conjunct that calls such an operator
+    // reads the successor of every field its body primes.
+    fn primed_operator_fields(&self, def: &OpDef) -> HashSet<String> {
+        let mut fields = HashSet::new();
+        let mut seen = HashSet::new();
+        let mut pending = vec![def];
+        while let Some(op) = pending.pop() {
+            if !seen.insert(op.name.as_str()) {
+                continue;
+            }
+            let mut primed = HashSet::new();
+            primed_refs(&op.body, &mut primed);
+            for name in primed {
+                if self.var_set.contains(name.as_str()) {
+                    fields.insert(name);
+                }
+            }
+            let mut names = HashSet::new();
+            free_idents(&op.body, &mut names);
+            for param in &op.params {
+                names.remove(&param.name);
+            }
+            for name in names {
+                if let Some(&nested) = self.defs.get(name.as_str())
+                    && self.env.ops.get(&name).is_some_and(|sig| sig.uses_state && !sig.is_temporal)
+                {
+                    pending.push(nested);
+                }
+            }
+        }
+        fields
+    }
+
+    // Primed state a conjunct reads, directly or through a state-reading
+    // operator call. Scheduling must order the conjunct after the sibling
+    // that assigns those successor fields.
+    fn primed_dependencies(&self, expr: &Expr, scope: &Scope) -> HashSet<String> {
+        let mut deps = HashSet::new();
+        primed_refs(expr, &mut deps);
+        let mut names = HashSet::new();
+        free_idents(expr, &mut names);
+        for name in names {
+            if scope.locals.contains_key(&name) {
+                continue;
+            }
+            if let Some(&def) = self.defs.get(name.as_str())
+                && self
+                    .env
+                    .ops
+                    .get(name.as_str())
+                    .is_some_and(|sig| sig.uses_state && !sig.is_temporal)
+            {
+                deps.extend(self.primed_operator_fields(def));
+            }
+        }
+        deps
     }
 
     fn emit_primed_body(&mut self, expr: &Expr, scope: &Scope, expected: Option<&Ty>) -> String {
@@ -18765,22 +18830,25 @@ fn bind_pat_typed(pat: &BoundPat, ty: &Ty, scope: &mut Scope) -> String {
     }
 }
 
-fn topo_sort_primed_assigns(assigns: &[(String, Expr)]) -> Vec<(String, Expr)> {
+fn topo_sort_primed_assigns(
+    assigns: &[(String, Expr)],
+    deps: &[HashSet<String>],
+) -> Vec<(String, Expr)> {
     let mut result = Vec::with_capacity(assigns.len());
     let mut emitted: HashSet<String> = HashSet::new();
     let mut remaining: Vec<(String, Expr)> = assigns.to_vec();
+    let mut remaining_deps: Vec<HashSet<String>> = deps.to_vec();
 
     while !remaining.is_empty() {
         let mut progressed = false;
         let mut i = 0;
         while i < remaining.len() {
-            let mut deps = HashSet::new();
-            primed_refs(&remaining[i].1, &mut deps);
-            deps.remove(&remaining[i].0);
-            let pending_dep =
-                deps.iter().any(|d| remaining.iter().any(|(v, _)| v == d) && !emitted.contains(d));
+            let pending_dep = remaining_deps[i]
+                .iter()
+                .any(|d| remaining.iter().any(|(v, _)| v == d) && !emitted.contains(d));
             if !pending_dep {
                 let item = remaining.remove(i);
+                remaining_deps.remove(i);
                 emitted.insert(item.0.clone());
                 result.push(item);
                 progressed = true;
