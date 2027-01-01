@@ -607,6 +607,20 @@ fn record_json_rejects_missing_extra_and_mistyped_fields() {
     };
     assert!(unknown_kind.is_err(), "unknown scalar kind must not parse");
 
+    let stray_scalar_key = {
+        let mut v = value.clone();
+        v["draw"][0] = serde_json::json!({"kind": "atom", "value": "c1", "note": "stray"});
+        serde_json::from_value::<ReplayRecord>(v)
+    };
+    assert!(stray_scalar_key.is_err(), "stray key inside a draw member must not parse");
+
+    let stray_domain_key = {
+        let mut v = value.clone();
+        v["domain"][3] = serde_json::json!({"kind": "atom", "value": "c4", "note": "stray"});
+        serde_json::from_value::<ReplayRecord>(v)
+    };
+    assert!(stray_domain_key.is_err(), "stray key inside a domain member must not parse");
+
     let wrong_version = {
         let mut v = value.clone();
         v["version"] = serde_json::json!(0);
@@ -700,4 +714,114 @@ fn a_second_recorded_behavior_with_the_same_draw_replays_independently() {
     };
     let error = replay(SHARDING_TLA, SHARDING_CFG, &mixed, &opts).unwrap_err();
     assert!(error.contains("enabled successor"), "{error}");
+}
+
+const INVARIANT_TLA: &str = r#"---- MODULE Invariant ----
+EXTENDS Integers, FiniteSets, Randomization
+VARIABLE held, y
+Init == held = RandomSubset(1, 1..3) /\ y = 1
+Next == y' = y + 1 /\ UNCHANGED held
+Inv == y < 4
+===="#;
+const INVARIANT_CFG: &str = "INIT Init\nNEXT Next\nINVARIANT Inv\n";
+
+fn invariant_record(draw: i64, steps: usize) -> ReplayRecord {
+    let template = template_str(INVARIANT_TLA, INVARIANT_CFG).expect("template");
+    let mut schedule = Vec::new();
+    for i in 0..steps {
+        schedule.push(ScheduleStep {
+            action: "Next".into(),
+            args: Vec::new(),
+            state: serde_json::json!({ "held": [draw], "y": 1 + i as i64 + 1 }),
+        });
+    }
+    ReplayRecord {
+        version: RECORD_VERSION,
+        source_sha256: digest(INVARIANT_TLA.as_bytes()),
+        config_sha256: digest(INVARIANT_CFG.as_bytes()),
+        init: template.init,
+        next: template.next,
+        site: template.site,
+        cardinality: template.cardinality,
+        domain: template.domain,
+        draw: vec![Scalar::Int(draw)],
+        schedule,
+        terminal_deadlock: false,
+        observations: None,
+    }
+}
+
+/// The configured invariants are evaluated on the recorded initial state and every recorded
+/// successor, through the engine's own trace validation. A behavior that violates one is
+/// refused, naming the invariant.
+#[test]
+fn replay_refuses_a_recorded_behavior_that_violates_a_configured_invariant() {
+    let opts = MigrateOptions::default();
+
+    // Inv holds at the initial state (y = 1) and after two steps (y = 3), and fails after the
+    // third (y = 4): the behavior is refused mid-way.
+    let failing = invariant_record(1, 3);
+    let error = replay(INVARIANT_TLA, INVARIANT_CFG, &failing, &opts).unwrap_err();
+    assert!(error.contains("Inv") || error.contains("inv"), "{error}");
+    assert!(error.contains("invariant"), "{error}");
+
+    // The same draw with one step stays within the invariant.
+    let holding = invariant_record(1, 2);
+    let outcome = replay(INVARIANT_TLA, INVARIANT_CFG, &holding, &opts).expect("two steps hold");
+    assert_eq!(outcome.mode, "sampled");
+    assert_eq!(outcome.steps_taken, 2);
+
+    // An invariant that fails at the initial state is refused before any step runs.
+    let at_init_tla = INVARIANT_TLA.replace("Inv == y < 4", "Inv == y < 0");
+    let template = template_str(&at_init_tla, INVARIANT_CFG).expect("template");
+    let record = ReplayRecord {
+        source_sha256: digest(at_init_tla.as_bytes()),
+        init: template.init,
+        next: template.next,
+        site: template.site,
+        cardinality: template.cardinality,
+        domain: template.domain,
+        ..invariant_record(1, 0)
+    };
+    let error = replay(&at_init_tla, INVARIANT_CFG, &record, &opts).unwrap_err();
+    assert!(error.contains("invariant"), "{error}");
+}
+
+/// The row-1291 configured invariants hold on every recorded state of both recordings, and a
+/// terminal branch that is false is refused as an invariant violation (as TLC reports it).
+#[test]
+fn row_1291_invariants_hold_and_a_false_terminal_branch_is_refused() {
+    let opts = MigrateOptions::default();
+    for raw in [
+        include_str!("fixtures/sharding_plugin.record.json"),
+        include_str!("fixtures/sharding_plugin.second.record.json"),
+    ] {
+        let record: ReplayRecord = serde_json::from_str(raw).expect("record");
+        let outcome = replay(SHARDING_TLA, SHARDING_CFG, &record, &opts).expect("invariants hold");
+        assert_eq!(outcome.mode, "sampled");
+        assert_eq!(outcome.steps_taken, 10);
+    }
+
+    // WellBalancedInvStatsBad's terminal branch replaced by FALSE: TLC reports an invariant
+    // violation at the deadlock state, and replay refuses the same behavior by name.
+    let broken = SHARDING_TLA.replace(
+        "        Print(ToString(OnlyQueueConsumers), TRUE)",
+        "        FALSE",
+    );
+    assert_ne!(broken, SHARDING_TLA, "the terminal branch must have been replaced");
+    let template = template_str(&broken, SHARDING_CFG).expect("template");
+    let original: ReplayRecord =
+        serde_json::from_str(include_str!("fixtures/sharding_plugin.record.json")).expect("record");
+    let record = ReplayRecord {
+        source_sha256: digest(broken.as_bytes()),
+        init: template.init,
+        next: template.next,
+        site: template.site,
+        cardinality: template.cardinality,
+        domain: template.domain,
+        ..original
+    };
+    let error = replay(&broken, SHARDING_CFG, &record, &opts).unwrap_err();
+    assert!(error.contains("invariant"), "{error}");
+    assert!(error.contains("well_balanced_inv_stats_bad"), "{error}");
 }

@@ -29,7 +29,7 @@ const MAX_ENABLED: usize = 100_000;
 
 /// A configured scalar value. Model values stay names, never engine indices.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Scalar {
     Int(i64),
     Bool(bool),
@@ -108,10 +108,11 @@ pub struct ReplayRecord {
     pub cardinality: usize,
     pub domain: Vec<Scalar>,
     pub draw: Vec<Scalar>,
-    /// The recorded behavior's step sequence, in order. Empty is only valid for an
-    /// already-terminal initial state.
+    /// The recorded behavior's steps, in order: a prefix of the behavior, possibly empty (the
+    /// initial state alone). Each step carries the state it reached.
     pub schedule: Vec<ScheduleStep>,
-    /// Whether the recorded behavior ended in a state with no enabled `Next` step.
+    /// Whether the recorded behavior's last state — the initial state when `schedule` is
+    /// empty — has no enabled `Next` step. Replay requires this to equal what it observes.
     pub terminal_deadlock: bool,
     /// Observable Print output of the recorded run. `None` means the recording carries no
     /// Print reference. The engine does not capture Print output, so a recording that
@@ -328,6 +329,8 @@ pub fn replay(
     let initial = initials[0].clone();
     let mut frontier = vec![initial.clone()];
     let mut steps_taken = 0usize;
+    // The full action name of each recorded step, as the model names it, for the invariant pass.
+    let mut matched_actions: Vec<String> = Vec::with_capacity(record.schedule.len());
     for step in &record.schedule {
         let mut probe = spock_engine::trace::Session::open_from_frontier(
             &program,
@@ -362,6 +365,7 @@ pub fn replay(
                 step.action, step.args, steps_taken
             ));
         };
+        matched_actions.push(found.action_name.clone());
         frontier = vec![found.next_state];
         steps_taken += 1;
     }
@@ -388,6 +392,7 @@ pub fn replay(
             record.terminal_deadlock, enabled_at_end
         ));
     }
+    check_recorded_invariants(&program, &initial, &record.schedule, &matched_actions)?;
     Ok(ReplayOutcome {
         mode: "sampled",
         record_digest: digest(&serde_json::to_vec(record).map_err(|e| e.to_string())?),
@@ -399,6 +404,77 @@ pub fn replay(
         initial_state: canonical_state(&program, &state_json(&program, &initial)),
         terminal_state: canonical_state(&program, &state_json(&program, &frontier[0])),
     })
+}
+
+/// Evaluates the model's configured invariants (and state constraints) on the recorded initial
+/// state and every recorded successor, through the engine's own trace validation.
+///
+/// The enabledness walk above prunes on types and CONSTRAINTS only, so it would never notice
+/// an invariant the recorded behavior violates. The trace says exactly what was recorded, so
+/// validation reports the first violated invariant by name.
+fn check_recorded_invariants(
+    program: &spock_ir::Program,
+    initial: &spock_engine::State,
+    schedule: &[ScheduleStep],
+    matched_actions: &[String],
+) -> Result<(), String> {
+    let mut lines = Vec::with_capacity(schedule.len() + 1);
+    lines.push(serde_json::json!({ "state": state_json(program, initial) }).to_string());
+    for (step, action) in schedule.iter().zip(matched_actions) {
+        let args: Vec<serde_json::Value> =
+            step.args.iter().map(scalar_json).collect();
+        lines.push(
+            serde_json::json!({
+                "action": action,
+                "args": args,
+                "state": step.state,
+            })
+            .to_string(),
+        );
+    }
+    let text = lines.join("\n");
+    let trace = spock_types::trace(program, "sampled-replay", &text)
+        .map_err(|diagnostics| {
+            let detail = diagnostics
+                .iter()
+                .map(|d| d.message.clone())
+                .collect::<Vec<_>>()
+                .join("; ");
+            format!("recorded behavior did not read back as a trace: {detail}")
+        })?;
+    let options = spock_engine::trace::Options::default();
+    let mut session = spock_engine::trace::Session::open(program, &options)
+        .map_err(|o| format!("sampled model did not open for the invariant check: {o:?}"))?;
+    match session.validate(&trace).outcome {
+        spock_engine::trace::Outcome::Matches { .. } => Ok(()),
+        spock_engine::trace::Outcome::InvariantViolated { name, .. } => {
+            Err(format!("recorded behavior violates invariant {name}"))
+        }
+        spock_engine::trace::Outcome::PropertyViolated { name, .. } => {
+            Err(format!("recorded behavior violates property {name}"))
+        }
+        spock_engine::trace::Outcome::Diverges { at, misses, .. } => {
+            Err(format!(
+                "recorded behavior does not match the model at step {at}: {}",
+                misses
+                    .first()
+                    .map(|m| format!("{:?}", m.why))
+                    .unwrap_or_else(|| "no matching step".into())
+            ))
+        }
+        spock_engine::trace::Outcome::Error { message, .. } => {
+            Err(format!("evaluating the recorded behavior failed: {message}"))
+        }
+    }
+}
+
+fn scalar_json(value: &Scalar) -> serde_json::Value {
+    match value {
+        Scalar::Int(n) => serde_json::Value::from(*n),
+        Scalar::Bool(b) => serde_json::Value::Bool(*b),
+        Scalar::Str(s) => serde_json::Value::String(s.clone()),
+        Scalar::Atom(a) => serde_json::Value::String(a.clone()),
+    }
 }
 
 fn step_action_name(name: &str) -> String {
