@@ -638,6 +638,8 @@ struct Solver {
     /// Value vs Set<Value> pairs unified during inference (e.g. `temp` in DijkstraMutex holding
     /// both `Proc` and `Set<Proc>` -> synthesized `Ty::Sum`).
     value_set_clashes: Vec<(Ty, Ty)>,
+    /// State variables that hold a string sentinel and a structured value in the same slot.
+    state_sums: HashMap<String, Ty>,
 }
 
 impl Solver {
@@ -663,6 +665,7 @@ impl Solver {
             previous_value: None,
             struct_clashes: Vec::new(),
             value_set_clashes: Vec::new(),
+            state_sums: HashMap::new(),
         }
     }
 
@@ -1822,6 +1825,15 @@ fn infer_layout(
                         def.params.iter().map(|p| (p.name.clone(), solver.fresh())).collect();
                     let ret = solver.fresh();
                     op_raw_sigs.insert(def.name.clone(), (params, ret));
+                }
+            }
+            // A string sentinel and a structured value share a state slot.
+            // Re-assert the tagged sum the assignment proved after the reset.
+            let state_sums: Vec<(String, Ty)> =
+                solver.state_sums.iter().map(|(v, t)| (v.clone(), t.clone())).collect();
+            for (v, sum) in &state_sums {
+                if let Some(real) = env.vars.get(v).cloned() {
+                    solver.unify(&real, sum);
                 }
             }
             // Re-assert the key domains `Init` supplied before the reset.
@@ -5044,8 +5056,7 @@ fn infer_expr(
                     // A state slot can start as a string sentinel, receive a
                     // record or model value, and later return to the string.
                     // Keep the tags distinct even if the spellings coincide.
-                    if !solver.string_enums
-                        && matches!(op, InfixOp::Eq)
+                    if matches!(op, InfixOp::Eq)
                         && let ExprKind::Postfix(PostfixOp::Prime, inner) = &lhs.kind
                         && let ExprKind::Ident(n) = &inner.kind
                         && var_set.contains(n.as_str())
@@ -5054,12 +5065,13 @@ fn infer_expr(
                         && let Ty::Var(id) = &lt
                         && matches!(
                             (&lr, &rr),
-                            (Ty::Str, Ty::Struct(_) | Ty::Atom(_))
-                                | (Ty::Struct(_) | Ty::Atom(_), Ty::Str)
+                            (Ty::Str, Ty::Struct(_) | Ty::Atom(_) | Ty::Seq(_) | Ty::Set(_))
+                                | (Ty::Struct(_) | Ty::Atom(_) | Ty::Seq(_) | Ty::Set(_), Ty::Str)
                         )
                     {
                         let sum = find_or_create_sum_type(&lr, &rr, "state", env);
-                        solver.bind(*id, sum);
+                        solver.bind(*id, sum.clone());
+                        solver.state_sums.insert(n.clone(), sum);
                         return Ty::Bool;
                     }
                     match (&lr, &rr) {
@@ -5116,9 +5128,17 @@ fn infer_expr(
                                             && matches!(&xs[0].kind, ExprKind::TupleLit(ys) if ys.is_empty())
                                 ) => {}
                         _ => {
-                            if matches!(&lhs.kind, ExprKind::Postfix(PostfixOp::Prime, _))
-                                || matches!(&lhs.kind, ExprKind::Ident(v) if var_set.contains(v))
+                            // A primed slot that holds a tagged sum accepts one
+                            // of its variants without widening the producer.
+                            let lhs_slot = matches!(&lhs.kind, ExprKind::Postfix(PostfixOp::Prime, _))
+                                || matches!(&lhs.kind, ExprKind::Ident(v) if var_set.contains(v));
+                            if lhs_slot
+                                && let Ty::Sum(name) = &lr
+                                && env.find_sum_variant(name, &rr).is_some()
                             {
+                                return Ty::Bool;
+                            }
+                            if lhs_slot {
                                 solver.unify(&lt, &rt);
                             } else {
                                 solver.unify(&lr, &rr);
