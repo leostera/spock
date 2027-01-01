@@ -47,12 +47,11 @@ fn merge(a:&mut Expr,b:Expr)->Result<(),String>{
     Ok(())
 }
 
-// Singleton tuples are sequences in the importer. A balanced tree keeps
-// both inference and emission stack depth logarithmic even for long traces.
+// Singleton tuples are sequences in the importer. Emit the whole table as one
+// tuple literal: a balanced tree of `\o` concatenations makes emission of a
+// long recording quadratic (76s for 4096 events, 0.2s as one literal).
 fn sequence(rows:&[Expr])->Expr{
-    if rows.len()<=1 {return expr(ExprKind::TupleLit(rows.to_vec()))}
-    let (left,right)=rows.split_at(rows.len()/2);
-    binary(InfixOp::Concat,sequence(left),sequence(right))
+    expr(ExprKind::TupleLit(rows.to_vec()))
 }
 
 pub(super) fn install(module:&mut TlaModule,recording:&recording::CompletedRecording)->Result<(),String>{

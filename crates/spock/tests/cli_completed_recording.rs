@@ -1,7 +1,7 @@
 //! End-to-end `spock migrate --completed-recording`: reader -> prepare -> table ->
-//! verdict -> CLI. The reviewed `TraceKit.tla` is read from a private pristine copy
-//! named by `QA121_PRISTINE_REPOS`; the model, config and recordings are written to a
-//! temporary directory, never to the corpus. Skipping is explicit and is not evidence.
+//! verdict -> CLI. `TraceKit.tla` is the reviewed upstream module, vendored verbatim
+//! under `spock_migrate/tests/fixtures/tracekit` with its Apache-2.0 license; the
+//! model, config and recordings are written to a private temporary directory.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -28,6 +28,7 @@ Safe == value < 10
 ====
 "#;
 const CONFIG: &str = "INIT Init\nNEXT Next\nINVARIANT Safe\nCHECK_DEADLOCK FALSE\n";
+const TRACEKIT: &str = include_str!("../../spock_migrate/tests/fixtures/tracekit/TraceKit.tla");
 
 /// A scratch directory holding the reviewed TraceKit module and the model above.
 struct Fixture {
@@ -35,19 +36,12 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Option<Self> {
-        let Ok(root) = std::env::var("QA121_PRISTINE_REPOS") else {
-            eprintln!("skipping completed-recording CLI test: QA121_PRISTINE_REPOS is unset");
-            return None;
-        };
-        let source = Path::new(&root)
-            .join("antithesishq__etcd-raft-formalized/antithesis-fm/tracekit/tla/TraceKit.tla");
-        let module = std::fs::read_to_string(&source).expect("reviewed TraceKit.tla");
+    fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("TraceKit.tla"), module).unwrap();
+        std::fs::write(dir.path().join("TraceKit.tla"), TRACEKIT).unwrap();
         std::fs::write(dir.path().join("Driver.tla"), MODEL).unwrap();
         std::fs::write(dir.path().join("Driver.cfg"), CONFIG).unwrap();
-        Some(Self { dir })
+        Self { dir }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -87,7 +81,7 @@ fn json(output: &Output) -> serde_json::Value {
 
 #[test]
 fn accepts_a_completed_recording_through_the_cli() {
-    let Some(f) = Fixture::new() else { return };
+    let f = Fixture::new();
     let path = f.recording(
         "ok.ndjson",
         &[r#"{"e":"Amount","amount":5}"#, r#"{"e":"Amount","amount":3}"#],
@@ -116,7 +110,7 @@ fn accepts_a_completed_recording_through_the_cli() {
 
 #[test]
 fn rejects_incomplete_and_malformed_recordings_at_the_binding() {
-    let Some(f) = Fixture::new() else { return };
+    let f = Fixture::new();
     let cases: Vec<(&str, Vec<&str>, bool, &str)> = vec![
         ("missing-eof.ndjson", vec![r#"{"e":"Amount","amount":5}"#], false, "no .eof completion marker"),
         ("empty-tag.ndjson", vec![r#"{"e":""}"#], true, "empty event tag"),
@@ -148,7 +142,7 @@ fn rejects_incomplete_and_malformed_recordings_at_the_binding() {
 
 #[test]
 fn requires_a_tla_input_and_an_unshadowed_direct_tracekit() {
-    let Some(f) = Fixture::new() else { return };
+    let f = Fixture::new();
     let path = f.recording("ok.ndjson", &[r#"{"e":"Amount","amount":5}"#], true);
     let out = spock()
         .args(["migrate", "ok.ndjson", "--completed-recording"])
@@ -184,16 +178,24 @@ fn requires_a_tla_input_and_an_unshadowed_direct_tracekit() {
     assert!(!f.path("out.spock").exists());
 }
 
-/// Exploring 4097 states in a debug build takes over a minute, so this stays opt-in.
+/// The replay must accept a recording past the 4096-entry reader window. `Driver`'s
+/// `Sweep` arm leaves `pos` unchanged and reads nothing, so this also covers a trace
+/// where GC states coexist with reads beyond the window.
 #[test]
-#[ignore = "explores 4097 states; run explicitly to cover the FIFO window"]
-fn replays_a_monotone_recording_past_the_fifo_window() {
-    let Some(f) = Fixture::new() else { return };
-    let lines = vec![r#"{"e":"Amount","amount":5}"#; 4097];
-    let path = f.recording("long.ndjson", &lines, true);
-    let out = f.migrate(&path);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let report = json(&out);
-    assert_eq!(report["events"], 4097);
-    assert_eq!(report["verdict"], "accepted");
+fn replays_a_recording_past_the_fifo_window() {
+    let f = Fixture::new();
+    for n in [4096usize, 4097, 4808] {
+        let lines = vec![r#"{"e":"Amount","amount":5}"#; n];
+        let path = f.recording(&format!("long{n}.ndjson"), &lines, true);
+        let out = f.migrate(&path);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let report = json(&out);
+        assert_eq!(report["events"], n);
+        assert_eq!(report["verdict"], "accepted");
+    }
+    // A recording whose only event no step can take stalls before EOF.
+    let stalled = f.recording("long-stalled.ndjson", &vec![r#"{"e":"Amount","amount":-1}"#; 4096], true);
+    let out = f.migrate(&stalled);
+    assert!(!out.status.success());
+    assert_eq!(json(&out)["verdict"], "stalled");
 }

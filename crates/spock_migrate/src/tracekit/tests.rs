@@ -20,20 +20,53 @@ Safe == value < 10
 ===="#;
 const CONFIG: &str="INIT Init\nNEXT Next\nINVARIANT Safe\nCHECK_DEADLOCK FALSE";
 
+fn rejected(from: &str, to: &str) {
+    assert!(from != to, "vacuous mutation {from}");
+    let source = MODEL.replace(from, to);
+    assert!(source != MODEL, "mutation did not apply: {from}");
+    let mut m = parse_tla(&source).unwrap();
+    let mut cfg = crate::cfg::parse_cfg(CONFIG).unwrap();
+    assert!(binding::instrument(&mut m, &mut cfg).is_err(), "{to}");
+}
+
 #[test]
 fn refuses_nonlocal_reads_and_non_sequential_models() {
-    for (from,to) in [
-        ("pos + 1","pos + 2"),
-        ("StreamEvent(pos)","StreamEvent(1)"),
-        ("UNCHANGED pos","pos' = pos + 1"),
-        ("ev.e # \"End\"","TRUE"),
-        ("Safe == value < 10","Safe == StreamEvent(pos).e # \"Stop\""),
-        ("pos = 1","pos = 2"),
-    ] {
-        let mut m=parse_tla(&MODEL.replace(from,to)).unwrap();
-        let mut cfg=crate::cfg::parse_cfg(CONFIG).unwrap();
-        assert!(binding::instrument(&mut m,&mut cfg).is_err(),"{from}");
-    }
+    // The only read is StreamEvent(cursor) on the cursor variable itself.
+    rejected("StreamEvent(pos)", "StreamEvent(1)");
+    rejected("StreamEvent(pos)", "StreamEvent(pos - 1)");
+    rejected("StreamEvent(pos)", "StreamEvent(pos + 1)");
+    rejected("StreamEvent(pos)", "StreamEvent(pos + pos)");
+    // One read, one advance by exactly one.
+    rejected("pos + 1", "pos + 2");
+    rejected("pos + 1", "pos");
+    rejected("pos + 1", "pos - 1");
+    rejected("pos = 1", "pos = 2");
+    // The frame/GC arm neither reads nor advances the cursor.
+    rejected("UNCHANGED pos", "pos' = pos + 1");
+    rejected("UNCHANGED pos", "UNCHANGED pos /\\ StreamEvent(pos).e # \"End\"");
+    // A second reading arm, a duplicated read in one step, and a read in a
+    // separate operator or safety check are all refused.
+    rejected("Next == Sweep \\/ Consume", "Next == Sweep \\/ Consume \\/ Consume");
+    rejected(
+        "LET ev == StreamEvent(pos)",
+        "LET ev == StreamEvent(pos) dup == StreamEvent(pos)",
+    );
+    rejected("Safe == value < 10", "Safe == value < 10 /\\ StreamEvent(pos).e # \"End\"");
+    rejected("Safe == value < 10", "Safe == StreamEvent(pos).e # \"Stop\"");
+    rejected("ev.e # \"End\"", "TRUE");
+    // No assumption may read the stream either.
+    let mut m = parse_tla(&format!("{}\nASSUME StreamEvent(pos).e # \"End\"\n====", MODEL.trim_end_matches("===="))).unwrap();
+    let mut cfg = crate::cfg::parse_cfg(CONFIG).unwrap();
+    assert!(binding::instrument(&mut m, &mut cfg).is_err(), "assumption read");
+    // A second arm that advances the cursor without reading is not a frame.
+    rejected(
+        "Sweep == /\\ value = 5 /\\ value' = 0 /\\ UNCHANGED pos",
+        "Sweep == /\\ value = 5 /\\ value' = 0 /\\ pos' = pos + 1",
+    );
+    rejected(
+        "Sweep == /\\ value = 5 /\\ value' = 0 /\\ UNCHANGED pos",
+        "Sweep == /\\ value = 5 /\\ value' = 0 /\\ UNCHANGED pos /\\ StreamEvent(pos).e # \"End\"",
+    );
 }
 
 #[test]
