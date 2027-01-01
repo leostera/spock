@@ -16012,10 +16012,8 @@ impl<'a> Emitter<'a> {
                 if let Some(Ty::Map(key, _)) = base_ty
                     && matches!(**key, Ty::Str | Ty::Enum(_))
                 {
-                    let step = ExceptStep::Index(vec![Expr::new(
-                        ExprKind::Str(f.clone()),
-                        val_expr.span,
-                    )]);
+                    let step =
+                        ExceptStep::Index(vec![Expr::new(ExprKind::Str(f.clone()), val_expr.span)]);
                     let mut path = vec![step];
                     path.extend(rest.iter().cloned());
                     return self.apply_except_path(base_str, base_ty, &path, val_expr, scope);

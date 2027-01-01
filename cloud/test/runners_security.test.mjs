@@ -573,7 +573,7 @@ new file mode 100644
       const cloneDir = join(tmp, "bundle-check");
       const bundleFile = join(tmp, "out.bundle");
       writeFileSync(bundleFile, Buffer.from(verifyRes.bundle_base64, "base64"));
-      execFileSync("git", ["clone", bundleFile, cloneDir], { stdio: "pipe" });
+      execFileSync("git", ["clone", "--branch", "main", bundleFile, cloneDir], { stdio: "pipe" });
       const logLines = execFileSync("git", ["-C", cloneDir, "log", "--oneline"], { encoding: "utf8" })
         .trim()
         .split("\n");

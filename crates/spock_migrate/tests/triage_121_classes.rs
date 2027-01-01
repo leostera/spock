@@ -35,13 +35,9 @@ fn set_keyword_record_fields_parse_in_record_sets() {
         let spec = format!(
             "---- MODULE S ----\nEXTENDS Naturals\nRec == [a: {{1}}, log: [{field} |-> Int]]\n===="
         );
-        let module = spock_migrate::parse::parse_tla(&spec)
-            .unwrap_or_else(|err| panic!("{field}: {err}"));
-        let rec = module
-            .defs
-            .iter()
-            .find(|d| d.name == "Rec")
-            .expect("Rec definition");
+        let module =
+            spock_migrate::parse::parse_tla(&spec).unwrap_or_else(|err| panic!("{field}: {err}"));
+        let rec = module.defs.iter().find(|d| d.name == "Rec").expect("Rec definition");
         let fields = match &rec.body.kind {
             spock_migrate::ast::ExprKind::RecordSet(fields) => fields,
             other => panic!("expected record set, got {other:?}"),

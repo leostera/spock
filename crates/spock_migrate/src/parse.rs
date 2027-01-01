@@ -247,8 +247,7 @@ fn rewrite_record_field_keywords(source: &str) -> Option<String> {
         if bytes[i].is_ascii_alphabetic() && (i == 0 || !is_ident(bytes[i - 1])) {
             for &(word, replacement) in KEYWORDS {
                 let end = i + word.len();
-                if source.get(i..end) == Some(word)
-                    && (end == bytes.len() || !is_ident(bytes[end]))
+                if source.get(i..end) == Some(word) && (end == bytes.len() || !is_ident(bytes[end]))
                 {
                     // A record field follows `[` or `,` and precedes `|->` or `:`.
                     let mut p = i;
@@ -261,7 +260,9 @@ fn rewrite_record_field_keywords(source: &str) -> Option<String> {
                         n += 1;
                     }
                     let after = source.get(n..).is_some_and(|rest| {
-                        rest.starts_with("|->") || rest.starts_with("\u{27fc}") || rest.starts_with('\u{21a6}')
+                        rest.starts_with("|->")
+                            || rest.starts_with("\u{27fc}")
+                            || rest.starts_with('\u{21a6}')
                             || (rest.starts_with(':') && !rest.starts_with("::"))
                     });
                     if before && after {
@@ -4585,5 +4586,3 @@ fn unescape_tla_str(s: &str) -> String {
     }
     out
 }
-
-

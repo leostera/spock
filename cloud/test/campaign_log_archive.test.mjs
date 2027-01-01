@@ -553,62 +553,59 @@ describe("Campaign log R2 archive", () => {
     });
     await storage.updateCampaign("camp-retrieve-1", { status: "completed", spentUsd: 0.1 });
 
-    const mod = await import(`../src/index.ts?archive-test=${Date.now()}_${Math.random()}`).catch(
-      async () => {
-        const nodeModule = await import("node:module");
-        const hooks = nodeModule.registerHooks({
-          resolve(specifier, context, nextResolve) {
-            if (specifier === "cloudflare:workers") {
-              return {
-                shortCircuit: true,
-                url: "data:text/javascript,export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {} export class RpcTarget {}",
-              };
-            }
-            if (specifier === "keystonedb/server") {
-              return {
-                shortCircuit: true,
-                url: `data:text/javascript,${encodeURIComponent(
-                  `export class Keystone {}
-                   export class KeystoneOutboxDrainerDO {}
-                   export class KeystoneRouterDO {}
-                   export class KeystoneShardDO {}
-                   export class KeystoneTable {
-                     constructor(env, table) {
-                       this._inner = env && env.__tables && env.__tables[String(table)];
-                       if (!this._inner) throw new Error("missing mock KeystoneTable for " + String(table));
-                     }
-                     get(k) { return this._inner.get(k); }
-                     put(k, v, o) { return this._inner.put(k, v, o); }
-                     rm(k, o) { return this._inner.rm(k, o); }
-                     scan(t, o) { return this._inner.scan(t, o); }
-                     stats() { return this._inner.stats(); }
-                   }`,
-                )}`,
-              };
-            }
-            if (specifier === "keystonedb/client") {
-              return {
-                shortCircuit: true,
-                url: `data:text/javascript,${encodeURIComponent(
-                  `export class KeystoneReadCache {
-                     constructor(table) { this._table = table; }
-                     get(k) { return this._table.get(k); }
-                     put(k, v, o) { return this._table.put(k, v, o); }
-                     rm(k, o) { return this._table.rm(k, o); }
-                   }`,
-                )}`,
-              };
-            }
-            return nextResolve(specifier, context);
-          },
-        });
-        try {
-          return await import(`../src/index.ts?archive-test=${Date.now()}_${Math.random()}`);
-        } finally {
-          hooks.deregister();
+    const nodeModule = await import("node:module");
+    const hooks = nodeModule.registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (specifier === "cloudflare:workers") {
+          return {
+            shortCircuit: true,
+            url: "data:text/javascript,export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {} export class RpcTarget {}",
+          };
         }
+        if (specifier === "keystonedb/server") {
+          return {
+            shortCircuit: true,
+            url: `data:text/javascript,${encodeURIComponent(
+              `export class Keystone {}
+               export class KeystoneOutboxDrainerDO {}
+               export class KeystoneRouterDO {}
+               export class KeystoneShardDO {}
+               export class KeystoneTable {
+                 constructor(env, table) {
+                   this._inner = env && env.__tables && env.__tables[String(table)];
+                   if (!this._inner) throw new Error("missing mock KeystoneTable for " + String(table));
+                 }
+                 get(k) { return this._inner.get(k); }
+                 put(k, v, o) { return this._inner.put(k, v, o); }
+                 rm(k, o) { return this._inner.rm(k, o); }
+                 scan(t, o) { return this._inner.scan(t, o); }
+                 stats() { return this._inner.stats(); }
+               }`,
+            )}`,
+          };
+        }
+        if (specifier === "keystonedb/client") {
+          return {
+            shortCircuit: true,
+            url: `data:text/javascript,${encodeURIComponent(
+              `export class KeystoneReadCache {
+                 constructor(table) { this._table = table; }
+                 get(k) { return this._table.get(k); }
+                 put(k, v, o) { return this._table.put(k, v, o); }
+                 rm(k, o) { return this._table.rm(k, o); }
+               }`,
+            )}`,
+          };
+        }
+        return nextResolve(specifier, context);
       },
-    );
+    });
+    let mod;
+    try {
+      mod = await import(`../src/index.ts?archive-test=${Date.now()}_${Math.random()}`);
+    } finally {
+      hooks.deregister();
+    }
 
     const env = { __tables: tables, CAMPAIGN_LOGS: fakeR2, SPOCK_PUBLIC_PORTAL: "1" };
     const fakeExecCtx = { waitUntil() {}, passThroughOnException() {} };

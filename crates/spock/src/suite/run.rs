@@ -362,9 +362,7 @@ fn explicit<'a>(
     // A configured GPU is a preference: a model the CPU finishes inside what a GPU launch
     // costs never earns that launch. Decided only after a cache miss, so a cached answer
     // never pays the probe, and only when the GPU is actually a candidate.
-    let probe_report = (gpu
-        && prefer_cpu_for_tiny
-        && !tiny_state_space(&loaded.program))
+    let probe_report = (gpu && prefer_cpu_for_tiny && !tiny_state_space(&loaded.program))
         .then(|| cpu_report_within_gpu_launch(&loaded.program, options))
         .flatten();
     if let Some(report) = probe_report {
@@ -458,9 +456,7 @@ fn cpu_report_within_gpu_launch(
     // Only a search that ran to completion says the CPU is faster; the budget running out
     // says the opposite.
     match &report.outcome {
-        spock_engine::Outcome::Error { message, .. } if message.starts_with("time limit ") => {
-            None
-        }
+        spock_engine::Outcome::Error { message, .. } if message.starts_with("time limit ") => None,
         _ => Some(report),
     }
 }
@@ -662,7 +658,10 @@ mod tests {
         let p = spock_types::load("tiny.spock", tiny, None).unwrap();
         assert!(!tiny_state_space(&p), "the static budget cannot size f32");
         let one = Options { workers: 1, ..Options::default() };
-        assert!(cpu_report_within_gpu_launch(&p, &one).is_some(), "a 11-state float model must not build a GPU pipeline");
+        assert!(
+            cpu_report_within_gpu_launch(&p, &one).is_some(),
+            "a 11-state float model must not build a GPU pipeline"
+        );
 
         // A search that cannot finish inside a GPU launch stays on the GPU path.
         let growing = "struct State { xs: Seq<Int> }
@@ -672,7 +671,10 @@ mod tests {
             }
             model m { init = State::init; next = State::next; deadlock = false; }";
         let g = spock_types::load("growing.spock", growing, None).unwrap();
-        assert!(cpu_report_within_gpu_launch(&g, &one).is_none(), "a growing sequence cannot finish in 50 ms");
+        assert!(
+            cpu_report_within_gpu_launch(&g, &one).is_none(),
+            "a growing sequence cannot finish in 50 ms"
+        );
 
         // Callers' own budgets keep the model on the path they chose.
         let budgeted = Options { max_distinct: Some(5), ..Options::default() };
