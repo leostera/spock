@@ -707,6 +707,9 @@ __device__ inline void record_fault(Status* status, uint kind, uint id) {
     let total_action_nodes: usize = prog.actions.iter().map(count_action_nodes).sum();
     let outline_actions =
         target == CodegenTarget::Msl || total_action_nodes > 8000 || prog.actions.len() > 64;
+    // On CUDA outlining keeps clang from inlining every body into `run_actions`,
+    // which shortens the cold compile.
+    let noinline_actions = outline_actions || (target == CodegenTarget::Cuda && num_actions >= 8);
     // A flattened `any k in 0..N` often has N copies of the same
     // action. On Metal keep it outlined, but share one function with a
     // parameter for k. Compare the *emitted* bodies to include all the
@@ -717,6 +720,43 @@ __device__ inline void record_fault(Status* status, uint kind, uint id) {
         .enumerate()
         .map(|(ai, act)| (ai, act, emit_action_body(prog, act, use_i32)))
         .peekable();
+    // The function and choice index each ground action calls.
+    let mut calls: Vec<ActionCall> = Vec::with_capacity(num_actions);
+    if target == CodegenTarget::Cuda {
+        // Grouping needs every body at once, so cap their total size.
+        let mut emitted = Vec::with_capacity(num_actions);
+        let mut total = 0usize;
+        for (_, act, body) in bodies.by_ref() {
+            total += body.len();
+            if total > MAX_SOURCE_BYTES {
+                return Err(SourceTooLarge { language: "CUDA", bytes: total });
+            }
+            emitted.push((act.name.as_str(), body));
+        }
+        calls.extend((0..num_actions).map(|first| ActionCall { first, choice: None }));
+        let mut shared: Vec<Option<String>> = vec![None; num_actions];
+        for group in plan_affine_sharing(&emitted) {
+            let first = group.members[0];
+            for (choice, &ai) in group.members.iter().enumerate() {
+                calls[ai] = ActionCall { first, choice: Some(choice) };
+            }
+            shared[first] = Some(group.body);
+        }
+        for (ai, (name, body)) in emitted.iter().enumerate() {
+            if calls[ai].first != ai {
+                continue;
+            }
+            let dead_end = action_is_dead_end(&prog.actions[ai]);
+            let fn_attr = if noinline_actions || dead_end { q_noinline } else { q_fn };
+            let arg = if shared[ai].is_some() { ", uint _choice" } else { "" };
+            writeln!(
+                s,
+                "// action {ai}: {name}\n{fn_attr} bool try_action_{ai}(const uint* cur, uint* next, uint& flags, uint& range_id{arg}) {{"
+            );
+            s.push_str(shared[ai].as_deref().unwrap_or(body));
+            check_cap(&s, target)?;
+        }
+    }
     let mut runs = Vec::new();
     while let Some((ai, act, body)) = bodies.next() {
         check_cap(&body, target)?;
@@ -745,7 +785,7 @@ __device__ inline void record_fault(Status* status, uint kind, uint id) {
             param = Some((prefix, suffix));
         }
         runs.push((ai, len));
-        let fn_attr = if outline_actions || action_is_dead_end(act) { q_noinline } else { q_fn };
+        let fn_attr = if noinline_actions || action_is_dead_end(act) { q_noinline } else { q_fn };
         let arg = if param.is_some() { ", Val _choice" } else { "" };
         writeln!(
             s,
@@ -829,25 +869,58 @@ __device__ inline void record_fault(Status* status, uint kind, uint id) {
         );
         writeln!(s, "        uint range_id = 0u;");
         writeln!(s, "        bool _fired = false;");
-        let stride = runs.first().map_or(1, |&(_, len)| len);
-        let uniform = stride > 1 && runs.iter().all(|&(_, len)| len == stride);
-        if uniform {
-            writeln!(s, "        switch (_act / {stride}u) {{");
-        } else {
+        if target == CodegenTarget::Cuda {
             writeln!(s, "        switch (_act) {{");
-        }
-        for (first, len) in runs {
-            // Consecutive labels select one outlined call. The loop still
-            // visits every ground action in order, including duplicates.
-            if uniform {
-                write!(s, "            case {}u:", first / stride);
-            } else {
-                for ai in first..first + len {
-                    write!(s, "            case {ai}u:");
+            let mut ai = 0;
+            while ai < calls.len() {
+                let ActionCall { first, choice } = calls[ai];
+                // Consecutive choices of one function share a call site.
+                let mut end = ai + 1;
+                while let Some(choice) = choice
+                    && calls.get(end)
+                        == Some(&ActionCall { first, choice: Some(choice + end - ai) })
+                {
+                    end += 1;
                 }
+                for label in ai..end {
+                    let space = if label == ai { "            " } else { " " };
+                    write!(s, "{space}case {label}u:");
+                }
+                let arg = match choice {
+                    None => String::new(),
+                    Some(choice) if end == ai + 1 => format!(", {choice}u"),
+                    Some(choice) => format!(", _act - {ai}u + {choice}u"),
+                };
+                writeln!(
+                    s,
+                    " _fired = try_action_{first}(cur, next, flags, range_id{arg}); break;"
+                );
+                ai = end;
             }
-            let arg = if len == 1 { String::new() } else { format!(", Val(_act - {first}u)") };
-            writeln!(s, " _fired = try_action_{first}(cur, next, flags, range_id{arg}); break;");
+        } else {
+            let stride = runs.first().map_or(1, |&(_, len)| len);
+            let uniform = stride > 1 && runs.iter().all(|&(_, len)| len == stride);
+            if uniform {
+                writeln!(s, "        switch (_act / {stride}u) {{");
+            } else {
+                writeln!(s, "        switch (_act) {{");
+            }
+            for (first, len) in runs {
+                // Consecutive labels select one outlined call. The loop still
+                // visits every ground action in order, including duplicates.
+                if uniform {
+                    write!(s, "            case {}u:", first / stride);
+                } else {
+                    for ai in first..first + len {
+                        write!(s, "            case {ai}u:");
+                    }
+                }
+                let arg = if len == 1 { String::new() } else { format!(", Val(_act - {first}u)") };
+                writeln!(
+                    s,
+                    " _fired = try_action_{first}(cur, next, flags, range_id{arg}); break;"
+                );
+            }
         }
         writeln!(s, "        }}");
         writeln!(s, "        if (flags != 0u) {{");
@@ -877,9 +950,18 @@ __device__ inline void record_fault(Status* status, uint kind, uint id) {
     } else {
         for (ai, act) in prog.actions.iter().enumerate() {
             let is_dead_end = action_is_dead_end(act);
+            let (first, arg) = match calls.get(ai) {
+                Some(&ActionCall { first, choice: Some(choice) }) => {
+                    (first, format!(", {choice}u"))
+                }
+                _ => (ai, String::new()),
+            };
             writeln!(s, "    if (!aborted) {{");
             writeln!(s, "        uint range_id = 0u;");
-            writeln!(s, "        bool _fired = try_action_{ai}(cur, next, flags, range_id);");
+            writeln!(
+                s,
+                "        bool _fired = try_action_{first}(cur, next, flags, range_id{arg});"
+            );
             writeln!(s, "        if (flags != 0u) {{");
             writeln!(s, "            if (flags & FLAG_OVERFLOW) record_fault(status, 4u, 0u);");
             writeln!(
@@ -937,6 +1019,159 @@ fn action_parameter<'a>(first: &'a str, second: &str) -> Option<(&'a str, &'a st
         && suffix.starts_with(')')
         && second.strip_prefix(prefix)?.strip_prefix('1')? == suffix)
         .then_some((prefix, suffix))
+}
+
+/// The function a ground action calls, and its `_choice` argument if that function is shared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ActionCall {
+    first: usize,
+    choice: Option<usize>,
+}
+
+/// CUDA actions emitted as one function; `members[k]` passes `_choice = k`.
+struct AffineGroup {
+    members: Vec<usize>,
+    body: String,
+}
+
+/// An emitted token with what may differ between shared actions erased.
+#[derive(PartialEq, Eq, Hash)]
+enum Shape<'a> {
+    /// An integer literal the choice index can stand in for.
+    Number {
+        suffix: &'a str,
+    },
+    /// A generated temporary, numbered by first use.
+    Temp(usize),
+    Text(&'a str),
+}
+
+/// Split emitted code into (leading whitespace, token) pairs and trailing whitespace.
+fn action_tokens(body: &str) -> (Vec<(&str, &str)>, &str) {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut tokens = Vec::new();
+    let mut rest = body;
+    loop {
+        let tail = rest.trim_start();
+        let space = &rest[..rest.len() - tail.len()];
+        let Some(c) = tail.chars().next() else { return (tokens, space) };
+        let end =
+            if word(c) { tail.find(|c| !word(c)).unwrap_or(tail.len()) } else { c.len_utf8() };
+        tokens.push((space, &tail[..end]));
+        rest = &tail[end..];
+    }
+}
+
+/// `_b12`, `_v0`: names an action body declares for itself.
+fn is_temporary(token: &str) -> bool {
+    token.strip_prefix('_').is_some_and(|name| {
+        let prefix = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        !prefix.is_empty()
+            && prefix.len() < name.len()
+            && prefix.bytes().all(|b| b.is_ascii_lowercase())
+    })
+}
+
+/// A decimal literal and its suffix.
+fn integer_literal(token: &str) -> Option<(u64, &str)> {
+    let end = token.find(|c: char| !c.is_ascii_digit()).unwrap_or(token.len());
+    let (digits, suffix) = token.split_at(end);
+    matches!(suffix, "" | "u" | "ULL").then_some(())?;
+    Some((digits.parse().ok()?, suffix))
+}
+
+/// The literal at `at`, if a runtime value is valid there: all of `Val(..)`, or a whole call
+/// argument of `read_bits` or `write_bits`. Array sizes, template arguments, `case` labels and
+/// the parts of a float literal stay constants.
+fn replaceable_literal<'a>(tokens: &[(&'a str, &'a str)], at: usize) -> Option<(u64, &'a str)> {
+    let literal = integer_literal(tokens[at].1)?;
+    let token = |i: Option<usize>| i.and_then(|i| tokens.get(i)).map_or("", |t| t.1);
+    let back = |n| token(at.checked_sub(n));
+    let next = token(Some(at + 1));
+    let whole_val = back(1) == "(" && back(2) == "Val" && next == ")";
+    let bit_offset = back(1) == ","
+        && matches!(back(2), "cur" | "next")
+        && back(3) == "("
+        && matches!(back(4), "read_bits" | "write_bits")
+        && next == ",";
+    (whole_val || bit_offset).then_some(literal)
+}
+
+/// `values[k]` as an expression in `_choice = k`, if they step evenly or are evenly spaced powers
+/// of two.
+fn choice_expression(values: &[u64], suffix: &str) -> Option<String> {
+    let ty = match suffix {
+        "u" => "uint",
+        "ULL" => "uint64_t",
+        _ => "Val",
+    };
+    let even = |v: &[u64]| {
+        let step = v.get(1)?.checked_sub(v[0]).filter(|&step| step > 0)?;
+        v.windows(2).all(|w| w[1].checked_sub(w[0]) == Some(step)).then_some(step)
+    };
+    let base = values[0];
+    if let Some(step) = even(values) {
+        return Some(format!("({base}{suffix} + {ty}(_choice) * {step}{suffix})"));
+    }
+    if suffix.is_empty() || !values.iter().all(|v| v.is_power_of_two()) {
+        return None;
+    }
+    let shifts: Vec<u64> = values.iter().map(|v| u64::from(v.trailing_zeros())).collect();
+    let step = even(&shifts)?;
+    Some(format!("({base}{suffix} << (_choice * {step}u))"))
+}
+
+/// Group actions with the same name whose bodies match up to temporary names and literals that
+/// [`choice_expression`] can compute. Members need not be adjacent.
+fn plan_affine_sharing(bodies: &[(&str, Source)]) -> Vec<AffineGroup> {
+    let tokens: Vec<_> = bodies.iter().map(|(_, body)| action_tokens(body)).collect();
+    let mut by_shape: std::collections::HashMap<_, Vec<usize>> = std::collections::HashMap::new();
+    for (ai, (tokens, _)) in tokens.iter().enumerate() {
+        let mut temps = std::collections::HashMap::new();
+        let shape: Vec<Shape<'_>> = (0..tokens.len())
+            .map(|at| {
+                let token = tokens[at].1;
+                if let Some((_, suffix)) = replaceable_literal(tokens, at) {
+                    Shape::Number { suffix }
+                } else if is_temporary(token) {
+                    let id = temps.len();
+                    Shape::Temp(*temps.entry(token).or_insert(id))
+                } else {
+                    Shape::Text(token)
+                }
+            })
+            .collect();
+        by_shape.entry((bodies[ai].0, shape)).or_default().push(ai);
+    }
+    let mut groups: Vec<AffineGroup> = by_shape
+        .into_values()
+        .filter(|members| members.len() > 1)
+        .filter_map(|members| {
+            let (first, end) = &tokens[members[0]];
+            let mut body = String::new();
+            for (at, (space, token)) in first.iter().enumerate() {
+                body.push_str(space);
+                let Some((value, suffix)) = replaceable_literal(first, at) else {
+                    body.push_str(token);
+                    continue;
+                };
+                let values: Vec<u64> = members
+                    .iter()
+                    .map(|&ai| replaceable_literal(&tokens[ai].0, at).map(|(value, _)| value))
+                    .collect::<Option<_>>()?;
+                if values.iter().all(|&v| v == value) {
+                    body.push_str(token);
+                } else {
+                    body.push_str(&choice_expression(&values, suffix)?);
+                }
+            }
+            body.push_str(end);
+            let separate: usize = members.iter().map(|&ai| bodies[ai].1.len()).sum();
+            (body.len() < separate).then_some(AffineGroup { members, body })
+        })
+        .collect();
+    groups.sort_by_key(|group| group.members[0]);
+    groups
 }
 
 fn emit_action_body(prog: &PackedProgram, act: &crate::lower::FlatAction, use_i32: bool) -> Source {
