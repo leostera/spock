@@ -6266,6 +6266,16 @@ fn infer_expr(
                 {
                     solver.fresh()
                 }
+                // `r["field"]` reads a record field just as `r.field` does. When the
+                // base is still unresolved, defer assuming a string-keyed map so a
+                // record literal discovered later in the pass can supply its layout.
+                Ty::Var(_)
+                    if solver.pass == 0
+                        && args.len() == 1
+                        && matches!(args[0].kind, ExprKind::Str(_)) =>
+                {
+                    solver.fresh()
+                }
                 Ty::Map(mk, mv) => {
                     let kty = if ats.len() == 1 { ats[0].clone() } else { Ty::Tuple(ats) };
                     let rk = solver.resolve(&kty);
