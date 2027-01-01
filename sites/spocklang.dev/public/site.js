@@ -720,6 +720,11 @@ for (const stage of document.querySelectorAll('[data-code-stage]')) {
 
   const findDetail = (slug) => root.querySelector('tr.umatrix-detail-row[data-detail-for="' + slug + '"]');
 
+  const setExpanded = (row, expanded) => {
+    row.classList.toggle('is-open', expanded);
+    row.querySelector('.umatrix-disclosure')?.setAttribute('aria-expanded', String(expanded));
+  };
+
   const toggle = (row) => {
     const slug = row.dataset.benchSlug;
     if (!slug) return;
@@ -731,16 +736,14 @@ for (const stage of document.querySelectorAll('[data-code-stage]')) {
     if (tbody) {
       for (const other of tbody.querySelectorAll('tr.umatrix-row.is-open')) {
         if (other === row) continue;
-        other.classList.remove('is-open');
-        other.setAttribute('aria-expanded', 'false');
+        setExpanded(other, false);
         const od = other.dataset.benchSlug ? findDetail(other.dataset.benchSlug) : null;
         if (od) od.hidden = true;
       }
     }
 
     detail.hidden = !opening;
-    row.classList.toggle('is-open', opening);
-    row.setAttribute('aria-expanded', String(opening));
+    setExpanded(row, opening);
 
     if (window.history && window.history.replaceState) {
       const nextUrl = opening ? '/benchmarks/' + encodeURIComponent(slug) : '/benchmarks';
@@ -749,16 +752,30 @@ for (const stage of document.querySelectorAll('[data-code-stage]')) {
   };
 
   for (const row of root.querySelectorAll('tr.umatrix-row[data-bench-slug]')) {
-    row.addEventListener('click', (e) => {
-      if (e.target.closest('a, button')) return;
-      toggle(row);
-    });
-    row.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        toggle(row);
-      }
-    });
+    // The disclosure button's own click (pointer, Enter or Space) bubbles here, so one
+    // listener serves the whole row and nothing toggles twice.
+    row.addEventListener('click', () => toggle(row));
+  }
+
+  // Signal columns past the right edge, and keep a tab stop only where there is something to scroll.
+  const updateScroll = (scroller) => {
+    const wrap = scroller.querySelector('.umatrix-wrap');
+    const max = wrap.scrollWidth - wrap.clientWidth;
+    const overflows = max > 1;
+    scroller.classList.toggle('has-overflow', overflows);
+    scroller.classList.toggle('has-more', overflows && wrap.scrollLeft < max - 1);
+    if (overflows) wrap.tabIndex = 0;
+    else wrap.removeAttribute('tabindex');
+  };
+  const resizes = new ResizeObserver((entries) => {
+    for (const entry of entries) updateScroll(entry.target.closest('[data-umatrix-scroll]'));
+  });
+  for (const scroller of root.querySelectorAll('[data-umatrix-scroll]')) {
+    const wrap = scroller.querySelector('.umatrix-wrap');
+    wrap.addEventListener('scroll', () => updateScroll(scroller), { passive: true });
+    resizes.observe(wrap);
+    resizes.observe(wrap.querySelector('table'));
+    updateScroll(scroller);
   }
 
   for (const btn of root.querySelectorAll('button[data-copy-cmd], button[data-copy-link]')) {

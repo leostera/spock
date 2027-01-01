@@ -741,6 +741,21 @@ describe('spocklang.dev worker', () => {
     expect(js).toContain(`tab.closest('[role="tablist"]') === list`);
   });
 
+  test('benchmark regions have distinct names and one disclosure per host-specific drawer', async () => {
+    const html = await handle(new Request('https://spocklang.dev/benchmarks/linux-two-phase-9'))!.text();
+    const regions = [...html.matchAll(/class="umatrix-wrap" role="region" aria-label="([^"]+)" tabindex="0"/g)];
+    expect(new Set(regions.map(m => m[1])).size).toBe(6);
+    expect(html.match(/class="umatrix-cue"/g)).toHaveLength(6);
+    expect(html).not.toMatch(/<tr [^>]*(tabindex|aria-expanded|role="button")/);
+    const controls = [...html.matchAll(/<button type="button" class="umatrix-disclosure" aria-expanded="(true|false)" aria-controls="([^"]+)"/g)];
+    const drawers = [...html.matchAll(/class="umatrix-detail-row" id="([^"]+)"/g)].map(m => m[1]);
+    expect(controls.map(m => m[2])).toEqual(drawers);
+    expect(new Set(drawers).size).toBe(drawers.length);
+    expect(controls.filter(m => m[1] === 'true').map(m => m[2])).toEqual(['detail-linux-two-phase-9']);
+    expect(html).toContain('id="detail-two-phase-9" data-detail-for="two-phase-9" hidden');
+    expect(html).toContain('id="detail-linux-two-phase-9" data-detail-for="linux-two-phase-9">');
+  });
+
   test('the cold-cache table on /benchmarks agrees with its JSON source', async () => {
     const details = await handle(new Request('https://spocklang.dev/benchmarks'))!.text();
     const cold = JSON.parse(readFileSync(resolve(import.meta.dir, '../../../bench/results/2027-01-01-spock-cold-cache.json'), 'utf8')) as {
@@ -784,8 +799,9 @@ describe('spocklang.dev worker', () => {
         expect(section).toContain(`On ${p.label} the timed cold launches reuse an already-running GPU worker`);
       }
     }
-    // A launch with no GPU worker at all is its own column, and a first launch on a fresh
-    // machine (worker stopped) is disclosed with its time.
+    expect(section).toContain('not a cold-driver measurement');
+    expect(section).toContain('ttla used CPU fallback because Metal was unavailable');
+    expect(section).not.toContain('fresh machine');
     const withNoDaemon = Object.values(cold.platforms).filter((p) => p.no_daemon_s);
     expect(withNoDaemon.length).toBeGreaterThan(0);
     for (const p of withNoDaemon) {
@@ -795,7 +811,7 @@ describe('spocklang.dev worker', () => {
     for (const p of Object.values(cold.platforms)) {
       const first = (p as { first_launch_s?: number }).first_launch_s;
       if (first === undefined) continue;
-      expect(section).toContain(`A very first launch on a fresh machine, with no worker running yet, also starts the worker: ${p.label} ${fmt(first)}`);
+      expect(section).toContain(`Starting the worker on TwoPhase (9 RMs): ${p.label} ${fmt(first)}`);
     }
   });
 

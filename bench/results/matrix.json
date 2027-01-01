@@ -1057,7 +1057,7 @@
       "platform": "linux",
       "rows": [
         {
-          "slug": "two-phase-9",
+          "slug": "linux-two-phase-9",
           "rubric": "TwoPhase",
           "detail": "9 RMs",
           "scale": "10,340,352",
@@ -1160,7 +1160,7 @@
           }
         },
         {
-          "slug": "tcommit-14",
+          "slug": "linux-tcommit-14",
           "rubric": "TCommit",
           "detail": "14 RMs",
           "scale": "4,799,352",
@@ -1263,7 +1263,7 @@
           }
         },
         {
-          "slug": "readers-writers-4",
+          "slug": "linux-readers-writers-4",
           "rubric": "ReadersWriters",
           "detail": "4 actors",
           "scale": "2,192,020",
@@ -1366,7 +1366,7 @@
           }
         },
         {
-          "slug": "ewd426-7",
+          "slug": "linux-ewd426-7",
           "rubric": "EWD426 TokenRing",
           "detail": "7 nodes",
           "scale": "823,543",

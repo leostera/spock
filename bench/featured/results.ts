@@ -108,7 +108,9 @@ function featuredRows(platform: (typeof platforms)[number]): CheckerMatrixRow[] 
       }))
       .sort((a, b) => a.secs - b.secs);
     return {
-      slug, rubric, detail, scale, ...cells, summary,
+      // Keep existing macOS links; every other host needs its own drawer and share URL.
+      slug: platform.id === 'macos' ? slug : `${platform.id}-${slug}`,
+      rubric, detail, scale, ...cells, summary,
       specPath: `specs/${model.base}.spock`,
       reproduceCmd: `python3 bench/featured/run.py ${key} --tool all --workers ${platform.workers}`,
       telemetry: {

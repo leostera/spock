@@ -2541,8 +2541,8 @@ body:not(.play) > main {
   margin-top: 26px;
 }
 
-#cold-cache + .umatrix-wrap {
-  max-width: 720px;
+#cold-cache + .umatrix-scroll {
+  max-width: 820px;
 }
 
 .umatrix-wrap {
@@ -2552,9 +2552,51 @@ body:not(.play) > main {
   overflow-x: auto;
 }
 
+.umatrix-wrap:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+
+.umatrix-scroll {
+  container-type: inline-size;
+  position: relative;
+}
+
+/* Shown by site.js only while the table really overflows. */
+.umatrix-cue {
+  display: none;
+  margin: 0 0 6px;
+  text-align: right;
+  font: 600 11.5px/1.2 var(--font-mono);
+  color: var(--ink-muted);
+}
+
+.umatrix-scroll.has-overflow .umatrix-cue {
+  display: block;
+  visibility: hidden;
+}
+
+.umatrix-scroll.has-more .umatrix-cue {
+  visibility: visible;
+}
+
+.umatrix-scroll.has-more::after {
+  content: '';
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  height: calc(100% - 22px);
+  width: 24px;
+  border-radius: 0 11px 11px 0;
+  background: linear-gradient(to right, transparent, var(--surface));
+  pointer-events: none;
+}
+
+/* Separate borders: collapsed ones do not travel with a sticky cell. */
 .umatrix-table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 13.5px;
   font-variant-numeric: tabular-nums;
 }
@@ -2580,7 +2622,7 @@ body:not(.play) > main {
 }
 
 .umatrix-group-row th {
-  padding: 8px 14px;
+  padding: 0;
   text-align: left;
   font: 700 11px/1.3 var(--font-mono);
   letter-spacing: 0.04em;
@@ -2589,6 +2631,19 @@ body:not(.play) > main {
   background: var(--surface-tint);
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
+}
+
+/* Host and scope are part of the comparison, even at the far right. */
+.umatrix-group-row th > span,
+.umatrix-detail-row .umatrix-card {
+  position: sticky;
+  left: 0;
+  width: calc(100cqi - 2px);
+}
+
+.umatrix-group-row th > span {
+  display: block;
+  padding: 8px 14px;
 }
 
 .umatrix-row {
@@ -2606,15 +2661,6 @@ body:not(.play) > main {
   background: var(--surface-tint);
 }
 
-.umatrix-row:focus {
-  outline: none;
-}
-
-.umatrix-row:focus-visible {
-  outline: 2px solid var(--teal);
-  outline-offset: -2px;
-}
-
 .umatrix-row.is-open {
   background: var(--surface-tint);
 }
@@ -2623,11 +2669,51 @@ body:not(.play) > main {
   border-bottom-color: transparent;
 }
 
+.umatrix-table tbody tr:not(.umatrix-row) > .umatrix-col-name {
+  padding: 10px;
+}
+
 .umatrix-col-name {
+  min-width: 220px;
+  background: var(--surface);
+}
+
+.umatrix-row:hover .umatrix-col-name,
+.umatrix-row.is-open .umatrix-col-name {
+  background: var(--surface-tint);
+}
+
+/* The label column stays put while the data columns scroll under it. */
+.umatrix-table thead th:first-child,
+.umatrix-col-name {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+}
+
+.umatrix-scroll.has-overflow .umatrix-table thead th:first-child,
+.umatrix-scroll.has-overflow .umatrix-col-name {
+  border-right: 1px solid var(--border);
+}
+
+.umatrix-disclosure {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-width: 220px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.umatrix-disclosure:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 4px;
+  border-radius: 4px;
 }
 
 .umatrix-badge {
@@ -2745,6 +2831,8 @@ body:not(.play) > main {
   margin-top: 2px;
   font: 500 11px/1.2 var(--font-mono);
   color: var(--ink-muted);
+  max-width: 168px;
+  white-space: normal;
 }
 
 .umatrix-cell-err {
@@ -3143,6 +3231,27 @@ body:not(.play) > main {
 }
 
 @media (max-width: 640px) {
+  /* Leave room beside the pinned label for a whole data column. */
+  .umatrix-table thead th:first-child,
+  .umatrix-col-name {
+    width: 136px;
+    min-width: 136px;
+    max-width: 136px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .umatrix-table thead th:first-child,
+  .umatrix-row td.umatrix-col-name {
+    padding-inline: 10px;
+  }
+  .umatrix-disclosure { position: relative; flex-wrap: wrap; gap: 4px; min-height: 36px; }
+  .umatrix-disclosure .umatrix-name-stack { min-width: 0; }
+  .umatrix-disclosure .umatrix-name { padding-right: 10px; }
+  .umatrix-disclosure .umatrix-caret { position: absolute; right: 0; top: 6px; }
+  .umatrix-table thead th:not(:first-child) { white-space: normal; }
+  .umatrix-row td:not(:first-child), .umatrix-table thead th:not(:first-child) { padding-inline: 9px; }
+  .umatrix-table .umatrix-cell-sub { max-width: 120px; overflow-wrap: anywhere; }
+  .umatrix-table tbody tr:not(.umatrix-row) > .umatrix-col-name { padding: 8px 10px; }
   .umatrix-bar-row {
     grid-template-columns: 98px minmax(52px, 1fr) 58px 44px;
     gap: 7px;

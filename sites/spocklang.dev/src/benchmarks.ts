@@ -135,6 +135,27 @@ const COLD_CASE_LABELS: Readonly<Record<string, string>> = {
   ewd426_7: 'EWD426 TokenRing 7 nodes',
 };
 
+/**
+ * A comparison table in a horizontally scrollable, labelled region. The region takes keyboard
+ * focus so arrow keys scroll it; site.js drops the tab stop and the cue when nothing overflows.
+ */
+function scrollTable(label: string, table: string): string {
+  return `<div class="umatrix-scroll" data-umatrix-scroll>
+      <p class="umatrix-cue" aria-hidden="true">Scroll for more columns →</p>
+      <div class="umatrix-wrap" role="region" aria-label="${esc(label)}" tabindex="0">
+        ${table}
+      </div>
+    </div>`;
+}
+
+/** The model cell's disclosure: the one keyboard control that opens the row's details. */
+function rowDisclosure(slug: string, open: boolean, content: string): string {
+  return `<button type="button" class="umatrix-disclosure" aria-expanded="${open}" aria-controls="detail-${esc(slug)}">
+        ${content}
+        <span class="umatrix-caret" aria-hidden="true"></span>
+      </button>`;
+}
+
 /** The cold-start Spock times the v0.22 changelog promises on this page. */
 function renderColdCacheNote(): string {
   type Case = keyof typeof coldCacheJson.platforms.linux.cold_s;
@@ -162,9 +183,9 @@ function renderColdCacheNote(): string {
     .map((key) => {
       const cells = platforms
         .map(([, p]) => {
-          const cold = p.cold_s[key as keyof typeof p.cold_s];
-          const warm = p.warm_s[key as keyof typeof p.warm_s];
-          const nod = p.no_daemon_s?.[key as keyof typeof p.warm_s];
+          const cold = p.cold_s[key];
+          const warm = p.warm_s[key];
+          const nod = p.no_daemon_s?.[key];
           return `<td class="umatrix-col-num"><span class="umatrix-plain">${esc(fmtTime(cold))}</span></td>` +
             `<td class="umatrix-col-num"><span class="umatrix-plain">${esc(fmtTime(warm))}</span></td>` +
             (nod === undefined ? '' : `<td class="umatrix-col-num"><span class="umatrix-plain">${esc(fmtTime(nod))}</span></td>`);
@@ -183,13 +204,13 @@ function renderColdCacheNote(): string {
       const cold = p.cold_s[key];
       const other = fastest[key];
       if (!other || cold < other.secs) return [];
-      const warm = p.warm_s[key as keyof typeof p.warm_s];
+      const warm = p.warm_s[key];
       const closes = warm < other.secs ? 'a warm cache closes it' : 'even a warm cache does not close it';
-      return [`${p.label} ${COLD_CASE_LABELS[key] ?? key} (${fmtTime(cold)} vs ${esc(other.tool)} ${fmtTime(other.secs)}; ${closes})`];
+      return [`${p.label} ${COLD_CASE_LABELS[key] ?? key} (${fmtTime(cold)} vs ${esc(other.tool)} ${fmtTime(other.secs)}; ${closes} at ${fmtTime(warm)})`];
     });
   });
   const behindNote = behind.length
-    ? `<br>A cold start is not the fastest time in every cell: ${behind.join(', ')}. Those competing times are the same-host numbers from the table above.`
+    ? `<br>A cold start is not the fastest time in every cell: ${behind.join(', ')}. The comparison includes ttla from the same-host raw timings. On Linux, ttla used CPU fallback because Metal was unavailable.`
     : '';
   // A cold kernel cache on an already-running GPU worker is not the same as a first launch on
   // a fresh machine: the worker itself is started once and reused. Say which host did which,
@@ -198,7 +219,7 @@ function renderColdCacheNote(): string {
     .filter(([, p]) => p.cold_resident_worker)
     .map(([, p]) => p.label);
   const residentNote = resident.length
-    ? `<br>On ${resident.join(' and ')} the timed cold launches reuse an already-running GPU worker, so the one-time worker start is not in these numbers.`
+    ? `On ${resident.join(' and ')} the timed cold launches reuse an already-running GPU worker, so the one-time worker start is not in these numbers.`
     : '';
   // Each host names the build it actually measured: the two hosts can run different builds,
   // and a development build must never be labelled as the release.
@@ -208,29 +229,27 @@ function renderColdCacheNote(): string {
   const versionNote = versions.length ? `<br>Builds measured: ${versions.join(', ')}.` : '';
   const noDaemon = platforms.filter(([, p]) => p.no_daemon_s).map(([, p]) => p.label);
   const noDaemonNote = noDaemon.length
-    ? ` The "no worker" column is the same cold launch with no GPU worker at all (<code>SPOCK_GPU_DAEMON=0</code>), so every launch compiles and starts from scratch.`
+    ? ` The "no worker" column is the same cold launch with no GPU worker at all (<code>SPOCK_GPU_DAEMON=0</code>), so each process sets up the device itself.`
     : '';
   const firstLaunches = platforms
     .filter(([, p]) => p.first_launch_s !== undefined)
     .map(([, p]) => `${p.label} ${fmtTime(p.first_launch_s!)}`);
   const firstLaunchNote = firstLaunches.length
-    ? `<br>A very first launch on a fresh machine, with no worker running yet, also starts the worker: ${firstLaunches.join(', ')}. That cell is the fastest of the trials, the same rule as every other cell; the worker is stopped before each trial and there is no warmup. An earlier build measured one such launch at 6.7 s with an empty compiler cache, so the worker start is not free on every machine.`
+    ? `<br>Starting the worker on TwoPhase (9 RMs): ${firstLaunches.join(', ')} including the check. This is the fastest of three launches with the worker stopped and a fresh Spock cache. The NVIDIA driver cache (<code>~/.nv/ComputeCache</code>) was not cleared. This is not a cold-driver measurement.`
     : '';
 
   return `<div class="umatrix-section-head" id="cold-cache">
       <h3>Spock cold cache vs warm cache</h3>
       <p>The model checker table above uses a warm compiled-kernel cache with the report store cleared per run.
-        A first-time user pays a cold start instead: a fresh cache directory per launch, no warmup, no <code>--no-cache</code>,
-        so the PTX or Metal kernel compiles and the report store is empty. Each host was gated on a 1-minute load average below 4.0;
-        the fastest of three cold samples is shown.${versionNote}${residentNote}${noDaemonNote}${firstLaunchNote}${behindNote}
+        Cold means a fresh Spock cache directory per launch, without warmup. The one-minute load average had to be at most 4.0;
+        the fastest of three cold samples is shown.${versionNote}</p>
+      <p>${residentNote}${noDaemonNote}${firstLaunchNote}${behindNote}
         <a class="inline-link" href="${REPO_BLOB}bench/results/2027-01-01-spock-cold-cache.json">Raw cold timings</a></p>
     </div>
-    <div class="umatrix-wrap">
-      <table class="umatrix-table">
+    ${scrollTable('Spock cold and warm cache times', `<table class="umatrix-table">
         <thead><tr><th>Model</th>${header}</tr></thead>
         <tbody>${rows}</tbody>
-      </table>
-    </div>`;
+      </table>`)}`;
 }
 
 function exclusiveSlug(id: string): string {
@@ -459,7 +478,7 @@ function renderDrawer(opts: {
           ${seriesPlots[0] ? renderSeriesPlot(seriesPlots[0]) : ''}
         </div>`;
 
-  return `<tr class="umatrix-detail-row" data-detail-for="${esc(opts.slug)}"${opts.open ? '' : ' hidden'}>
+  return `<tr class="umatrix-detail-row" id="detail-${esc(opts.slug)}" data-detail-for="${esc(opts.slug)}"${opts.open ? '' : ' hidden'}>
     <td colspan="${opts.colSpan}">
       <div class="umatrix-card">
         <div class="umatrix-card-top">
@@ -486,15 +505,12 @@ function renderArenaTable(openSlug?: string): string {
     const open = openSlug === r.slug;
     const badge = r.kind === 'arena' ? '158' : 'CPU';
     const badgeCls = r.kind === 'arena' ? 'umatrix-badge is-arena' : 'umatrix-badge';
-    return `<tr class="umatrix-row${open ? ' is-open' : ''}" id="bench-${esc(r.slug)}" data-bench-slug="${esc(r.slug)}" tabindex="0" aria-expanded="${open ? 'true' : 'false'}">
-      <td class="umatrix-col-name">
-        <span class="${badgeCls}">${badge}</span>
+    return `<tr class="umatrix-row${open ? ' is-open' : ''}" id="bench-${esc(r.slug)}" data-bench-slug="${esc(r.slug)}">
+      <td class="umatrix-col-name">${rowDisclosure(r.slug, open, `<span class="${badgeCls}">${badge}</span>
         <span class="umatrix-name-stack">
           <span class="umatrix-name">${esc(r.name)}</span>
           <span class="umatrix-sub">${esc(r.detail)}</span>
-        </span>
-        <span class="umatrix-caret" aria-hidden="true"></span>
-      </td>
+        </span>`)}</td>
       <td class="umatrix-col-ok"><span class="umatrix-ok">✓ ${esc(r.parity)}</span></td>
       <td class="umatrix-col-num"><span class="umatrix-plain">${esc(r.states)}</span></td>
       <td class="umatrix-col-metric">
@@ -519,8 +535,7 @@ function renderArenaTable(openSlug?: string): string {
 
   return `<section class="umatrix-section" id="arena" data-bench-panel="arena">
     <div class="umatrix-section-head"><h2>158 Real-Specs Arena · Spock v0.18</h2></div>
-    <div class="umatrix-wrap">
-      <table class="umatrix-table">
+    ${scrollTable('158-spec arena results', `<table class="umatrix-table">
         <thead>
           <tr>
             <th>Benchmark</th>
@@ -531,8 +546,7 @@ function renderArenaTable(openSlug?: string): string {
           </tr>
         </thead>
         <tbody>${rows}</tbody>
-      </table>
-    </div>
+      </table>`)}
   </section>`;
 }
 
@@ -567,14 +581,11 @@ function renderMatrixRow(row: CheckerMatrixRow, openSlug?: string, showStla = fa
     .map((c) => c.secs);
   const bestSecs = validSecs.length > 0 ? Math.min(...validSecs) : 1;
 
-  return `<tr class="umatrix-row${open ? ' is-open' : ''}" id="bench-${esc(row.slug)}" data-bench-slug="${esc(row.slug)}" tabindex="0" aria-expanded="${open ? 'true' : 'false'}">
-    <td class="umatrix-col-name">
-      <span class="umatrix-name-stack">
+  return `<tr class="umatrix-row${open ? ' is-open' : ''}" id="bench-${esc(row.slug)}" data-bench-slug="${esc(row.slug)}">
+    <td class="umatrix-col-name">${rowDisclosure(row.slug, open, `<span class="umatrix-name-stack">
         <span class="umatrix-name">${esc(row.rubric)}</span>
         <span class="umatrix-sub">${esc(row.detail)} · ${esc(row.scale)}</span>
-      </span>
-      <span class="umatrix-caret" aria-hidden="true"></span>
-    </td>
+      </span>`)}</td>
     ${renderMatrixCell(row.spock, bestSecs, true)}
     ${showStla ? renderMatrixCell(stla, bestSecs, false) : ''}
     ${renderMatrixCell(row.warpspec, bestSecs, false)}
@@ -597,7 +608,7 @@ function renderMatrixRow(row: CheckerMatrixRow, openSlug?: string, showStla = fa
 
 function renderCheckerMatrix(openSlug?: string): string {
   const body = MATRIX_GROUPS.map(
-    (g) => `<tr class="umatrix-group-row"><th colspan="8">${esc(g.title)}</th></tr>${g.rows.map((r) => renderMatrixRow(r, openSlug, true, g.machine)).join('')}`,
+    (g) => `<tr class="umatrix-group-row"><th colspan="8"><span>${esc(g.title)}</span></th></tr>${g.rows.map((r) => renderMatrixRow(r, openSlug, true, g.machine)).join('')}`,
   ).join('');
 
   const hostList = MATRIX.heroPlatforms.map((p) => `${p.machine}`).join(' and ');
@@ -613,12 +624,11 @@ function renderCheckerMatrix(openSlug?: string): string {
         warpspec keeps a persistent compile cache too, so its times are warm in the same way; sTLA+, manyan,
         everystate, TLC and Quint were run with no cache flag and compile or JIT on each launch (ttla has an
         opt-in <code>--cache</code> that was not used).
-        The cold-start table below shows what a first-time Spock run costs instead.
+        The next table isolates the effect of clearing the Spock cache.
         <a class="inline-link" href="${REPO_BLOB}bench/featured/README.md">Method and versions</a> ·
         <a class="inline-link" href="${REPO_BLOB}bench/results/2026-12-31-checkers.json">Raw timings</a></p>
     </div>
-    <div class="umatrix-wrap">
-      <table class="umatrix-table umatrix-table-checkers">
+    ${scrollTable('Model checker times', `<table class="umatrix-table umatrix-table-checkers">
         <thead>
           <tr>
             <th>Protocol / Scope</th>
@@ -632,8 +642,7 @@ function renderCheckerMatrix(openSlug?: string): string {
           </tr>
         </thead>
         <tbody>${body}</tbody>
-      </table>
-    </div>
+      </table>`)}
     ${renderColdCacheNote()}
   </section>`;
 }
@@ -770,7 +779,7 @@ function renderExclusiveDrawer(b: ExclusiveBenchmark, slug: string, open: boolea
     ? `<div class="umatrix-viz-grid is-single">${tlcBox}${supportBox}</div>`
     : `<div class="umatrix-viz-grid is-single">${supportBox}</div>`;
 
-  return `<tr class="umatrix-detail-row" data-detail-for="${esc(slug)}"${open ? '' : ' hidden'}>
+  return `<tr class="umatrix-detail-row" id="detail-${esc(slug)}" data-detail-for="${esc(slug)}"${open ? '' : ' hidden'}>
     <td colspan="7">
       <div class="umatrix-card">
         <div class="umatrix-card-top">
@@ -809,15 +818,12 @@ function renderExclusiveRow(b: ExclusiveBenchmark, openSlug: string | undefined,
     .map((badge) => `<span class="umatrix-cell-sub">${esc(badge)}</span>`)
     .join('');
 
-  return `<tr class="umatrix-row${open ? ' is-open' : ''}" id="bench-${esc(slug)}" data-bench-slug="${esc(slug)}" tabindex="0" aria-expanded="${open ? 'true' : 'false'}">
-    <td class="umatrix-col-name">
-      <span class="umatrix-badge">${esc(b.rfd)}</span>
+  return `<tr class="umatrix-row${open ? ' is-open' : ''}" id="bench-${esc(slug)}" data-bench-slug="${esc(slug)}">
+    <td class="umatrix-col-name">${rowDisclosure(slug, open, `<span class="umatrix-badge">${esc(b.rfd)}</span>
       <span class="umatrix-name-stack">
         <span class="umatrix-name">${esc(b.title)}</span>
         <span class="umatrix-sub"><code>${esc(opBadge)}</code> · ${esc(b.model)}</span>
-      </span>
-      <span class="umatrix-caret" aria-hidden="true"></span>
-    </td>
+      </span>`)}</td>
     <td class="umatrix-col-cell is-best is-spock" title="${esc(b.support.spock.note)}">
       <span class="umatrix-cell-val">✓ ${esc(fmtMs(b.check.medianMs))}</span>
       <span class="umatrix-cell-sub">${esc(b.check.distinct.toLocaleString('en-US'))} distinct states</span>
@@ -852,7 +858,7 @@ function renderExclusivesSection(openSlug?: string): string {
   const body = groups
     .map(
       (g) =>
-        `<tr class="umatrix-group-row"><th colspan="7">${esc(g.title)}</th></tr>` +
+        `<tr class="umatrix-group-row"><th colspan="7"><span>${esc(g.title)}</span></th></tr>` +
         g.rows.map((b) => renderExclusiveRow(b, openSlug, machineLine)).join(''),
     )
     .join('');
@@ -862,8 +868,7 @@ function renderExclusivesSection(openSlug?: string): string {
       <h2>Beyond TLC: Operators Other Checkers Refuse</h2>
       <p>9 Spock-exclusive benchmarks: valid TLA+ operators TLC empirically rejects (<code>-+-&gt;</code>, <code>\\EE</code>, <code>\\AA</code>) plus typed actors, past-time LTL, CTL branching/<code>within(k)</code>, and qualitative MDP probability. Click any row for empirical TLC errors, SMT timings, and repro commands.</p>
     </div>
-    <div class="umatrix-wrap">
-      <table class="umatrix-table umatrix-table-checkers">
+    ${scrollTable('Operators other checkers refuse', `<table class="umatrix-table umatrix-table-checkers">
         <thead>
           <tr>
             <th>Benchmark / Operator</th>
@@ -876,8 +881,7 @@ function renderExclusivesSection(openSlug?: string): string {
           </tr>
         </thead>
         <tbody>${body}</tbody>
-      </table>
-    </div>
+      </table>`)}
     <div class="umatrix-card-foot">
       <span class="umatrix-env">${esc(machineLine)} · TLC ${esc(EXCLUSIVES.tlcVersion)} · median of ${EXCLUSIVES.repeats} runs</span>
       <code class="umatrix-cmd">${esc(EXCLUSIVES_REPRO_CMD)}</code>
@@ -892,8 +896,7 @@ function renderProofsSection(openSlug?: string): string {
       <h2>Unbounded inductive proofs</h2>
       <p>All-N safety proofs discharged automatically by <code>spock prove</code> with content-addressed VC caching.</p>
     </div>
-    <div class="umatrix-wrap">
-      <table class="umatrix-table umatrix-table-checkers">
+    ${scrollTable('Unbounded proof times', `<table class="umatrix-table umatrix-table-checkers">
         <thead>
           <tr>
             <th>Protocol / VCs</th>
@@ -906,8 +909,7 @@ function renderProofsSection(openSlug?: string): string {
           </tr>
         </thead>
         <tbody>${body}</tbody>
-      </table>
-    </div>
+      </table>`)}
   </section>`;
 }
 
@@ -922,18 +924,15 @@ function renderNumericSection(openSlug?: string): string {
   const body = [...groups.entries()]
     .map(
       ([title, rows]) =>
-        `<tr class="umatrix-group-row"><th colspan="5">${esc(title)}</th></tr>` +
+        `<tr class="umatrix-group-row"><th colspan="5"><span>${esc(title)}</span></th></tr>` +
         rows
           .map((r) => {
             const open = openSlug === r.slug;
-            return `<tr class="umatrix-row${open ? ' is-open' : ''}" id="bench-${esc(r.slug)}" data-bench-slug="${esc(r.slug)}" tabindex="0" aria-expanded="${open ? 'true' : 'false'}">
-              <td class="umatrix-col-name">
-                <span class="umatrix-name-stack">
+            return `<tr class="umatrix-row${open ? ' is-open' : ''}" id="bench-${esc(r.slug)}" data-bench-slug="${esc(r.slug)}">
+              <td class="umatrix-col-name">${rowDisclosure(r.slug, open, `<span class="umatrix-name-stack">
                   <span class="umatrix-name">${esc(r.name)}</span>
                   <span class="umatrix-sub">${esc(r.detail)}</span>
-                </span>
-                <span class="umatrix-caret" aria-hidden="true"></span>
-              </td>
+                </span>`)}</td>
               <td class="umatrix-col-num"><span class="umatrix-plain">${esc(r.scale)}</span></td>
               <td class="umatrix-col-cell is-best is-spock">
                 <span class="umatrix-cell-val">${esc(r.spockVal)}</span>
@@ -967,8 +966,7 @@ function renderNumericSection(openSlug?: string): string {
       <h2>Numeric, SMT &amp; Metal GPU verification</h2>
       <p>Exact Rational BFS, unbounded LIRA proofs vs. Dafny, IEEE-754 f32 vs. CBMC, and bit-packed Metal GPU search.</p>
     </div>
-    <div class="umatrix-wrap">
-      <table class="umatrix-table">
+    ${scrollTable('Numeric and GPU verification times', `<table class="umatrix-table">
         <thead>
           <tr>
             <th>Workload</th>
@@ -979,8 +977,7 @@ function renderNumericSection(openSlug?: string): string {
           </tr>
         </thead>
         <tbody>${body}</tbody>
-      </table>
-    </div>
+      </table>`)}
   </section>`;
 }
 
