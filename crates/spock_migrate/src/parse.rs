@@ -403,6 +403,7 @@ pub(crate) fn resolve_source(
 
 mod collections;
 mod nested;
+mod primed_projections;
 mod selectors;
 pub(crate) use collections::collection_owner;
 
@@ -1587,6 +1588,7 @@ pub fn inline_primed_arg_calls(module: &mut TlaModule, cfg: &crate::cfg::TlcConf
         }
     }
     simplify_unchanged_wrappers(module, &overrides);
+    primed_projections::inline(module, &overrides);
     // A formal used under prime needs the caller's expression, not its
     // current value. ENABLED binds a successor but still primes the formal.
     let op_defs = module
