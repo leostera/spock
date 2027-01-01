@@ -58,7 +58,7 @@ fn identity() -> Result<String, String> {
 
 // Send the exact lowered program being reported, including imports, bindings
 // and spans. Reopening the entry file could check a different revision.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Check<P> {
     program: P,
     workers: usize,
