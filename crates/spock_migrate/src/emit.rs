@@ -2630,6 +2630,22 @@ impl<'a> Emitter<'a> {
         }
 
         // 1. Primitive infinite / built-in TLA+ sets.
+        // A sentinel-collapsed `Option<Int>` is not an integer: the absent
+        // value is outside `Nat`/`Int`, not a member to compare.
+        if let Some(Ty::Option(inner)) = eff_ty
+            && inner.is_int_like()
+            && matches!(&rhs.kind, ExprKind::IntSet | ExprKind::NatSet)
+        {
+            let local = fresh_local_name("_opt", scope);
+            let present = if matches!(rhs.kind, ExprKind::NatSet) {
+                self.nat_membership("_opt_v")
+            } else {
+                "true".to_string()
+            };
+            return format!(
+                "({{ let {local} = {lhs_str}; match {local} {{ Some(_opt_v) => ({present}), None => false }} }})"
+            );
+        }
         match &rhs.kind {
             ExprKind::IntSet if eff_ty.is_none_or(Ty::is_int_like) => return "true".into(),
             ExprKind::NatSet => {
@@ -7889,6 +7905,20 @@ impl<'a> Emitter<'a> {
         {
             let elems: Vec<String> = (0..ts.len()).map(|i| format!("{raw}.{i}")).collect();
             return format!("[{}]", elems.join(", "));
+        }
+
+        // A zero-arg operator that is an empty function (`EmptyF == [x \in {} |-> 42]`)
+        // carries its own `Map<K, Int>` type at its definition site, which cannot
+        // match every consumer. Re-emit the empty function at the expected map type.
+        if let Some(Ty::Map(_, _)) = expected
+            && let ExprKind::Ident(n) = &expr.kind
+            && let Some(&d) = self.defs.get(n.as_str())
+            && d.params.is_empty()
+            && let ExprKind::FuncLit { bounds, .. } = &d.body.kind
+            && self.empty_binder(bounds)
+        {
+            let body = d.body.clone();
+            return self.emit_expr(&body, scope, expected);
         }
 
         // A TLA+ sequence *is* a function on `1..Len`, so an integer-keyed

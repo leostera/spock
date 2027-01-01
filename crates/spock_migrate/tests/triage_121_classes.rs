@@ -179,3 +179,46 @@ Next == msgs' = {m \in msgs : TRUE}
     assert!(!code.contains("there's no type"), "{code}");
     check_clean(&code);
 }
+
+#[test]
+fn option_int_membership_in_nat_is_false_for_the_absent_value() {
+    // A sentinel-collapsed `Option<Int>` compared against `Nat` must not
+    // compare the option itself: `None` is not a natural number.
+    let spec = r#"---- MODULE M ----
+EXTENDS Naturals, Sequences
+CONSTANT NULL
+Terms == Nat
+Lsns == Nat
+VARIABLES th
+REC == [term |-> 0, lsn |-> 1]
+Rec2 == [term |-> 0, lsn |-> NULL]
+Range(f) == {f[x] : x \in DOMAIN f}
+Init == th = <<REC, Rec2>>
+IsTh(s) == \A e \in Range(s) : e.term \in Terms /\ e.lsn \in Lsns
+Next == /\ (IsTh(th) => TRUE) /\ th' = th
+===="#;
+    let cfg = "INIT Init\nNEXT Next\nCONSTANT NULL = NULL\n";
+    let code = migrate_clean(spec, cfg);
+    assert!(!code.contains("expected `Option<Int>`, found `Int`"), "{code}");
+    assert!(code.contains("match"), "{code}");
+    assert!(code.contains("Some(_opt_v)"), "{code}");
+    check_clean(&code);
+}
+
+#[test]
+fn empty_function_operator_re_emits_at_the_consumer_map_type() {
+    // `EmptyF == [x \in {} |-> 42]` has no intrinsic key type; each consumer
+    // (e.g. neon's `votes: Map<Acceptors, Vote>`) supplies one.
+    let spec = r#"---- MODULE M ----
+EXTENDS Naturals
+CONSTANT EmptyF0
+EmptyF == [x \in {} |-> 42]
+VARIABLES f
+Init == f = EmptyF
+Next == UNCHANGED f
+===="#;
+    let cfg = "INIT Init\nNEXT Next\nCONSTANT EmptyF0 = EmptyF0\n";
+    let code = migrate_clean(spec, cfg);
+    assert!(!code.contains("expected `Map"), "{code}");
+    check_clean(&code);
+}
