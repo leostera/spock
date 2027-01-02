@@ -6529,8 +6529,19 @@ fn infer_expr(
                     key_tys.push(kt.clone());
                 }
             }
-            let vt = infer_expr(body, &mut inner, defs, op_sigs, var_set, env, solver);
             let kty = if key_tys.len() == 1 { key_tys.remove(0) } else { Ty::Tuple(key_tys) };
+            // `[x \in {} |-> {}]` is the empty function with an empty set body:
+            // TLC never evaluates the body, so `{}` states no element type for
+            // the range either. Let each consumer supply the range, as it
+            // already supplies the empty key domain.
+            let empty_domain = matches!(
+                bounds.as_slice(),
+                [b] if matches!(&b.domain.kind, ExprKind::SetLit(xs) if xs.is_empty())
+            );
+            if empty_domain && matches!(&body.kind, ExprKind::SetLit(xs) if xs.is_empty()) {
+                return Ty::Map(Box::new(kty), Box::new(solver.fresh()));
+            }
+            let vt = infer_expr(body, &mut inner, defs, op_sigs, var_set, env, solver);
             Ty::Map(Box::new(kty), Box::new(vt))
         }
         ExprKind::FuncSet { domain, codomain } => {
