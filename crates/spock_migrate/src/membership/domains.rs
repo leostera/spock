@@ -118,13 +118,19 @@ impl Expander<'_> {
         let kind = match &set.kind {
             ExprKind::NatSet => return Some(set.clone()),
             ExprKind::Ident(n) => {
-                // A shared named union types state fields and containers.
-                // Exposing it inside `Seq(D)` or a codomain would retype the
-                // container to a fresh enum per site.
-                if depth > 0 && self.shared_domains.contains(n) {
+                let d = self.defs.get(n)?;
+                // A shared union of records types state fields and containers
+                // as one tagged enum, tested structurally. Exposing it inside
+                // `Seq(D)` or a codomain would retype the container to a fresh
+                // enum per site. A union with a sentinel arm still needs its
+                // alternatives, or its record fields would be enumerated.
+                if depth > 0
+                    && self.shared_domains.contains(n)
+                    && matches!(d.body.kind, ExprKind::Infix(InfixOp::Cup, ..))
+                    && flatten_cup(&d.body).iter().all(|arm| self.is_record_arm(arm))
+                {
                     return None;
                 }
-                let d = self.defs.get(n)?;
                 if d.is_recursive || !d.params.is_empty() || self.bound.iter().any(|(b, _)| b == n)
                 {
                     return None;

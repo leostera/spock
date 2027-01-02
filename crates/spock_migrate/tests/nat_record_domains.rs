@@ -132,3 +132,16 @@ TypeOK ==
         assert_eq!(report.outcome, Outcome::Ok, "{}", out.code);
     }
 }
+
+#[test]
+fn shared_union_with_sentinel_in_container_keeps_its_alternatives() {
+    // `A` is referenced twice, so it is shared. Its `None` arm is not a record,
+    // so staying named would need a helper that enumerates `Nat`.
+    let map = r"x \in [1..2 -> A] /\ x \notin [1..3 -> A]";
+    verify(OPTIONAL, r"[i \in 1..2 |-> [n |-> 100000, id |-> 1]]", map, true);
+    verify(OPTIONAL, r"[i \in 1..2 |-> None]", map, true);
+    verify(OPTIONAL, r"[i \in 1..2 |-> [n |-> 100000, id |-> 2]]", map, false);
+    let seq = r"x \in Seq(A) /\ Len(x) <= 2 /\ x \in Seq(A)";
+    verify(OPTIONAL, r"<<[n |-> 100000, id |-> 1]>>", seq, true);
+    verify(OPTIONAL, r"<<[n |-> 100000, id |-> 2]>>", seq, false);
+}
