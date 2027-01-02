@@ -189,3 +189,36 @@ Good == \A m \in msgs : m.type \in {"delta", "other"}
         check_states(&out.code, Some(64));
     }
 }
+
+#[test]
+fn an_untagged_member_reaches_the_structural_sum_too() {
+    // The same carrier with an untagged member that does land in the set, and
+    // an invariant that is actually violated at depth 4. The baseline reaches
+    // 17 distinct states with the structural sum, so the tagged enum must not
+    // replace it.
+    let source = r#"---- MODULE UntaggedMember ----
+EXTENDS Naturals, Sequences, FiniteSets
+CONSTANTS Nodes
+VARIABLES msgs
+Vote(src) == [type |-> "vote", src |-> src]
+App(src, dst) == [type |-> "append", src |-> src, dst |-> dst]
+Probe == [prevLogIndex |-> 0, prevLogTerm |-> 0]
+Init == msgs = {}
+Next == \E n \in Nodes :
+          \/ msgs' = msgs \cup {Vote(n)}
+          \/ msgs' = msgs \cup {App(n, n)}
+          \/ msgs' = msgs \cup {Probe}
+Good == Cardinality(msgs) <= 2
+===="#;
+    let cfg =
+        "INIT Init\nNEXT Next\nCONSTANTS Nodes = {n1, n2}\nINVARIANT Good\nCHECK_DEADLOCK FALSE\n";
+    for optimize in [true, false] {
+        let out = migrate_check(source, cfg, optimize);
+        assert!(out.typecheck_errors.is_empty(), "{:?}\n{}", out.typecheck_errors, out.code);
+        assert!(out.code.contains("type DataMsgVal"), "{}", out.code);
+        let program = spock_types::load("carrier.spock", &out.code, None).unwrap();
+        let report = check(&program, &Options { workers: 1, ..Options::exact() });
+        assert!(matches!(report.outcome, Outcome::InvariantViolated { .. }), "{report:?}");
+        assert_eq!(report.distinct, 17, "{report:?}");
+    }
+}
