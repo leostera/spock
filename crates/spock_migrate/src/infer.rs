@@ -6723,11 +6723,7 @@ fn infer_expr(
                 // `r["field"]` reads a record field just as `r.field` does. When the
                 // base is still unresolved, defer assuming a string-keyed map so a
                 // record literal discovered later in the pass can supply its layout.
-                Ty::Var(_)
-                    if solver.pass == 0
-                        && args.len() == 1
-                        && matches!(args[0].kind, ExprKind::Str(_)) =>
-                {
+                Ty::Var(_) if args.len() == 1 && matches!(args[0].kind, ExprKind::Str(_)) => {
                     solver.fresh()
                 }
                 Ty::Map(mk, mv) => {
@@ -7165,6 +7161,15 @@ fn infer_expr(
                                 && solver.atom_key_variant(env, key, &k)
                             {
                                 cur = (**value).clone();
+                            } else if matches!(solver.resolve_head(&cur), Ty::Var(_))
+                                && args.len() == 1
+                                && matches!(args[0].kind, ExprKind::Str(_))
+                            {
+                                // `r["field"]` may update a record field. An
+                                // unresolved base supplies no map layout yet, so
+                                // keep the value's type without pinning the base
+                                // to a string-keyed map.
+                                cur = v;
                             } else {
                                 solver.unify(&cur, &Ty::Map(Box::new(k), Box::new(v.clone())));
                                 cur = solver.resolve(&v);
