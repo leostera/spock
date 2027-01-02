@@ -20,7 +20,7 @@ const fmtRatio = (ratio: number): string => {
   return `${ratio.toFixed(2)}×`;
 };
 
-interface LogAxis {
+export interface LogAxis {
   readonly lo: number;
   readonly hi: number;
 }
@@ -29,22 +29,22 @@ const isTimed = (secs: unknown): secs is number =>
   typeof secs === 'number' && Number.isFinite(secs) && secs > 0;
 
 /** Whole decades (as powers of ten) covering every measured time in the chart. */
-function logAxis(times: readonly number[]): LogAxis {
+export function logAxis(times: readonly number[]): LogAxis {
   if (times.length === 0) return { lo: 0, hi: 1 };
   const lo = Math.floor(Math.log10(Math.min(...times)));
   return { lo, hi: Math.max(lo + 1, Math.ceil(Math.log10(Math.max(...times)))) };
 }
 
-const axisPercent = (secs: number, { lo, hi }: LogAxis): string =>
+export const axisPercent = (secs: number, { lo, hi }: LogAxis): string =>
   (((Math.log10(secs) - lo) / (hi - lo)) * 100).toFixed(2);
 
-const fmtDecade = (power: number): string =>
+export const fmtDecade = (power: number): string =>
   power < 0 ? `${Number((10 ** (power + 3)).toPrecision(1))} ms` : `${(10 ** power).toLocaleString('en-US')} s`;
 
 const measuredTimes = (tab: HeroTab): number[] =>
   tab.bars.flatMap(({ secs }) => (isTimed(secs) ? [secs] : []));
 
-const decades = ({ lo, hi }: LogAxis): number[] => Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
+export const decades = ({ lo, hi }: LogAxis): number[] => Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
 
 const HERO_PLATFORMS: readonly HeroPlatform[] = MATRIX.heroPlatforms;
 

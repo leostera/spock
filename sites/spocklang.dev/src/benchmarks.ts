@@ -13,6 +13,7 @@ import coldCacheJson from '../../../bench/results/2027-01-01-spock-cold-cache.js
 import exclusivesJson from '../../../bench/results/exclusives.json' with { type: 'json' };
 import matrixJson from '../../../bench/results/matrix.json' with { type: 'json' };
 import { pageBand, pageHead, pillBar } from './components.ts';
+import { axisPercent, decades, fmtDecade, logAxis } from './results.ts';
 import { esc } from './html.ts';
 import { pageShell } from './ui.ts';
 
@@ -292,22 +293,44 @@ function fmtRatio(ratio: number): string {
   return `${ratio.toFixed(2)}×`;
 }
 
-function renderBarPanel(title: string, bars: readonly BarEntry[], caption?: string): string {
-  const maxSecs = Math.max(...bars.map((b) => b.secs), 0.001);
+/** Exported for the unit test that pins the zero-duration guard. */
+export function renderBarPanel(title: string, bars: readonly BarEntry[], caption?: string): string {
+  // One log scale for the whole panel: a linear bar against the slowest tool renders the
+  // fastest one as a sliver a pixel wide (Spock's 129 ms was 1.7 px of 732 px).
+  const axis = logAxis(bars.map((b) => b.secs).filter((secs) => Number.isFinite(secs) && secs > 0));
+  const gridlines = decades(axis)
+    .map((power) => {
+      const x = axisPercent(10 ** power, axis);
+      return `<line class="umatrix-bar-grid" x1="${x}%" x2="${x}%" y1="0" y2="100%"/>`;
+    })
+    .join('');
   const rows = bars
     .map((b) => {
-      const pct = Math.min(100, (b.secs / maxSecs) * 100);
       const fillClass = b.ours ? 'umatrix-bar-ours' : 'umatrix-bar-base';
-      const w = (pct * 2.2).toFixed(1);
-      return `<div class="umatrix-bar-row">
+      // A zero or missing duration has no log position; keep the row, drop the mark.
+      const timed = Number.isFinite(b.secs) && b.secs > 0;
+      const x = timed ? axisPercent(b.secs, axis) : '0';
+      const mark = timed
+        ? `<line class="umatrix-bar-run ${fillClass}" x1="0" x2="${x}%" y1="11" y2="11"/>
+          <circle class="umatrix-bar-dot ${fillClass}" cx="${x}%" cy="11" r="5"/>`
+        : '';
+      return `<div class="umatrix-bar-row"${timed ? ` data-bar-secs="${b.secs}"` : ''}>
         <span class="umatrix-bar-label">${esc(b.label)}</span>
-        <svg class="umatrix-bar-svg" viewBox="0 0 220 10" preserveAspectRatio="none" aria-hidden="true">
-          <rect x="0" y="1" width="220" height="8" rx="4" class="umatrix-bar-track" />
-          <rect x="0" y="1" width="${w}" height="8" rx="4" class="${fillClass}" />
+        <svg class="umatrix-bar-svg" width="100%" height="22" aria-hidden="true">
+          ${gridlines}
+          ${mark}
         </svg>
         <span class="umatrix-bar-val">${esc(fmtTime(b.secs))}</span>
         <span class="umatrix-bar-ratio${b.ours ? ' is-ours' : ''}">${esc(b.ratioLabel ?? '')}</span>
       </div>`;
+    })
+    .join('');
+  // Anchor the end labels inward so the first and last tick never hang off the track.
+  const tickPowers = decades(axis);
+  const axisLabels = tickPowers
+    .map((power, i) => {
+      const anchor = i === 0 ? 'start' : i === tickPowers.length - 1 ? 'end' : 'middle';
+      return `<text x="${axisPercent(10 ** power, axis)}%" y="11" text-anchor="${anchor}">${fmtDecade(power)}</text>`;
     })
     .join('');
 
@@ -317,6 +340,12 @@ function renderBarPanel(title: string, bars: readonly BarEntry[], caption?: stri
       <span class="umatrix-viz-legend"><i class="umatrix-dot is-ours"></i>Spock <i class="umatrix-dot is-base"></i>Baseline</span>
     </div>
     <div class="umatrix-bars">${rows}</div>
+    <div class="umatrix-bar-axis-row" aria-hidden="true">
+      <span></span>
+      <svg class="umatrix-bar-axis" width="100%" height="16">${axisLabels}</svg>
+      <span></span><span></span>
+      ${axisLabels ? '<p class="umatrix-bar-scale">Log scale · each gridline marks a 10× step</p>' : ''}
+    </div>
     ${caption ? `<div class="umatrix-viz-caption">${esc(caption)}</div>` : ''}
   </div>`;
 }

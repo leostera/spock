@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import matrix from '../../../bench/results/matrix.json';
 import { FEATURE_EXAMPLES, EXAMPLES_VERSION } from '../src/preview.ts';
 import { onboardPrompt, onboarding } from '../src/onboarding.ts';
+import { renderBarPanel } from '../src/benchmarks.ts';
 import { heroBenchChart } from '../src/results.ts';
 import { ASSET_REV } from '../src/ui.ts';
 import { handle } from '../src/worker.ts';
@@ -165,6 +166,46 @@ describe('responsive site', () => {
     expect(after).toContain('<span class="hero-bar-ratio">1.10×</span>');
     expect(after.match(/data-bar-badge/g)).toHaveLength(1);
     expect(after.match(/data-bench-row /g)).toHaveLength(8);
+  });
+
+  test('drawer bar panels place every tool on one log scale instead of a sub-pixel sliver', async () => {
+    // Linux TwoPhase is the widest spread in the matrix: 72 ms against 58.1 s. On a linear
+    // bar that is 0.9 px of a 732 px track, so Spock's win was invisible.
+    const html = await get('/benchmarks/linux-two-phase-9').text();
+    const drawer = html.split('data-detail-for="linux-two-phase-9"')[1]!.split('</tr>')[0]!;
+    const secs = [...drawer.matchAll(/data-bar-secs="([\d.]+)"/g)].map((m) => Number(m[1]));
+    expect(secs).toHaveLength(8);
+    const positions = [...drawer.matchAll(/class="umatrix-bar-dot[^"]*" cx="([\d.]+)%"/g)].map((m) => Number(m[1]));
+    expect(positions).toHaveLength(8);
+    const lo = Math.floor(Math.log10(Math.min(...secs)));
+    const hi = Math.max(lo + 1, Math.ceil(Math.log10(Math.max(...secs))));
+    expect(positions).toEqual(secs.map((s) => Number((((Math.log10(s) - lo) / (hi - lo)) * 100).toFixed(2))));
+    // The fastest tool sits well inside the track, and every tool has its own position.
+    expect(Math.min(...positions)).toBeGreaterThan(15);
+    expect(new Set(positions).size).toBe(8);
+    expect(drawer).toContain('Log scale · each gridline marks a 10× step');
+    // The row keeps its original hooks and the measured numbers it always printed.
+    expect(drawer).toContain('umatrix-bar-label">spock</span>');
+    expect(drawer).toContain('umatrix-bar-val">72 ms</span>');
+    expect(drawer).toContain('umatrix-bar-ratio is-ours">best</span>');
+    expect(drawer).not.toMatch(/ style=|<script/);
+  });
+
+  test('a zero or missing duration keeps its row in the drawer panel but draws no mark', () => {
+    const html = renderBarPanel('Guard', [
+      { label: 'spock', secs: 0.1, ours: true, ratioLabel: 'best' },
+      { label: 'broken', secs: 0, ratioLabel: '—' },
+      { label: 'slow', secs: 10, ratioLabel: '100×' },
+    ]);
+    // The axis is built from the positive times only, so a zero never stretches it to -∞.
+    expect(html).toContain('data-bar-secs="0.1"');
+    expect(html).toContain('data-bar-secs="10"');
+    expect(html).not.toContain('data-bar-secs="0"');
+    expect(html.match(/umatrix-bar-dot/g)).toHaveLength(2);
+    expect(html).toContain('umatrix-bar-label">broken</span>');
+    expect(html).toContain('umatrix-bar-val">0.0 ms</span>');
+    expect(html).toContain('Log scale');
+    expect(html).not.toMatch(/NaN|Infinity| style=|<script/);
   });
 
   test('when Spock is not the fastest tool the claim says so and the winner takes the badge', () => {
