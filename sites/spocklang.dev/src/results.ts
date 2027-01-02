@@ -20,31 +20,47 @@ const fmtRatio = (ratio: number): string => {
   return `${ratio.toFixed(2)}×`;
 };
 
-export interface LogAxis {
-  readonly lo: number;
-  readonly hi: number;
+export interface LinearAxis {
+  /** The time at the right edge of the track; every position is secs / max of the track. */
+  readonly max: number;
 }
 
 const isTimed = (secs: unknown): secs is number =>
   typeof secs === 'number' && Number.isFinite(secs) && secs > 0;
 
-/** Whole decades (as powers of ten) covering every measured time in the chart. */
-export function logAxis(times: readonly number[]): LogAxis {
-  if (times.length === 0) return { lo: 0, hi: 1 };
-  const lo = Math.floor(Math.log10(Math.min(...times)));
-  return { lo, hi: Math.max(lo + 1, Math.ceil(Math.log10(Math.max(...times)))) };
+/** Round a duration up to 1, 2, 4, 5, 8 or 10 times a power of ten, so quarters read cleanly. */
+function niceCeil(secs: number): number {
+  if (!(secs > 0)) return 1;
+  const magnitude = 10 ** Math.floor(Math.log10(secs));
+  const steps = [1, 2, 4, 5, 8, 10];
+  const step = steps.find((s) => s * magnitude >= secs) ?? 10;
+  return step * magnitude;
 }
 
-export const axisPercent = (secs: number, { lo, hi }: LogAxis): string =>
-  (((Math.log10(secs) - lo) / (hi - lo)) * 100).toFixed(2);
+/**
+ * A linear axis from zero: the bar length is the measured time, and the right edge is a
+ * round number just past the slowest tool, so the ticks read as whole seconds.
+ */
+export function linearAxis(times: readonly number[]): LinearAxis {
+  return { max: times.length ? niceCeil(Math.max(...times)) : 1 };
+}
 
-export const fmtDecade = (power: number): string =>
-  power < 0 ? `${Number((10 ** (power + 3)).toPrecision(1))} ms` : `${(10 ** power).toLocaleString('en-US')} s`;
+export const axisPercent = (secs: number, { max }: LinearAxis): string =>
+  ((Math.max(0, secs) / max) * 100).toFixed(2);
+
+/** Evenly spaced quarter marks from zero to the top of the axis. */
+export const axisTicks = ({ max }: LinearAxis): number[] => [0, max / 4, max / 2, (max * 3) / 4, max];
+
+/** A tick label: "0", milliseconds below a second, otherwise seconds with no trailing zero. */
+export const fmtTick = (secs: number): string => {
+  if (secs === 0) return '0';
+  if (secs < 1) return `${Math.round(secs * 1000)} ms`;
+  const rounded = Number(secs.toFixed(secs < 10 ? 2 : 1));
+  return `${rounded.toLocaleString('en-US')} s`;
+};
 
 const measuredTimes = (tab: HeroTab): number[] =>
   tab.bars.flatMap(({ secs }) => (isTimed(secs) ? [secs] : []));
-
-export const decades = ({ lo, hi }: LogAxis): number[] => Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
 
 const HERO_PLATFORMS: readonly HeroPlatform[] = MATRIX.heroPlatforms;
 
@@ -86,11 +102,11 @@ function heroClaim(tab: HeroTab): string {
 }
 
 /**
- * One row of the dot plot: label, track with decade gridlines and dot, time, ratio vs Spock.
+ * One row of the dot plot: label, track with quarter gridlines and dot, time, ratio vs Spock.
  * The fastest measured tool carries the "fastest" badge; every other row shows its ratio to
  * Spock's measured time (or to the fastest time when Spock has no measurement).
  */
-function heroRow(b: HeroBar, fastest: number, spockSecs: number, rankable: boolean, axis: LogAxis, gridlines: string): string {
+function heroRow(b: HeroBar, fastest: number, spockSecs: number, rankable: boolean, axis: LinearAxis, gridlines: string): string {
   if (!isTimed(b.secs)) {
     return `<div class="hero-bar-row">
             <div class="hero-bar-label"><strong>${esc(b.checker)}</strong></div>
@@ -121,16 +137,19 @@ function heroRow(b: HeroBar, fastest: number, spockSecs: number, rankable: boole
           </div>`;
 }
 
-function heroPanels(tabs: readonly HeroTab[], platformId: string, axis: LogAxis): string {
-  const gridlines = decades(axis)
-    .map((power) => {
-      const x = axisPercent(10 ** power, axis);
+function heroPanels(tabs: readonly HeroTab[], platformId: string, axis: LinearAxis): string {
+  const ticks = axisTicks(axis);
+  const gridlines = ticks
+    .map((secs) => {
+      const x = axisPercent(secs, axis);
       return `<line class="hero-grid-line" x1="${x}%" x2="${x}%" y1="0" y2="100%"/>`;
     })
     .join('');
-  const axisLabels = decades(axis)
-    .map((power) => {
-      return `<text x="${axisPercent(10 ** power, axis)}%" y="12" text-anchor="middle">${fmtDecade(power)}</text>`;
+  // The end labels anchor inward so the first and last tick never hang off the track.
+  const axisLabels = ticks
+    .map((secs, i) => {
+      const anchor = i === 0 ? 'start' : i === ticks.length - 1 ? 'end' : 'middle';
+      return `<text x="${axisPercent(secs, axis)}%" y="12" text-anchor="${anchor}">${fmtTick(secs)}</text>`;
     })
     .join('');
 
@@ -171,7 +190,7 @@ function heroPanels(tabs: readonly HeroTab[], platformId: string, axis: LogAxis)
           </div>
           <span></span><span></span>
         </div>
-        ${times.length ? '<p class="hero-axis-caption">Log scale · each gridline marks a 10× step</p>' : ''}
+        ${times.length ? '<p class="hero-axis-caption">Time per tool, from zero · shorter is faster</p>' : ''}
       </div>`;
   }).join('\n      ');
 }
@@ -186,8 +205,8 @@ function heroVersionTokens(): string {
 }
 
 /**
- * Benchmark dot plot on one labelled log scale shared by every tab and platform, so switching
- * never moves the axis. Measured times stay on screen throughout the replay.
+ * Benchmark dot plot on one linear scale from zero, shared by every tab and platform, so
+ * switching never moves the axis. Measured times stay on screen throughout the replay.
  */
 export function heroBenchChart(
   input: readonly HeroPlatform[] | readonly HeroTab[] = HERO_PLATFORMS,
@@ -195,7 +214,7 @@ export function heroBenchChart(
   const list: readonly HeroPlatform[] = input.length && 'tabs' in input[0]!
     ? (input as readonly HeroPlatform[])
     : [{ id: 'default', label: 'Default', machine: '', tabs: input as readonly HeroTab[] }];
-  const axis = logAxis(list.flatMap((p) => p.tabs.flatMap(measuredTimes)));
+  const axis = linearAxis(list.flatMap((p) => p.tabs.flatMap(measuredTimes)));
   const platformButtons = list.map(
     (p, i) =>
       `<button type="button" class="hero-platform-btn" role="tab" id="hchart-platform-${p.id}" aria-controls="hchart-platform-panel-${p.id}" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}">${esc(p.label)}</button>`,
@@ -216,7 +235,7 @@ export function heroBenchChart(
     </div>`;
   }).join('\n      ');
 
-  return `<div class="hero-chart" data-hero-chart data-log-min="${axis.lo}" data-log-max="${axis.hi}">
+  return `<div class="hero-chart" data-hero-chart data-axis-max="${axis.max}">
       <div class="hero-meta">
         <span class="hero-eyebrow"><span>Model checker</span><span>best of 3</span><span>same host</span></span>
         <div class="hero-platform-switch" role="tablist" aria-label="Benchmark platform">

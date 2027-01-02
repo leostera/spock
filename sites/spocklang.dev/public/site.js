@@ -68,7 +68,7 @@ for (const button of document.querySelectorAll('[data-copy]')) {
   });
 }
 
-// Wall-clock replay for the hero benchmark dot plot: each tool's line runs along the log axis
+// Wall-clock replay for the hero benchmark dot plot: each tool's line runs along the time axis
 // until it reaches that tool's measured time. The first 4 seconds are exact real time, then any
 // remaining work is accelerated over 2 more seconds (6 s total) with the multiplier shown.
 // The dots and measured times never change, so the chart reads the same mid-replay.
@@ -102,14 +102,13 @@ function replayPanel(panel) {
   if (prev) cancelAnimationFrame(prev);
 
   const chart = panel.closest('[data-hero-chart]');
-  const logMin = Number(chart?.dataset.logMin);
-  const logMax = Number(chart?.dataset.logMax);
+  const axisMax = Number(chart?.dataset.axisMax);
   const rows = [...panel.querySelectorAll('[data-bench-row]')].map((row) => ({
     row,
     secs: Number(row.dataset.secs),
     run: row.querySelector('[data-bar-run]'),
   }));
-  if (rows.length === 0 || !(logMax > logMin)) return;
+  if (rows.length === 0 || !(axisMax > 0)) return;
 
   const warpPill = panel.querySelector('[data-bench-warp]');
   const totalSecs = Math.max(...rows.map((r) => r.secs));
@@ -127,8 +126,9 @@ function replayPanel(panel) {
 
   const renderAt = (elapsedSecs) => {
     for (const { row, secs, run } of rows) {
-      const reached = Math.log10(Math.max(Math.min(secs, elapsedSecs), 10 ** logMin));
-      run.setAttribute('x2', (((reached - logMin) / (logMax - logMin)) * 100).toFixed(2) + '%');
+      // The run grows with the simulated clock, so its length is the elapsed time.
+      const reached = Math.min(secs, elapsedSecs);
+      run.setAttribute('x2', ((reached / axisMax) * 100).toFixed(2) + '%');
       row.classList.toggle('is-done', elapsedSecs >= secs);
     }
   };

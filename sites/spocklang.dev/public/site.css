@@ -320,7 +320,7 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
   .marks img[src$='claude.svg'], .marks img[src$='codex.svg'], .marks img[src$='opencode.svg'] { filter: invert(1); }
 }
 
-/* ── Hero Chart Card (editorial benchmark card, shared log scale) ──────── */
+/* ── Hero Chart Card (editorial benchmark card, shared linear scale) ───── */
 
 .hero-chart-col {
   display: flex;
@@ -510,7 +510,7 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
   color: var(--ink-2);
 }
 
-/* The plot: one dot per tool on the shared log axis, plus its ratio to the fastest. */
+/* The plot: one dot per tool on the shared linear axis from zero, plus its ratio to Spock. */
 .hero-bar-list { display: flex; flex-direction: column; }
 .hero-bar-row,
 .hero-axis-row {
@@ -561,14 +561,17 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
   color: var(--ink-2);
 }
 .hero-bar-row.is-ours .hero-bar-label strong { color: var(--ink); }
+/* The plot is inset by one dot radius on both sides, so a dot at zero or at the top of the
+   axis is a whole circle inside the track instead of overhanging into the label column. */
 .hero-bar-track {
   position: relative;
   height: 22px;
+  padding-inline: 6px;
 }
 .hero-bar-track::before {
   content: '';
   position: absolute;
-  inset: 50% 0 auto 0;
+  inset: 50% 6px auto 6px;
   height: 1px;
   background: var(--hair);
 }
@@ -618,16 +621,20 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
 .hero-axis-track {
   container-type: inline-size;
   min-width: 0;
+  padding-inline: 6px;
 }
 .hero-axis {
   border-top: 1px solid var(--hair-strong);
   font: 600 10.5px var(--font-mono);
   fill: var(--ink-3);
 }
-/* Short tracks keep every gridline but only label alternate decades. */
+/* Short tracks keep every gridline but only label every other tick, so labels never collide. */
 @container (max-width: 200px) {
   .hero-axis text:nth-child(even):not(:last-child) { display: none; }
   .hero-axis { font-size: 10px; }
+}
+@container (max-width: 90px) {
+  .hero-axis text:nth-child(odd):not(:first-child):not(:last-child) { display: none; }
 }
 .hero-axis-caption {
   margin: 8px 0 0;
@@ -3219,6 +3226,8 @@ body:not(.play) > main {
   height: 22px;
   display: block;
   overflow: visible;
+  /* One dot radius of inset, so a dot at zero or at the top of the axis stays whole. */
+  padding-inline: 5px;
 }
 
 .umatrix-bar-grid {
@@ -3256,8 +3265,14 @@ body:not(.play) > main {
 .umatrix-bar-axis {
   display: block;
   overflow: visible;
+  padding-inline: 5px;
   font: 500 9.5px/1 var(--font-mono);
   fill: var(--ink-muted);
+  container-type: inline-size;
+}
+/* Narrow tracks keep every gridline but only label alternate ticks. */
+@container (max-width: 240px) {
+  .umatrix-bar-axis text:nth-child(even):not(:last-child) { display: none; }
 }
 
 /* Under the track, not under the box: the label and value columns make the track off-centre. */

@@ -13,7 +13,7 @@ import coldCacheJson from '../../../bench/results/2027-01-01-spock-cold-cache.js
 import exclusivesJson from '../../../bench/results/exclusives.json' with { type: 'json' };
 import matrixJson from '../../../bench/results/matrix.json' with { type: 'json' };
 import { pageBand, pageHead, pillBar } from './components.ts';
-import { axisPercent, decades, fmtDecade, logAxis } from './results.ts';
+import { axisPercent, axisTicks, fmtTick, linearAxis } from './results.ts';
 import { esc } from './html.ts';
 import { pageShell } from './ui.ts';
 
@@ -295,19 +295,19 @@ function fmtRatio(ratio: number): string {
 
 /** Exported for the unit test that pins the zero-duration guard. */
 export function renderBarPanel(title: string, bars: readonly BarEntry[], caption?: string): string {
-  // One log scale for the whole panel: a linear bar against the slowest tool renders the
-  // fastest one as a sliver a pixel wide (Spock's 129 ms was 1.7 px of 732 px).
-  const axis = logAxis(bars.map((b) => b.secs).filter((secs) => Number.isFinite(secs) && secs > 0));
-  const gridlines = decades(axis)
-    .map((power) => {
-      const x = axisPercent(10 ** power, axis);
+  // One linear scale from zero for the whole panel: the bar length is the measured time.
+  const axis = linearAxis(bars.map((b) => b.secs).filter((secs) => Number.isFinite(secs) && secs > 0));
+  const ticks = axisTicks(axis);
+  const gridlines = ticks
+    .map((secs) => {
+      const x = axisPercent(secs, axis);
       return `<line class="umatrix-bar-grid" x1="${x}%" x2="${x}%" y1="0" y2="100%"/>`;
     })
     .join('');
   const rows = bars
     .map((b) => {
       const fillClass = b.ours ? 'umatrix-bar-ours' : 'umatrix-bar-base';
-      // A zero or missing duration has no log position; keep the row, drop the mark.
+      // A zero or missing duration has no position on the axis; keep the row, drop the mark.
       const timed = Number.isFinite(b.secs) && b.secs > 0;
       const x = timed ? axisPercent(b.secs, axis) : '0';
       const mark = timed
@@ -326,11 +326,10 @@ export function renderBarPanel(title: string, bars: readonly BarEntry[], caption
     })
     .join('');
   // Anchor the end labels inward so the first and last tick never hang off the track.
-  const tickPowers = decades(axis);
-  const axisLabels = tickPowers
-    .map((power, i) => {
-      const anchor = i === 0 ? 'start' : i === tickPowers.length - 1 ? 'end' : 'middle';
-      return `<text x="${axisPercent(10 ** power, axis)}%" y="11" text-anchor="${anchor}">${fmtDecade(power)}</text>`;
+  const axisLabels = ticks
+    .map((secs, i) => {
+      const anchor = i === 0 ? 'start' : i === ticks.length - 1 ? 'end' : 'middle';
+      return `<text x="${axisPercent(secs, axis)}%" y="11" text-anchor="${anchor}">${fmtTick(secs)}</text>`;
     })
     .join('');
 
@@ -344,7 +343,7 @@ export function renderBarPanel(title: string, bars: readonly BarEntry[], caption
       <span></span>
       <svg class="umatrix-bar-axis" width="100%" height="16">${axisLabels}</svg>
       <span></span><span></span>
-      ${axisLabels ? '<p class="umatrix-bar-scale">Log scale · each gridline marks a 10× step</p>' : ''}
+      ${axisLabels ? '<p class="umatrix-bar-scale">Time per tool, from zero · shorter is faster</p>' : ''}
     </div>
     ${caption ? `<div class="umatrix-viz-caption">${esc(caption)}</div>` : ''}
   </div>`;
