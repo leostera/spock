@@ -3,3 +3,4 @@ node_modules/
 .wrangler/
 dist/
 public/try/pkg/
+perf/results/
