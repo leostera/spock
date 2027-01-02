@@ -3,7 +3,7 @@
   "date": "2026-12-31",
   "timeout": 120,
   "versions": {
-    "spock": "0.22.0-dev (ff76c531)",
+    "spock": "0.21.0+ff76c531 (pre-v0.22.0)",
     "sTLA+": "1.47.0",
     "warpspec": "0.5.0",
     "manyan": "0.39.0",
@@ -18,7 +18,7 @@
     "Spock is timed with a warm compiled-kernel cache and no cached answers: the report store is cleared before every launch. Linux --no-cache is not used because it also discards the CUDA PTX cache and pays a 0.4-1.7 s clang++ compile per launch.",
     "Fast tools: one warmup plus three timed launches; each cell is the fastest verified launch. TLC and Quint take one timed launch when the first takes 15 s or more, otherwise three.",
     "Each timed launch was gated on 1-minute load average: macOS < 4.0, Linux < 4.0. Raw JSONL records load averages and binary hashes.",
-    "Spock is built from main ff76c531 (reports 0.21.0); all other tools are the latest releases on 2026-12-31."
+    "Spock is built from main ff76c531 (reports 0.21.0; 79 commits before the v0.22.0 release, so it is not the release build). The other tools are the latest releases on 2026-12-31. The v0.22.0 release (6cf58e0a) was only measured for the cold/warm table in 2027-01-01-spock-cold-cache.json on Linux."
   ],
   "platforms": [
     {

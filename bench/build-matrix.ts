@@ -705,9 +705,12 @@ const matrixGroups: CheckerMatrixGroup[] = MATRIX_DEF.map((g) => ({
     const everystateCell = rawToCell(wall.everystate);
     const tlcCell = rawToCell(wall.TLC);
     const quintCell = rawToCell(wall.Quint);
+    // ttla was measured on every earlier-runs row; the rerun did not re-time it, so the
+    // historical sample stands and is carried into the row and its bars.
+    const ttlaCell = rawToCell(wall.ttla);
 
-    const names = ['Spock', 'warpspec', 'manyan', 'everystate', 'TLC', 'Quint'] as const;
-    const allCells = [spockCell, warpspecCell, manyanCell, everystateCell, tlcCell, quintCell];
+    const names = ['Spock', 'warpspec', 'manyan', 'everystate', 'TLC', 'Quint', 'ttla'] as const;
+    const allCells = [spockCell, warpspecCell, manyanCell, everystateCell, tlcCell, quintCell, ttlaCell];
     const spockSecs = spockCell.kind === 'ok' ? spockCell.secs : null;
     const fallbackBars: BarEntry[] = allCells.flatMap((c, i) =>
       c.kind === 'ok' && !c.excludedFromBest
@@ -733,6 +736,7 @@ const matrixGroups: CheckerMatrixGroup[] = MATRIX_DEF.map((g) => ({
       everystate: everystateCell,
       tlc: tlcCell,
       quint: quintCell,
+      ttla: ttlaCell,
       summary: item.summary,
       specPath: item.specPath,
       reproduceCmd: item.reproduceCmd,

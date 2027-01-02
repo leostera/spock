@@ -15,7 +15,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 CASES = json.loads((HERE / "cases.json").read_text())
-TOOLS = ("spock", "sTLA+", "warpspec", "manyan", "everystate", "TLC", "Quint")
+TOOLS = ("spock", "sTLA+", "warpspec", "manyan", "everystate", "ttla", "TLC", "Quint")
 COUNTS = re.compile(r"([\d,]+) states generated, ([\d,]+) distinct states found, 0 states left on queue")
 
 
@@ -75,9 +75,10 @@ def prepare(work, key, tool):
         if WARPSPEC_CPU:
             return [tool, "check", "--cpu", "--threads", str(WORKERS), spec, cfg]
         return [tool, "check", "--gpu", spec, cfg]
-    if tool in ("manyan", "everystate"):
+    if tool in ("manyan", "everystate", "ttla"):
         jit = ["-jit"] if tool == "manyan" else []
-        return [tool, "-workers", str(WORKERS), *jit, "-lncheck", "final", "-config", cfg, spec]
+        gpu = ["--gpu"] if tool == "ttla" else []
+        return [tool, *gpu, "-workers", str(WORKERS), *jit, "-lncheck", "final", "-config", cfg, spec]
     command = (["stla", "-Xmx6g", "tlc"] if tool == "sTLA+" else
                ["java", "-XX:+UseParallelGC", "-Xmx6g", "-cp", os.environ["TLC_JAR"], "tlc2.TLC"])
     return [*command, "-workers", str(WORKERS), "-lncheck", "final", "-cleanup", "-metadir", "states",

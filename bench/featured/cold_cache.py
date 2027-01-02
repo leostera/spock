@@ -10,7 +10,7 @@ machines to itself.
     python3 bench/featured/cold_cache.py \
         --cold macos=cold_mac.jsonl --cold linux=cold_linux.jsonl \
         --warm macos=warm_mac.jsonl --warm linux=warm_linux.jsonl \
-        --spock-version '0.22.0-dev (ff76c531)' \
+        --spock-version '0.21.0+ff76c531 (pre-v0.22.0)' \
         --out bench/results/2027-01-01-spock-cold-cache.json
 
 Each input is one of the JSONL files the featured harness writes: a `meta` line

@@ -1,8 +1,8 @@
-# Four workloads across seven model checkers
+# Four workloads across eight model checkers
 
 The homepage and the first group on [/benchmarks](https://spocklang.dev/benchmarks#checkers)
 use the same four workloads. Run one of them from the repository root with Python 3 and
-Spock `ff76c531` on your PATH.
+Spock `ff76c531` (a pre-v0.22.0 main build; reports `0.21.0`) on your PATH.
 
 ```sh
 python3 bench/featured/run.py ewd426_7
@@ -32,7 +32,7 @@ same counter pattern as `UniqueToken` in TLA+ and includes weak fairness. The st
 Both hosts used the same tool versions, taken from the latest releases on
 2026-12-31:
 
-- Spock development build `ff76c531` (reports 0.21.0, not the v0.22.0 release)
+- Spock main build `ff76c531` (`0.21.0+ff76c531`, pre-v0.22.0: reports 0.21.0, 79 commits before the v0.22.0 release)
 - [sTLA+ 1.47.0](https://github.com/vjeux/stlaplus/releases/tag/v1.47.0)
 - warpspec 0.5.0 (commit `a2a8d54e`; no tag yet)
 - [manyan 0.39.0](https://github.com/soasme/manyan/releases/tag/v0.39.0)
@@ -66,7 +66,7 @@ It excludes preparing inputs and downloading tools. Each launch gets a fresh wor
 directory and a 120-second limit. We take three measurements if the first finishes in
 under 15 seconds, otherwise one. A timeout or incomplete series cannot win.
 
-Both hosts run the same seven tools, each with every core it has and its GPU path
+Both hosts run the same eight tools, each with every core it has and its GPU path
 where the GPU is usable:
 
 | Host | Machine | Workers | GPU |
@@ -109,9 +109,9 @@ python3 bench/featured/cold_cache.py \
   --cold linux=cold_linux.jsonl --warm linux=warm_linux.jsonl \
   --no-daemon linux=cold_linux_nodaemon.jsonl \
   --first-launch linux=first_launch_linux.jsonl \
-  --spock-version '0.22.0 (6cf58e0a) on Linux; 0.22.0-dev (ff76c531) on macOS' \
+  --spock-version '0.22.0 (6cf58e0a) on Linux; 0.21.0+ff76c531 (pre-v0.22.0) on macOS' \
   --platform-version 'linux=0.22.0 (6cf58e0a)' \
-  --platform-version 'macos=0.22.0-dev (ff76c531)' \
+  --platform-version 'macos=0.21.0+ff76c531 (pre-v0.22.0)' \
   --commit macos=ff76c531 --commit linux=6cf58e0a \
   --versions bench/results/2026-12-31-checkers.json \
   --checkers bench/results/2026-12-31-checkers.json \

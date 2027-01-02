@@ -701,9 +701,10 @@ describe('spocklang.dev worker', () => {
       expect(drawer).toContain(row.reproduceCmd);
       expect(drawer).toContain('Apple M4 Pro');
       expect(panel).not.toMatch(/CPU|GPU|Metal|CUDA/);
-      expect(new Set(tab.bars.map((bar) => bar.checker)).size).toBe(7);
-      expect(tab.bars).toHaveLength(7);
+      expect(new Set(tab.bars.map((bar) => bar.checker)).size).toBe(8);
+      expect(tab.bars).toHaveLength(8);
       expect(panel).toContain('sTLA+');
+      expect(panel).toContain('ttla');
       expect(panel).not.toMatch(/NaN|Infinity|null/);
       const times = tab.bars.flatMap((bar) => bar.secs === undefined ? [] : [bar.secs]);
       expect(times.every((t) => Number.isFinite(t) && t > 0)).toBe(true);
@@ -711,6 +712,7 @@ describe('spocklang.dev worker', () => {
       expect([...panel.matchAll(/data-secs="([^"]+)"/g)].map((m) => Number(m[1]))).toEqual(times);
       expect(row.telemetry.bars.map((bar) => bar.secs)).toEqual(times);
       expect(row.stla?.kind).toBe('ok');
+      expect(row.ttla?.kind).toBe('ok');
       expect(row.spock.kind).toBe('ok');
     }
   });
@@ -865,8 +867,14 @@ describe('spocklang.dev worker', () => {
     }
     // The release version is only claimed once the tag exists: an unreleased build says so.
     // When the hosts ran different builds the top-level field names both, so a dev build
-    // can never read as the release.
-    expect(cold.versions.spock).toMatch(/^0\.22\.0(-dev)? \([0-9a-f]{8}\)( on (macOS|Linux))?(; 0\.22\.0(-dev)? \([0-9a-f]{8}\) on (macOS|Linux))?$/);
+    // can never read as the release. A main build that reports the previous version is
+    // labelled `<reported>+<commit> (pre-v0.22.0)` rather than as the release.
+    const release = /^0\.22\.0(-dev)? \([0-9a-f]{8}\)$/;
+    const preRelease = /^0\.21\.0\+[0-9a-f]{8} \(pre-v0\.22\.0\)$/;
+    for (const part of cold.versions.spock.split('; ')) {
+      const build = part.replace(/ on (macOS|Linux)$/, '');
+      expect(release.test(build) || preRelease.test(build), build).toBe(true);
+    }
     for (const p of Object.values(cold.platforms)) {
       if (p.spock_version) expect(cold.versions.spock).toContain(p.spock_version);
     }

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "0.22.0-dev (ff76c531)",
+  "version": "0.21.0+ff76c531 (pre-v0.22.0)",
   "date": "2026-12-31",
   "machine": "Apple M4 Pro (12 cores, Metal GPU) / Threadripper 2990WX (64 cores, RTX 2080 Ti CUDA)",
   "archiveMachine": "Apple M4 Pro (12 workers, 48 GB unified memory)",
@@ -24,6 +24,11 @@
         {
           "checker": "sTLA+",
           "secs": 0.22605,
+          "kind": "other"
+        },
+        {
+          "checker": "ttla",
+          "secs": 0.290942,
           "kind": "other"
         },
         {
@@ -70,6 +75,11 @@
           "kind": "other"
         },
         {
+          "checker": "ttla",
+          "secs": 0.249738,
+          "kind": "other"
+        },
+        {
           "checker": "manyan",
           "secs": 2.266122,
           "kind": "other"
@@ -101,6 +111,11 @@
           "checker": "spock",
           "secs": 0.075709,
           "kind": "spock"
+        },
+        {
+          "checker": "ttla",
+          "secs": 0.111476,
+          "kind": "other"
         },
         {
           "checker": "warpspec",
@@ -148,6 +163,11 @@
         {
           "checker": "sTLA+",
           "secs": 0.123714,
+          "kind": "other"
+        },
+        {
+          "checker": "ttla",
+          "secs": 0.360681,
           "kind": "other"
         },
         {
@@ -206,6 +226,11 @@
               "kind": "other"
             },
             {
+              "checker": "ttla",
+              "secs": 0.290942,
+              "kind": "other"
+            },
+            {
               "checker": "everystate",
               "secs": 2.195063,
               "kind": "other"
@@ -249,6 +274,11 @@
               "kind": "other"
             },
             {
+              "checker": "ttla",
+              "secs": 0.249738,
+              "kind": "other"
+            },
+            {
               "checker": "manyan",
               "secs": 2.266122,
               "kind": "other"
@@ -280,6 +310,11 @@
               "checker": "spock",
               "secs": 0.075709,
               "kind": "spock"
+            },
+            {
+              "checker": "ttla",
+              "secs": 0.111476,
+              "kind": "other"
             },
             {
               "checker": "warpspec",
@@ -330,6 +365,11 @@
               "kind": "other"
             },
             {
+              "checker": "ttla",
+              "secs": 0.360681,
+              "kind": "other"
+            },
+            {
               "checker": "everystate",
               "secs": 0.426627,
               "kind": "other"
@@ -375,6 +415,11 @@
               "kind": "spock"
             },
             {
+              "checker": "ttla",
+              "secs": 0.52639,
+              "kind": "other"
+            },
+            {
               "checker": "sTLA+",
               "secs": 0.939163,
               "kind": "other"
@@ -418,6 +463,11 @@
               "kind": "spock"
             },
             {
+              "checker": "ttla",
+              "secs": 0.412389,
+              "kind": "other"
+            },
+            {
               "checker": "sTLA+",
               "secs": 0.69554,
               "kind": "other"
@@ -459,6 +509,11 @@
               "checker": "spock",
               "secs": 0.038183,
               "kind": "spock"
+            },
+            {
+              "checker": "ttla",
+              "secs": 0.300119,
+              "kind": "other"
             },
             {
               "checker": "sTLA+",
@@ -506,6 +561,11 @@
             {
               "checker": "sTLA+",
               "secs": 0.431165,
+              "kind": "other"
+            },
+            {
+              "checker": "ttla",
+              "secs": 1.05911,
               "kind": "other"
             },
             {
@@ -633,7 +693,7 @@
   ],
   "matrixGroups": [
     {
-      "title": "Spock v0.22.0-dev (ff76c531) · macOS · Best time per tool · 2026-12-31",
+      "title": "Spock v0.21.0+ff76c531 (pre-v0.22.0) · macOS · Best time per tool · 2026-12-31",
       "machine": "Apple M4 Pro (12 cores, Metal GPU)",
       "platform": "macos",
       "rows": [
@@ -669,6 +729,10 @@
           "quint": {
             "kind": "ok",
             "secs": 62.791035
+          },
+          "ttla": {
+            "kind": "ok",
+            "secs": 0.290942
           },
           "summary": "Can one participant commit while another aborts? All ports check for conflicting decisions across nine resource managers.",
           "specPath": "specs/two_phase.spock",
@@ -711,6 +775,12 @@
                 "secs": 0.22605,
                 "ours": false,
                 "ratioLabel": "1.75×"
+              },
+              {
+                "label": "ttla",
+                "secs": 0.290942,
+                "ours": false,
+                "ratioLabel": "2.26×"
               },
               {
                 "label": "everystate",
@@ -773,6 +843,10 @@
             "kind": "ok",
             "secs": 20.397086
           },
+          "ttla": {
+            "kind": "ok",
+            "secs": 0.249738
+          },
           "summary": "If one of fourteen resource managers aborts a transaction, can another still commit it? This model checks the abstract commit protocol.",
           "specPath": "specs/tcommit.spock",
           "reproduceCmd": "python3 bench/featured/run.py tcommit_14 --tool all --workers 12",
@@ -814,6 +888,12 @@
                 "secs": 0.180989,
                 "ours": false,
                 "ratioLabel": "1.96×"
+              },
+              {
+                "label": "ttla",
+                "secs": 0.249738,
+                "ours": false,
+                "ratioLabel": "2.70×"
               },
               {
                 "label": "manyan",
@@ -876,6 +956,10 @@
             "kind": "ok",
             "secs": 12.91254
           },
+          "ttla": {
+            "kind": "ok",
+            "secs": 0.111476
+          },
           "summary": "Several readers can share a resource. Check that a writer always has exclusive access.",
           "specPath": "specs/readers_writers.spock",
           "reproduceCmd": "python3 bench/featured/run.py readers_writers_4 --tool all --workers 12",
@@ -905,6 +989,12 @@
                 "secs": 0.075709,
                 "ours": true,
                 "ratioLabel": "best"
+              },
+              {
+                "label": "ttla",
+                "secs": 0.111476,
+                "ours": false,
+                "ratioLabel": "1.47×"
               },
               {
                 "label": "warpspec",
@@ -979,6 +1069,10 @@
             "kind": "ok",
             "secs": 17.470988
           },
+          "ttla": {
+            "kind": "ok",
+            "secs": 0.360681
+          },
           "summary": "From every starting configuration, does the seven-node ring eventually stabilize and stay stable? Every port checks this temporal property with weak fairness.",
           "specPath": "specs/token_ring.spock",
           "reproduceCmd": "python3 bench/featured/run.py ewd426_7 --tool all --workers 12",
@@ -1014,6 +1108,12 @@
                 "secs": 0.123714,
                 "ours": false,
                 "ratioLabel": "1.24×"
+              },
+              {
+                "label": "ttla",
+                "secs": 0.360681,
+                "ours": false,
+                "ratioLabel": "3.63×"
               },
               {
                 "label": "everystate",
@@ -1052,7 +1152,7 @@
       ]
     },
     {
-      "title": "Spock v0.22.0-dev (ff76c531) · Linux · Best time per tool · 2026-12-31",
+      "title": "Spock v0.21.0+ff76c531 (pre-v0.22.0) · Linux · Best time per tool · 2026-12-31",
       "machine": "Threadripper 2990WX (64 cores, RTX 2080 Ti CUDA)",
       "platform": "linux",
       "rows": [
@@ -1089,6 +1189,10 @@
             "kind": "ok",
             "secs": 58.148769
           },
+          "ttla": {
+            "kind": "ok",
+            "secs": 0.52639
+          },
           "summary": "Can one participant commit while another aborts? All ports check for conflicting decisions across nine resource managers.",
           "specPath": "specs/two_phase.spock",
           "reproduceCmd": "python3 bench/featured/run.py two_phase_9 --tool all --workers 64",
@@ -1118,6 +1222,12 @@
                 "secs": 0.07202,
                 "ours": true,
                 "ratioLabel": "best"
+              },
+              {
+                "label": "ttla",
+                "secs": 0.52639,
+                "ours": false,
+                "ratioLabel": "7.31×"
               },
               {
                 "label": "sTLA+",
@@ -1192,6 +1302,10 @@
             "kind": "ok",
             "secs": 26.054664
           },
+          "ttla": {
+            "kind": "ok",
+            "secs": 0.412389
+          },
           "summary": "If one of fourteen resource managers aborts a transaction, can another still commit it? This model checks the abstract commit protocol.",
           "specPath": "specs/tcommit.spock",
           "reproduceCmd": "python3 bench/featured/run.py tcommit_14 --tool all --workers 64",
@@ -1221,6 +1335,12 @@
                 "secs": 0.065363,
                 "ours": true,
                 "ratioLabel": "best"
+              },
+              {
+                "label": "ttla",
+                "secs": 0.412389,
+                "ours": false,
+                "ratioLabel": "6.31×"
               },
               {
                 "label": "sTLA+",
@@ -1295,6 +1415,10 @@
             "kind": "ok",
             "secs": 21.098529
           },
+          "ttla": {
+            "kind": "ok",
+            "secs": 0.300119
+          },
           "summary": "Several readers can share a resource. Check that a writer always has exclusive access.",
           "specPath": "specs/readers_writers.spock",
           "reproduceCmd": "python3 bench/featured/run.py readers_writers_4 --tool all --workers 64",
@@ -1324,6 +1448,12 @@
                 "secs": 0.038183,
                 "ours": true,
                 "ratioLabel": "best"
+              },
+              {
+                "label": "ttla",
+                "secs": 0.300119,
+                "ours": false,
+                "ratioLabel": "7.86×"
               },
               {
                 "label": "sTLA+",
@@ -1398,6 +1528,10 @@
             "kind": "ok",
             "secs": 34.243906
           },
+          "ttla": {
+            "kind": "ok",
+            "secs": 1.05911
+          },
           "summary": "From every starting configuration, does the seven-node ring eventually stabilize and stay stable? Every port checks this temporal property with weak fairness.",
           "specPath": "specs/token_ring.spock",
           "reproduceCmd": "python3 bench/featured/run.py ewd426_7 --tool all --workers 64",
@@ -1433,6 +1567,12 @@
                 "secs": 0.431165,
                 "ours": false,
                 "ratioLabel": "2.43×"
+              },
+              {
+                "label": "ttla",
+                "secs": 1.05911,
+                "ours": false,
+                "ratioLabel": "5.97×"
               },
               {
                 "label": "everystate",
@@ -1502,6 +1642,10 @@
             "kind": "err",
             "label": "timeout >2m"
           },
+          "ttla": {
+            "kind": "ok",
+            "secs": 2.033
+          },
           "summary": "61.5M exact canonical states checked in 468 ms on Apple M4 Pro Metal GPU (1.40× faster than warpspec 0.5.0 on Metal) while TLC and Quint time out past 2 minutes.",
           "specPath": "specs/two_phase.spock",
           "reproduceCmd": "spock check specs/two_phase.spock --gpu --no-cache",
@@ -1551,6 +1695,12 @@
                 "secs": 25.621,
                 "ours": false,
                 "ratioLabel": "54.7×"
+              },
+              {
+                "label": "ttla",
+                "secs": 2.033,
+                "ours": false,
+                "ratioLabel": "4.34×"
               }
             ]
           }
@@ -1581,6 +1731,10 @@
             "label": "timeout >2m"
           },
           "quint": {
+            "kind": "err",
+            "label": "timeout >2m"
+          },
+          "ttla": {
             "kind": "err",
             "label": "timeout >2m"
           },
@@ -1659,6 +1813,10 @@
             "kind": "na",
             "label": "no port"
           },
+          "ttla": {
+            "kind": "ok",
+            "secs": 6.845
+          },
           "summary": "Lamport Bakery algorithm (655K states) in 195 ms — 1.4× faster than manyan, 2.0× faster than everystate, and 28× faster than TLC; warpspec times out.",
           "specPath": "specs/bakery.spock",
           "reproduceCmd": "spock check specs/bakery.spock --model two_procs --no-cache",
@@ -1708,6 +1866,12 @@
                 "secs": 5.475,
                 "ours": false,
                 "ratioLabel": "28.1×"
+              },
+              {
+                "label": "ttla",
+                "secs": 6.845,
+                "ours": false,
+                "ratioLabel": "35.1×"
               }
             ]
           }
@@ -1740,6 +1904,10 @@
           "quint": {
             "kind": "err",
             "label": "TLC error"
+          },
+          "ttla": {
+            "kind": "ok",
+            "secs": 0.154
           },
           "summary": "724K exact states in 104 ms — 33× faster than TLC and 2.7× faster than warpspec.",
           "specPath": "specs/lamport_mutex.spock",
@@ -1796,6 +1964,12 @@
                 "secs": 3.428,
                 "ours": false,
                 "ratioLabel": "33×"
+              },
+              {
+                "label": "ttla",
+                "secs": 0.154,
+                "ours": false,
+                "ratioLabel": "1.48×"
               }
             ]
           }
@@ -1828,6 +2002,10 @@
           "quint": {
             "kind": "na",
             "label": "no port"
+          },
+          "ttla": {
+            "kind": "ok",
+            "secs": 0.502
           },
           "summary": "1.32M exact states in 120 ms — 159× faster than TLC and 2.4× faster than warpspec.",
           "specPath": "specs/paxos_commit.spock",
@@ -1884,6 +2062,12 @@
                 "secs": 19.127,
                 "ours": false,
                 "ratioLabel": "159×"
+              },
+              {
+                "label": "ttla",
+                "secs": 0.502,
+                "ours": false,
+                "ratioLabel": "4.18×"
               }
             ]
           }
@@ -1917,6 +2101,10 @@
           "quint": {
             "kind": "na",
             "label": "no port"
+          },
+          "ttla": {
+            "kind": "ok",
+            "secs": 0.509
           },
           "summary": "Full safety + LTL liveness verification across 2.62M states in 181 ms — 2.8× faster than warpspec 0.5.0 on CPU (both check OneStep0_Ltl & OneStep1_Ltl with WF).",
           "specPath": "specs/cf1s_folklore.spock",
@@ -1973,6 +2161,12 @@
                 "secs": 28.895,
                 "ours": false,
                 "ratioLabel": "160×"
+              },
+              {
+                "label": "ttla",
+                "secs": 0.509,
+                "ours": false,
+                "ratioLabel": "2.81×"
               }
             ]
           }
@@ -2006,6 +2200,10 @@
           "quint": {
             "kind": "na",
             "label": "no port"
+          },
+          "ttla": {
+            "kind": "err",
+            "label": "timeout >2m"
           },
           "summary": "7.87M exact states in 179 ms on Apple M4 Pro Metal GPU — 4.4× faster than warpspec 0.5.0 on CPU, 26× faster than manyan, and 180× faster than TLC.",
           "specPath": "specs/boulanger.spock",
@@ -2096,6 +2294,10 @@
             "kind": "na",
             "label": "no port"
           },
+          "ttla": {
+            "kind": "ok",
+            "secs": 1.724
+          },
           "summary": "Avalanche Slush consensus (9.89M exact states) in 509 ms on Metal GPU — 1.27× faster than warpspec 0.5.0 on CPU, 8× faster than everystate, and 68× faster than TLC.",
           "specPath": "specs/slush.spock",
           "reproduceCmd": "spock check specs/slush.spock --model medium --gpu --no-cache",
@@ -2151,6 +2353,12 @@
                 "secs": 34.445,
                 "ours": false,
                 "ratioLabel": "67.7×"
+              },
+              {
+                "label": "ttla",
+                "secs": 1.724,
+                "ours": false,
+                "ratioLabel": "3.39×"
               }
             ]
           }
@@ -2184,6 +2392,10 @@
           "quint": {
             "kind": "na",
             "label": "no port"
+          },
+          "ttla": {
+            "kind": "ok",
+            "secs": 9.323
           },
           "summary": "33.29M exact states in 281 ms on Apple M4 Pro Metal GPU — 151× faster than warpspec 0.5.0 on CPU and 242× faster than TLC.",
           "specPath": "specs/dijkstra_mutex.spock",
@@ -2240,6 +2452,12 @@
                 "secs": 68.128,
                 "ours": false,
                 "ratioLabel": "242×"
+              },
+              {
+                "label": "ttla",
+                "secs": 9.323,
+                "ours": false,
+                "ratioLabel": "33.1×"
               }
             ]
           }
@@ -2272,6 +2490,10 @@
           "quint": {
             "kind": "na",
             "label": "no port"
+          },
+          "ttla": {
+            "kind": "ok",
+            "secs": 113.552
           },
           "summary": "Async termination detection (248M exact states) in 3.18 s — 19.6× faster than warpspec; every other checker times out.",
           "specPath": "specs/ewd998.spock",
@@ -2310,6 +2532,12 @@
                 "secs": 62.171,
                 "ours": false,
                 "ratioLabel": "19.6×"
+              },
+              {
+                "label": "ttla",
+                "secs": 113.552,
+                "ours": false,
+                "ratioLabel": "35.8×"
               }
             ]
           }
@@ -2342,6 +2570,10 @@
           "quint": {
             "kind": "na",
             "label": "no port"
+          },
+          "ttla": {
+            "kind": "err",
+            "label": "timeout >2m"
           },
           "summary": "Snapshot-isolated KV store (343.6M exact states) in 5.96 s — 1.46× faster than warpspec while every CPU checker times out.",
           "specPath": "specs/kvstore.spock",
@@ -2412,6 +2644,10 @@
           "quint": {
             "kind": "err",
             "label": "TLC error"
+          },
+          "ttla": {
+            "kind": "err",
+            "label": "timeout >2m"
           },
           "summary": "561.7M exact states checked in 22.5 s — 3.9× faster than warpspec; TLC, manyan, everystate and Quint all time out.",
           "specPath": "specs/lamport_mutex.spock",

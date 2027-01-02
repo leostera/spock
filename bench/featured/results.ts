@@ -67,7 +67,7 @@ export const machine = `${platforms.map((p) => p.machine).join(' / ')}`;
 // Snapshot keys are the display names (sTLA+, TLC, Quint); matrix row keys are lowercase.
 const names = [
   ['spock', 'spock'], ['sTLA+', 'stla'], ['warpspec', 'warpspec'], ['manyan', 'manyan'],
-  ['everystate', 'everystate'], ['TLC', 'tlc'], ['Quint', 'quint'],
+  ['everystate', 'everystate'], ['TLC', 'tlc'], ['Quint', 'quint'], ['ttla', 'ttla'],
 ] as const;
 
 function buildPlatform(platform: (typeof platforms)[number]): HeroPlatform {

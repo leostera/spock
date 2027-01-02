@@ -120,6 +120,8 @@ export interface CheckerMatrixRow {
   readonly everystate: MatrixCell;
   readonly tlc: MatrixCell;
   readonly quint: MatrixCell;
+  /** Present on rows measured against the full checker set (featured and earlier-runs). */
+  readonly ttla?: MatrixCell;
   readonly summary: string;
   readonly specPath: string;
   readonly reproduceCmd: string;

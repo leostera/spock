@@ -185,7 +185,7 @@ TwoPhase.tla (two_phase)  <->  TwoPhase.spock (two_phase)
         },
         {
           kind: 'p',
-          text: "Compare times within a host only. Each cell is the fastest verified launch and matched the exact state count. Spock ran with `--gpu`, a warm compiled-kernel cache, and its report store cleared before every launch; cold-cache CUDA launches are slower. warpspec 0.5.0 ran with `--gpu`; the run notes record CPU fallback for ttla on both hosts. The timings come from a 0.22.0 development build (`ff76c531`). The [benchmarks page](https://spocklang.dev/benchmarks) has the full matrix, and the [raw timings](https://github.com/leostera/spock/blob/v0.22.0/bench/results/2026-12-31-checkers.json) include versions and commands.",
+          text: "Compare times within a host only. Each cell is the fastest verified launch and matched the exact state count. Spock ran with `--gpu`, a warm compiled-kernel cache, and its report store cleared before every launch; cold-cache CUDA launches are slower. warpspec 0.5.0 ran with `--gpu`; the run notes record CPU fallback for ttla on both hosts. The timings come from a main build (`ff76c531`, which reports 0.21.0 and is 79 commits before this release); the cold/warm cache table on the benchmarks page also has Linux numbers from the v0.22.0 release (`6cf58e0a`). The [benchmarks page](https://spocklang.dev/benchmarks) has the full matrix, and the [raw timings](https://github.com/leostera/spock/blob/v0.22.0/bench/results/2026-12-31-checkers.json) include versions and commands.",
         },
       ],
     },

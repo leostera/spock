@@ -580,7 +580,8 @@ function renderMatrixCell(cell: MatrixCell, bestSecs: number, isSpock: boolean):
 function renderMatrixRow(row: CheckerMatrixRow, openSlug?: string, showStla = false, groupMachine?: string): string {
   const open = openSlug === row.slug;
   const stla = row.stla ?? { kind: 'na', label: '—' };
-  const allCells = [row.spock, stla, row.warpspec, row.manyan, row.everystate, row.tlc, row.quint];
+  const ttla = row.ttla ?? { kind: 'na', label: '—' };
+  const allCells = [row.spock, stla, row.warpspec, row.manyan, row.everystate, row.tlc, row.quint, ...(showStla ? [ttla] : [])];
   const validSecs = allCells
     .filter((c): c is Extract<MatrixCell, { kind: 'ok' }> => c.kind === 'ok' && !c.excludedFromBest)
     .map((c) => c.secs);
@@ -598,10 +599,11 @@ function renderMatrixRow(row: CheckerMatrixRow, openSlug?: string, showStla = fa
     ${renderMatrixCell(row.everystate, bestSecs, false)}
     ${renderMatrixCell(row.tlc, bestSecs, false)}
     ${renderMatrixCell(row.quint, bestSecs, false)}
+    ${showStla ? renderMatrixCell(ttla, bestSecs, false) : ''}
   </tr>${renderDrawer({
     slug: row.slug,
     machine: groupMachine ?? (row.stla ? MATRIX.machine : MATRIX.archiveMachine),
-    colSpan: showStla ? 8 : 7,
+    colSpan: showStla ? 9 : 7,
     open,
     summary: row.summary,
     sourcePath: row.specPath,
@@ -613,7 +615,7 @@ function renderMatrixRow(row: CheckerMatrixRow, openSlug?: string, showStla = fa
 
 function renderCheckerMatrix(openSlug?: string): string {
   const body = MATRIX_GROUPS.map(
-    (g) => `<tr class="umatrix-group-row"><th colspan="8"><span>${esc(g.title)}</span></th></tr>${g.rows.map((r) => renderMatrixRow(r, openSlug, true, g.machine)).join('')}`,
+    (g) => `<tr class="umatrix-group-row"><th colspan="9"><span>${esc(g.title)}</span></th></tr>${g.rows.map((r) => renderMatrixRow(r, openSlug, true, g.machine)).join('')}`,
   ).join('');
 
   const hostList = MATRIX.heroPlatforms.map((p) => `${p.machine}`).join(' and ');
@@ -623,7 +625,7 @@ function renderCheckerMatrix(openSlug?: string): string {
     <div class="umatrix-section-head">
       <h2>Model checkers</h2>
       <p>For the first four models, we show each tool’s fastest verified time from launch to exit.
-        Both generated and distinct state counts must match. We ran all seven tools on ${esc(hostList)},
+        Both generated and distinct state counts must match. We ran all eight tools on ${esc(hostList)},
         with the same tool versions on both hosts, and each run used all cores and a ${timeoutLabel}.
         Times are only comparable within one host. Spock ran with a warm compiled-kernel cache; the report store was cleared per run.
         warpspec keeps a persistent compile cache too, so its times are warm in the same way; sTLA+, manyan,
@@ -644,6 +646,7 @@ function renderCheckerMatrix(openSlug?: string): string {
             <th>everystate</th>
             <th>TLC</th>
             <th>Quint</th>
+            <th>ttla</th>
           </tr>
         </thead>
         <tbody>${body}</tbody>
@@ -992,7 +995,7 @@ export function benchmarksPage(openSlug?: string): string {
   const head = pageHead({
     id: 'bench-title',
     title: 'Benchmarks',
-    lede: `Compare Spock v${esc(MATRIX.version)} with sTLA+, warpspec, manyan, everystate, TLC and Quint on four protocols. Open a row to see what each tool checked and how to reproduce the run.`,
+    lede: `Compare Spock v${esc(MATRIX.version)} with sTLA+, warpspec, manyan, everystate, TLC, Quint and ttla on four protocols. Open a row to see what each tool checked and how to reproduce the run.`,
   });
 
   const tabs = pillBar({
@@ -1025,7 +1028,7 @@ export function benchmarksPage(openSlug?: string): string {
       ? `https://spocklang.dev/benchmarks/${effectiveOpen}`
       : 'https://spocklang.dev/benchmarks',
     description:
-      `Model checking benchmarks for Spock v${MATRIX.version}, sTLA+, warpspec, manyan, everystate, TLC and Quint, plus earlier Metal GPU and 158-spec arena results.`,
+      `Model checking benchmarks for Spock v${MATRIX.version}, sTLA+, warpspec, manyan, everystate, TLC, Quint and ttla, plus earlier Metal GPU and 158-spec arena results.`,
     body,
   });
 }
