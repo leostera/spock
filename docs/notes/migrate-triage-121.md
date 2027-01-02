@@ -302,9 +302,48 @@ event record. Both the 7 new `a Msg has no fields` and the earlier `Rec16 has no
 e/kind/to/term/index/snap_term/first_index` are symptoms of there being no record shape for
 the stream event in plain migrate: `StreamEvent(i) == CHOOSE ev : TRUE` lowers to
 `_unresolved_tla_expression`, and an event shape only exists as `TracekitEventShape` in the
-recorded-replay path (`tracekit/table.rs`). This matches the internal-`Msg` design note §5.1:
-the `Rec16`/`Rec1`/`Rec11` missing-field errors belong to the TraceKit event-shape contract,
-not to inference. Issue #126 is handed to the TraceKit event-shape work for a record shape
-for the stream event in plain migrate (not just recorded replay). Evidence:
+recorded-replay path (`tracekit/table.rs`). This matches the internal-`Msg` design note
+(§5, "Concrete test cases for the fix", item 1, residual list): the `Rec16`/`Rec1`/`Rec11`
+missing-field errors belong to the TraceKit event-shape contract, not to inference. Issue
+#126 is handed to the TraceKit event-shape work for a record shape for the stream event in
+plain migrate (not just recorded replay). Evidence:
 `/tmp/infer121/rb/rb-{d4ea,new,expB,expC,expD,noenum2}.spock` and the issue comment
 <https://github.com/leostera/spock/issues/126#issuecomment-8300717089>.
+
+#### Correction: no design-note §5.1; plain migrate has no stream-event shape (2 January 2027)
+
+The citation above originally read "the internal-`Msg` design note §5.1". **That section does
+not exist**: the note has only §1–§6, and §5 is "Concrete test cases for the fix" (the
+residual list is its item 1). Corrected in place.
+
+What the TraceKit investigation established (owner `4797b921`, no edits, repros in `/tmp/tk/`):
+
+- **Plain migrate never synthesizes a stream-event shape.** `TracekitEventShape` and
+  `TracekitRows` exist only in `crates/spock_migrate/src/tracekit.rs` (consts `SHAPE` /
+  `ROWS`, `TRACEKIT` sha256 pin `1fc391b6…`) and are installed only by
+  `tracekit/table.rs::install_rows`, reachable only via `parse.rs::recorded_module`
+  (`check_origin`, gated by the pinned reviewed `TraceKit.tla`). The reviewed placeholder
+  `StreamEvent(i) == CHOOSE ev : TRUE` is unbounded, and the sha256 pin must not change, so
+  plain migrate cannot derive a shape from it.
+- **Hand-supplied shapes cannot reach rc0 either.** `CHOOSE` over a named record type (or
+  `{ s.f : s \in Shape }`) does not lower (it emits `_unresolved_tla_expression` inside the
+  comprehension), and `Int \cup STRING` record-field domains do not lower. A concrete
+  singleton record-set shape *does* lower and drops RaftBinding 15 -> 4, but all 4 residuals
+  are the independent `@@`-on-structs bug below.
+- **The remaining 4 RaftBinding residuals are an emitter bug, not inference.**
+  `render_function_override` (`emit.rs:359`) emits
+  `_override_args.0.keys() | _override_args.1.keys()` for `f @@ g` when both operands are
+  records/structs; spock records/structs have no `.keys()` (only Map). Repro without
+  TraceKit: `x' = (([a |-> 1, b |-> 2] @@ [b |-> 3]))["a"]` -> `` `Rec1` has no method
+  keys ``. It is 2 errors at baseline (`Rec14`) and 4 once the shape changes struct
+  numbering. **Assigned to `f029c5a0` / `eff96e3e` (emit/infer `@@` record union).**
+- **The real fixture cannot be expressed as one shape, and the recorded path rejects it
+  too.** `prevote/stream.ndjson` (4808 events) has 9 tags / 10 distinct (tag, keyset) pairs
+  and a heterogeneous `stable.set.value` (int 75x / str 33x); `--completed-recording
+  stream.ndjson` fails at event 22 with `incompatible field types or nested layouts within
+  one TraceKit variant` (`table.rs::merge` cannot merge a heterogeneous scalar or an
+  optional key). That merge work is `4797b921`'s (233e2916).
+
+So #23–26 stay `migrate_fail` until (a) the `@@`-on-structs emitter bug lands and (b) the
+TraceKit/table.rs owners decide whether plain migrate synthesizes a default event shape and
+make `table.rs::merge` accept optional keys and heterogeneous scalars.
