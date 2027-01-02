@@ -114,7 +114,8 @@ describe('responsive site', () => {
       bars: times.map((secs, i) => ({ checker: 'tool' + i, kind: 'other', secs })),
     }]);
     expect(html).toContain('Log scale');
-    expect(html).toContain('Measured on Spock v' + matrix.version);
+    // The footer keeps each word of a spaced version label whole, so compare the rendered text.
+    expect(html.replace(/<[^>]+>/g, '')).toContain('Measured on Spock v' + matrix.version);
     const positions = [...html.matchAll(/cx="([\d.]+)%"/g)].map((match) => Number(match[1]));
     expect(positions).toEqual(times.map((secs) => Number(((Math.log10(secs) + 1) * 100 / 3).toFixed(2))));
     for (const label of ['129 ms', '187 ms', '226 ms', '62.8 s']) {

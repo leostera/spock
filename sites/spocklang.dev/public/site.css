@@ -345,14 +345,21 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
   border-bottom: 1px solid var(--hair);
   background: color-mix(in srgb, var(--surface-tint) 55%, var(--surface));
 }
+/* Three whole phrases, separated by a dot that belongs to the following phrase so a narrow
+   card never leaves a separator dangling at the end of a line. */
 .hero-eyebrow {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.6em;
+  row-gap: 0;
   min-width: 0;
-  text-wrap: balance;
   font: 700 10.5px/1.35 var(--font-mono);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--ink-3);
 }
+.hero-eyebrow > span { white-space: nowrap; }
+.hero-eyebrow > span + span::before { content: '·'; margin-right: 0.6em; }
 .hero-platform-switch {
   display: inline-flex;
   flex: none;
@@ -2728,7 +2735,7 @@ body:not(.play) > main {
 }
 
 .umatrix-table thead th {
-  padding: 11px 14px;
+  padding: 11px 11px;
   text-align: left;
   font: 700 11px/1.2 var(--font-mono);
   text-transform: uppercase;
@@ -2778,7 +2785,7 @@ body:not(.play) > main {
 }
 
 .umatrix-row td {
-  padding: 12px 14px;
+  padding: 12px 11px;
   border-bottom: 1px solid var(--border);
   vertical-align: middle;
 }
@@ -2800,7 +2807,7 @@ body:not(.play) > main {
 }
 
 .umatrix-col-name {
-  min-width: 220px;
+  min-width: 190px;
   background: var(--surface);
 }
 
@@ -2939,7 +2946,10 @@ body:not(.play) > main {
   font-weight: 700;
 }
 
+/* A ratio is one fact, so every data column is at least wide enough to hold "1.75× slower"
+   on a single line; when nine columns outgrow the viewport the table scrolls, never squeezes. */
 .umatrix-col-cell {
+  min-width: 104px;
   white-space: nowrap;
 }
 
@@ -3360,6 +3370,15 @@ body:not(.play) > main {
   .umatrix-viz-grid.is-three {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* Nine columns do not fit a laptop; trim the label and the long "CPU (warpspec …)" note
+   first so the table overflows by a column instead of half a table. */
+@media (max-width: 1100px) {
+  .umatrix-col-name { min-width: 176px; }
+  .umatrix-cell-sub { max-width: 128px; }
+  .umatrix-table thead th { padding-inline: 9px; }
+  .umatrix-row td { padding-inline: 9px; }
 }
 
 @media (max-width: 640px) {

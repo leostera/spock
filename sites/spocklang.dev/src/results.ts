@@ -176,6 +176,15 @@ function heroPanels(tabs: readonly HeroTab[], platformId: string, axis: LogAxis)
   }).join('\n      ');
 }
 
+/** A version label can carry spaces ("0.21.0+ff76c531 (pre-v0.22.0)"); keep each word whole so
+ * the footer breaks between them instead of splitting "(pre-v0.22.0)" across lines. */
+function heroVersionTokens(): string {
+  return MATRIX.version
+    .split(' ')
+    .map((part, i) => `<span class="hero-nobreak">${i === 0 ? 'v' : ''}${esc(part)}</span>`)
+    .join(' ');
+}
+
 /**
  * Benchmark dot plot on one labelled log scale shared by every tab and platform, so switching
  * never moves the axis. Measured times stay on screen throughout the replay.
@@ -209,14 +218,14 @@ export function heroBenchChart(
 
   return `<div class="hero-chart" data-hero-chart data-log-min="${axis.lo}" data-log-max="${axis.hi}">
       <div class="hero-meta">
-        <span class="hero-eyebrow">Model checker · best of 3 · same host</span>
+        <span class="hero-eyebrow"><span>Model checker</span><span>best of 3</span><span>same host</span></span>
         <div class="hero-platform-switch" role="tablist" aria-label="Benchmark platform">
           ${platformButtons}
         </div>
       </div>
       ${platformPanels}
       <div class="hero-chart-foot">
-        <span class="hero-chart-meta"><span class="hero-nobreak">Measured on Spock v${esc(MATRIX.version)}</span> · <span class="hero-nobreak">Best time per tool</span></span>
+        <span class="hero-chart-meta">Measured on Spock ${heroVersionTokens()} · <span class="hero-nobreak">Best time per tool</span></span>
         <a class="hero-repro-link" href="/benchmarks">All benchmarks →</a>
       </div>
     </div>`;
