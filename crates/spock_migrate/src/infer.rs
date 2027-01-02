@@ -8676,6 +8676,37 @@ fn collect_bare_model_value_atoms(
     for def in &module.defs {
         map_updates(&def.body, &bare_mvs, env, &mut by_map);
     }
+    // Two record literals that fill the same field with different bare
+    // model values must share one carrier: the field has a single type.
+    fn field_atoms(
+        expr: &Expr,
+        bare: &HashMap<String, String>,
+        env: &TypeEnv,
+        by_field: &mut BTreeMap<String, BTreeSet<String>>,
+    ) {
+        if let ExprKind::RecordLit(fs) = &expr.kind {
+            for (field, value) in fs {
+                if let ExprKind::Ident(v) = &value.kind
+                    && bare.contains_key(v)
+                    && !env.sentinels.contains_key(v)
+                {
+                    by_field.entry(field.clone()).or_default().insert(v.clone());
+                }
+            }
+        }
+        crate::emit::visit_expr_children(expr, &mut |child| {
+            field_atoms(child, bare, env, by_field)
+        });
+    }
+    let mut by_field = BTreeMap::new();
+    for def in &module.defs {
+        field_atoms(&def.body, &bare_mvs, env, &mut by_field);
+    }
+    for (_, values) in by_field {
+        if values.len() > 1 {
+            mv_sets.push(values);
+        }
+    }
     for (map, values) in by_map {
         if values.len() > 1 && module.variables.contains(&map) {
             mv_sets.push(values);
