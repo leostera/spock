@@ -276,3 +276,35 @@ carrier variable, and an experimental removal of the tagged-enum half of the fie
 candidate list restores `Rec16` but raises RaftBinding 15 -> 20 with new `expected Rec13,
 found Rec16` errors. A follow-up fix must not block untagged helpers (only reject a candidate
 when an excluded shape is actually stored into / referenced by the same carrier slot).
+
+### Field-access heuristic follow-up: negative result (2 January 2027)
+
+The proposed infer.rs lever — change the `Ty::Var` field-access fallback in `infer_expr`
+(around `infer.rs:7040`) so a tagged-enum candidate is not bound when a struct candidate also
+exists, or when it does not agree with the variable's other uses — was tried on `73f69260`
+and **dropped**. Nothing was committed. Issue:
+<https://github.com/leostera/spock/issues/126>.
+
+Measured on `RaftBinding.cfg` (all four cfgs behave the same):
+
+| rule | errors | outcome |
+|---|---:|---|
+| baseline `73f69260` | 15 | 7 `a Msg has no fields`, 4 `a Int has no fields`, 2 `Rec14 has no method keys`, 1 `_unresolved_tla_expression`, 1 unbounded `CHOOSE` (plus 4 param-defaulting diagnostics) |
+| A. never bind an already-resolved struct variable to a tagged enum | 15 | no effect: `ev` is still a `Ty::Var` when the fallback fires |
+| B. bind a `Ty::Var` only when the candidate covers **all** of that variable's field accesses in the operator (struct or enum) | 15 | **0 `a Msg has no fields`**, but 4 new error classes at the same total: 2 `expected Map<String, Int>, found Int` (`ev.vote_term`), 1 `expected String, found Int` (`ev.value`), 1 `expected Int, found String` (`ev.kind == "heartbeat"`), 1 `expected Rec11, found Rec16`, and 7 `a Int has no fields` (3 new: `ev.req` / `ev.resp` on `Rec16`) |
+| C. same as B, restricted to tagged-enum candidates | 16 | same new classes plus `expected Rec1, found Rec16` |
+| D. disable the whole `Ty::Var` field fallback | 21 | 12 `expected Int, found String` (fields default to `Int`) |
+
+Root cause of the negative result: under B, `ev` does bind to `Rec16` in
+`bind` / `send` / `reply` / `role` / `boot` — but `Rec16` is the `Alias` state-snapshot
+record (`vote_term: Map<String, Int>`; no `e`, `kind`, `req`, `resp`), **not** the TraceKit
+event record. Both the 7 new `a Msg has no fields` and the earlier `Rec16 has no field
+e/kind/to/term/index/snap_term/first_index` are symptoms of there being no record shape for
+the stream event in plain migrate: `StreamEvent(i) == CHOOSE ev : TRUE` lowers to
+`_unresolved_tla_expression`, and an event shape only exists as `TracekitEventShape` in the
+recorded-replay path (`tracekit/table.rs`). This matches the internal-`Msg` design note §5.1:
+the `Rec16`/`Rec1`/`Rec11` missing-field errors belong to the TraceKit event-shape contract,
+not to inference. Issue #126 is handed to the TraceKit event-shape work for a record shape
+for the stream event in plain migrate (not just recorded replay). Evidence:
+`/tmp/infer121/rb/rb-{d4ea,new,expB,expC,expD,noenum2}.spock` and the issue comment
+<https://github.com/leostera/spock/issues/126#issuecomment-8300717089>.
