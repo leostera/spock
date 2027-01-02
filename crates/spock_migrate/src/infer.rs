@@ -1899,12 +1899,55 @@ fn infer_layout(
             // structural-sum fallback below. Deciding per component (rather
             // than all-or-nothing per pass) keeps a carrier choice from
             // leaving another clash component unrepresented.
+            // Which record shapes provably feed each state variable, and which
+            // pairs reach the same variable. A shape left out of a tagged enum
+            // may stay a plain struct only if it never feeds the same carrier
+            // variable as the enum members.
+            let mut feeds: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            {
+                // The scan infers expressions to find producers, so run it on
+                // clones: it must observe the solver without mutating it.
+                let mut scan_env = env.clone();
+                let mut scan_solver = solver.clone();
+                let mut seen = HashSet::new();
+                for (sa, sb) in &clashes {
+                    if !seen.insert((sa.min(sb), sa.max(sb))) {
+                        continue;
+                    }
+                    for vname in &module.variables {
+                        let mut saw_a = false;
+                        let mut saw_b = false;
+                        for def in &module.defs {
+                            check_var_producers_structs(
+                                &def.body,
+                                vname,
+                                sa,
+                                sb,
+                                &defs_by_name,
+                                &op_raw_sigs,
+                                &var_set,
+                                &mut scan_env,
+                                &mut scan_solver,
+                                &mut saw_a,
+                                &mut saw_b,
+                            );
+                        }
+                        if saw_a {
+                            feeds.entry(vname.clone()).or_default().insert(sa.clone());
+                        }
+                        if saw_b {
+                            feeds.entry(vname.clone()).or_default().insert(sb.clone());
+                        }
+                    }
+                }
+            }
             let consumed = synthesize_tagged_enums_from_clashes(
                 module,
                 &clashes,
                 &mut env,
                 &solver,
                 &mut inferred_tags,
+                &feeds,
             );
             if !consumed.is_empty() {
                 reset_needed = true;
@@ -10224,6 +10267,49 @@ fn check_var_set_rhs_structs(
     saw_a: &mut bool,
     saw_b: &mut bool,
 ) {
+    check_var_set_rhs_structs_impl(
+        e, vname, sa, sb, defs, op_sigs, var_set, env, solver, saw_a, saw_b, false,
+    )
+}
+
+/// Like `check_var_set_rhs_structs`, but never counts a bare reference to the
+/// variable being assigned (`msgs` in `msgs \cup {X}`) as a producer: the
+/// previous value resolves to whichever struct the solver happened to pick,
+/// which would make every shape look like it feeds the variable.
+#[allow(clippy::too_many_arguments)]
+fn check_var_producers_structs(
+    e: &Expr,
+    vname: &str,
+    sa: &str,
+    sb: &str,
+    defs: &HashMap<String, &OpDef>,
+    op_sigs: &RawOpSigs,
+    var_set: &HashSet<String>,
+    env: &mut TypeEnv,
+    solver: &mut Solver,
+    saw_a: &mut bool,
+    saw_b: &mut bool,
+) {
+    check_var_set_rhs_structs_impl(
+        e, vname, sa, sb, defs, op_sigs, var_set, env, solver, saw_a, saw_b, true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_var_set_rhs_structs_impl(
+    e: &Expr,
+    vname: &str,
+    sa: &str,
+    sb: &str,
+    defs: &HashMap<String, &OpDef>,
+    op_sigs: &RawOpSigs,
+    var_set: &HashSet<String>,
+    env: &mut TypeEnv,
+    solver: &mut Solver,
+    saw_a: &mut bool,
+    saw_b: &mut bool,
+    ignore_bare_var: bool,
+) {
     fn check_rhs_ty(
         rhs: &Expr,
         sa: &str,
@@ -10235,6 +10321,7 @@ fn check_var_set_rhs_structs(
         solver: &mut Solver,
         saw_a: &mut bool,
         saw_b: &mut bool,
+        ignore_bare_var: bool,
     ) {
         fn appended_record<'a>(
             expr: &'a Expr,
@@ -10259,8 +10346,32 @@ fn check_var_set_rhs_structs(
         }
         match &rhs.kind {
             ExprKind::Infix(InfixOp::Cup | InfixOp::SetMinus | InfixOp::Cap, l, r) => {
-                check_rhs_ty(l, sa, sb, defs, op_sigs, var_set, env, solver, saw_a, saw_b);
-                check_rhs_ty(r, sa, sb, defs, op_sigs, var_set, env, solver, saw_a, saw_b);
+                check_rhs_ty(
+                    l,
+                    sa,
+                    sb,
+                    defs,
+                    op_sigs,
+                    var_set,
+                    env,
+                    solver,
+                    saw_a,
+                    saw_b,
+                    ignore_bare_var,
+                );
+                check_rhs_ty(
+                    r,
+                    sa,
+                    sb,
+                    defs,
+                    op_sigs,
+                    var_set,
+                    env,
+                    solver,
+                    saw_a,
+                    saw_b,
+                    ignore_bare_var,
+                );
             }
             // Preserve the element produced by Append before unifying it
             // with the old sequence. This also covers a branch stored in a
@@ -10306,6 +10417,12 @@ fn check_var_set_rhs_structs(
                 }
             }
             _ => {
+                if ignore_bare_var
+                    && let ExprKind::Ident(n) = &rhs.kind
+                    && var_set.contains(n)
+                {
+                    return;
+                }
                 let mut locals = HashMap::new();
                 let ty = infer_expr(rhs, &mut locals, defs, op_sigs, var_set, env, solver);
                 let resolved = solver.resolve(&ty);
@@ -10328,22 +10445,67 @@ fn check_var_set_rhs_structs(
                 && let ExprKind::Ident(vn) = &inner.kind
                 && vn == vname
             {
-                check_rhs_ty(rhs, sa, sb, defs, op_sigs, var_set, env, solver, saw_a, saw_b);
+                check_rhs_ty(
+                    rhs,
+                    sa,
+                    sb,
+                    defs,
+                    op_sigs,
+                    var_set,
+                    env,
+                    solver,
+                    saw_a,
+                    saw_b,
+                    ignore_bare_var,
+                );
             }
         }
         ExprKind::ConjList(xs) | ExprKind::DisjList(xs) => {
             for x in xs {
-                check_var_set_rhs_structs(
-                    x, vname, sa, sb, defs, op_sigs, var_set, env, solver, saw_a, saw_b,
+                check_var_set_rhs_structs_impl(
+                    x,
+                    vname,
+                    sa,
+                    sb,
+                    defs,
+                    op_sigs,
+                    var_set,
+                    env,
+                    solver,
+                    saw_a,
+                    saw_b,
+                    ignore_bare_var,
                 );
             }
         }
         ExprKind::Infix(_, l, r) => {
-            check_var_set_rhs_structs(
-                l, vname, sa, sb, defs, op_sigs, var_set, env, solver, saw_a, saw_b,
+            check_var_set_rhs_structs_impl(
+                l,
+                vname,
+                sa,
+                sb,
+                defs,
+                op_sigs,
+                var_set,
+                env,
+                solver,
+                saw_a,
+                saw_b,
+                ignore_bare_var,
             );
-            check_var_set_rhs_structs(
-                r, vname, sa, sb, defs, op_sigs, var_set, env, solver, saw_a, saw_b,
+            check_var_set_rhs_structs_impl(
+                r,
+                vname,
+                sa,
+                sb,
+                defs,
+                op_sigs,
+                var_set,
+                env,
+                solver,
+                saw_a,
+                saw_b,
+                ignore_bare_var,
             );
         }
         ExprKind::Let { defs: local, body } => {
@@ -10362,25 +10524,79 @@ fn check_var_set_rhs_structs(
                     && matches!(&d.body.kind, ExprKind::Infix(InfixOp::Cup, _, _))
                 {
                     check_rhs_ty(
-                        &d.body, sa, sb, defs, op_sigs, var_set, env, solver, saw_a, saw_b,
+                        &d.body,
+                        sa,
+                        sb,
+                        defs,
+                        op_sigs,
+                        var_set,
+                        env,
+                        solver,
+                        saw_a,
+                        saw_b,
+                        ignore_bare_var,
                     );
                 }
             }
-            check_var_set_rhs_structs(
-                body, vname, sa, sb, defs, op_sigs, var_set, env, solver, saw_a, saw_b,
+            check_var_set_rhs_structs_impl(
+                body,
+                vname,
+                sa,
+                sb,
+                defs,
+                op_sigs,
+                var_set,
+                env,
+                solver,
+                saw_a,
+                saw_b,
+                ignore_bare_var,
             );
         }
         ExprKind::Quant { body, .. } => {
-            check_var_set_rhs_structs(
-                body, vname, sa, sb, defs, op_sigs, var_set, env, solver, saw_a, saw_b,
+            check_var_set_rhs_structs_impl(
+                body,
+                vname,
+                sa,
+                sb,
+                defs,
+                op_sigs,
+                var_set,
+                env,
+                solver,
+                saw_a,
+                saw_b,
+                ignore_bare_var,
             );
         }
         ExprKind::If { then_br, else_br, .. } => {
-            check_var_set_rhs_structs(
-                then_br, vname, sa, sb, defs, op_sigs, var_set, env, solver, saw_a, saw_b,
+            check_var_set_rhs_structs_impl(
+                then_br,
+                vname,
+                sa,
+                sb,
+                defs,
+                op_sigs,
+                var_set,
+                env,
+                solver,
+                saw_a,
+                saw_b,
+                ignore_bare_var,
             );
-            check_var_set_rhs_structs(
-                else_br, vname, sa, sb, defs, op_sigs, var_set, env, solver, saw_a, saw_b,
+            check_var_set_rhs_structs_impl(
+                else_br,
+                vname,
+                sa,
+                sb,
+                defs,
+                op_sigs,
+                var_set,
+                env,
+                solver,
+                saw_a,
+                saw_b,
+                ignore_bare_var,
             );
         }
         _ => {}
@@ -10399,6 +10615,7 @@ fn synthesize_tagged_enums_from_clashes(
     env: &mut TypeEnv,
     solver: &Solver,
     inferred_tags: &mut HashSet<String>,
+    feeds: &BTreeMap<String, BTreeSet<String>>,
 ) -> HashSet<String> {
     let mut rec_tags: HashMap<(Vec<String>, String), BTreeSet<String>> = HashMap::new();
     fn walk_rec_lits(e: &Expr, out: &mut HashMap<(Vec<String>, String), BTreeSet<String>>) {
@@ -10566,6 +10783,22 @@ fn synthesize_tagged_enums_from_clashes(
             // Two shapes (or one shape with two tags) are the minimum for an
             // enum to be worth synthesizing.
             if group.len() >= 2 {
+                // A shape left out of the group may stay a plain struct only
+                // if it never feeds the same carrier variable as a group
+                // member. Otherwise the variable would be typed by the enum
+                // while this producer still returns its own struct (a tag
+                // reused by two shapes, or an untagged record that really
+                // lands in the message set). Reject this candidate and let
+                // the structural-sum fallback carry the whole component.
+                let split_carrier = comp.iter().any(|sn| {
+                    !group.contains(sn)
+                        && feeds
+                            .values()
+                            .any(|set| set.contains(sn) && group.iter().any(|g| set.contains(g)))
+                });
+                if split_carrier {
+                    continue;
+                }
                 chosen_tag = Some(cand.to_string());
                 tag_group = group;
                 break;

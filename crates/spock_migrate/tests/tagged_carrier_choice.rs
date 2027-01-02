@@ -64,7 +64,8 @@ fn check_states(code: &str, expected: Option<u64>) {
 
 #[test]
 fn tagged_producers_share_one_carrier_with_an_untagged_helper() {
-    let cfg = "INIT Init\nNEXT Next\nCONSTANTS Nodes = {n1, n2}\nINVARIANT Good\nCHECK_DEADLOCK FALSE\n";
+    let cfg =
+        "INIT Init\nNEXT Next\nCONSTANTS Nodes = {n1, n2}\nINVARIANT Good\nCHECK_DEADLOCK FALSE\n";
     for optimize in [true, false] {
         let out = migrate_check(CARRIER, cfg, optimize);
         let code = &out.code;
@@ -97,7 +98,8 @@ fn tagged_producers_share_one_carrier_with_an_untagged_helper() {
 
 #[test]
 fn a_configured_override_picks_the_tagged_carrier_once() {
-    let cfg = "INIT Init\nNEXT Next\nCONSTANTS Nodes = {n1, n2}\nINVARIANT Good\nCHECK_DEADLOCK FALSE\n";
+    let cfg =
+        "INIT Init\nNEXT Next\nCONSTANTS Nodes = {n1, n2}\nINVARIANT Good\nCHECK_DEADLOCK FALSE\n";
     let out = migrate_check(CARRIER, cfg, true);
     assert!(out.code.contains("Grant {"), "{}", out.code);
     assert!(out.code.contains("Ack {"), "{}", out.code);
@@ -120,10 +122,67 @@ Step == \E n \in Nodes : msgs' = msgs \cup {Fact(n)}
 Next == Step
 Good == \E h \in {Helper} : h.prevLogIndex = 0
 ===="#;
-    let cfg = "INIT Init\nNEXT Next\nCONSTANTS Nodes = {n1, n2}\nINVARIANT Good\nCHECK_DEADLOCK FALSE\n";
+    let cfg =
+        "INIT Init\nNEXT Next\nCONSTANTS Nodes = {n1, n2}\nINVARIANT Good\nCHECK_DEADLOCK FALSE\n";
     for optimize in [true, false] {
         let out = migrate_check(source, cfg, optimize);
         assert!(out.code.contains("struct"), "{}", out.code);
         check_states(&out.code, Some(4));
     }
+}
+
+#[test]
+fn an_untagged_record_that_really_lands_in_the_set_stays_a_sum() {
+    // T1 / UntaggedProducer / UntaggedMember: a message set receives two
+    // tagged shapes and an untagged record. Dropping the untagged shape from
+    // the enum would leave it a plain struct while the state variable is
+    // typed by the enum, so the whole component has to stay a structural sum.
+    let source = r#"---- MODULE UntaggedProducer ----
+EXTENDS Naturals
+CONSTANTS Nodes
+VARIABLES msgs
+Vote(src) == [type |-> "vote", src |-> src]
+App(src, dst) == [type |-> "append", src |-> src, dst |-> dst]
+Probe == [prevLogIndex |-> 0, prevLogTerm |-> 0]
+Init == msgs = {}
+Next == \E n \in Nodes :
+          \/ msgs' = msgs \cup {Vote(n)}
+          \/ msgs' = msgs \cup {App(n, n)}
+          \/ msgs' = msgs \cup {Probe}
+Good == Cardinality(msgs) <= 5
+===="#;
+    let cfg =
+        "INIT Init\nNEXT Next\nCONSTANTS Nodes = {n1, n2}\nINVARIANT Good\nCHECK_DEADLOCK FALSE\n";
+    for optimize in [true, false] {
+        let out = migrate_check(source, cfg, optimize);
+        assert!(out.typecheck_errors.is_empty(), "{:?}\n{}", out.typecheck_errors, out.code);
+        assert!(!out.code.contains("type Msg"), "{}", out.code);
+        check_states(&out.code, Some(32));
+    }
+}
+
+#[test]
+fn a_reused_tag_keeps_the_whole_component_in_a_sum() {
+    // Two shapes share `type = "delta"` with different payloads and a third
+    // has `type = "other"`. Only the two `delta` shapes can join an enum, so
+    // dropping the third would split the carrier; the component stays a sum.
+    let source = r#"---- MODULE TagReuse ----
+EXTENDS Naturals, Sequences
+CONSTANTS Nodes
+VARIABLES msgs
+A(src) == [type |-> "delta", src |-> src, added |-> 1]
+B(src) == [type |-> "delta", src |-> src, removed |-> 2]
+C(src) == [type |-> "other", src |-> src, n |-> 3]
+Init == msgs = {}
+Next == \E n \in Nodes :
+          \/ msgs' = msgs \cup {A(n)}
+          \/ msgs' = msgs \cup {B(n)}
+          \/ msgs' = msgs \cup {C(n)}
+Good == \A m \in msgs : m.type \in {"delta", "other"}
+===="#;
+    let cfg =
+        "INIT Init\nNEXT Next\nCONSTANTS Nodes = {n1, n2}\nINVARIANT Good\nCHECK_DEADLOCK FALSE\n";
+    let out = migrate_check(source, cfg, true);
+    assert!(!out.code.contains("type Msg"), "{}", out.code);
+    assert!(out.typecheck_errors.is_empty(), "{:?}\n{}", out.typecheck_errors, out.code);
 }
