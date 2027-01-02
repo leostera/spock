@@ -6843,6 +6843,10 @@ fn infer_expr(
                 let sname = sd.name.clone();
                 let sfields = sd.fields.clone();
                 for (fk, ft) in &sfields {
+                    let literal_scalar =
+                        fields.iter().find(|(k, _)| k == fk).is_some_and(|(_, v)| {
+                            matches!(v.kind, ExprKind::Int(_) | ExprKind::Str(_))
+                        });
                     if let Some((_, et)) = field_tys.iter().find(|(k, _)| k == fk) {
                         if !solver.string_enums
                             && matches!(ft, Ty::Atom(_))
@@ -6858,7 +6862,20 @@ fn infer_expr(
                             }
                         } else {
                             let before = solver.resolve(ft);
-                            let merged = solver.unify_field(ft, et, env);
+                            let next = solver.resolve_head(et);
+                            // A literal record field that receives both an
+                            // integer literal and a string literal keeps both
+                            // payloads instead of letting the first one win.
+                            let scalar_widened = literal_scalar
+                                && matches!(
+                                    (&before, &next),
+                                    (Ty::Int, Ty::Str) | (Ty::Str, Ty::Int)
+                                );
+                            let merged = if scalar_widened {
+                                find_or_create_sum_type(&Ty::Int, &Ty::Str, "field", env)
+                            } else {
+                                solver.unify_field(ft, et, env)
+                            };
                             // Joining an unconstrained empty literal (`<<>>` or
                             // `{}`) with a concrete sibling produces a fresh
                             // composite type instead of binding a variable in
@@ -6868,12 +6885,13 @@ fn infer_expr(
                             // widen it (`field_join`).
                             let empty_literal = matches!(&before, Ty::Set(e) | Ty::Seq(e)
                                 if matches!(solver.resolve_head(e), Ty::Var(_)));
-                            if empty_literal
-                                && matches!(merged, Ty::Set(_) | Ty::Seq(_))
-                                && let Some(slot) = env
-                                    .structs
-                                    .get_mut(&sname)
-                                    .and_then(|r| r.fields.iter_mut().find(|(n, _)| n == fk))
+                            let widened_scalar = scalar_widened && matches!(merged, Ty::Sum(_));
+                            if let Some(slot) = env
+                                .structs
+                                .get_mut(&sname)
+                                .and_then(|r| r.fields.iter_mut().find(|(n, _)| n == fk))
+                                && (widened_scalar
+                                    || (empty_literal && matches!(merged, Ty::Set(_) | Ty::Seq(_))))
                             {
                                 slot.1 = merged;
                             }
