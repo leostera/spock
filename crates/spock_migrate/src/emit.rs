@@ -10089,11 +10089,11 @@ impl<'a> Emitter<'a> {
                         .collect();
                     // A concrete response can omit a field read only in
                     // another action branch. Preserve the demanded error,
-                    // including construction of the response itself.
-                    if field_tys.is_empty()
-                        && let Some(ty) = expected
-                    {
-                        let absent = missing_field_value(ty);
+                    // including construction of the response itself; without
+                    // a demanded type, still guard the read instead of
+                    // projecting a field the variant does not carry.
+                    if field_tys.is_empty() {
+                        let absent = missing_field_value(expected.unwrap_or(&Ty::Bool));
                         return format!("({{ let _record = {b}; {absent} }})");
                     }
                     let best_fty = field_tys
