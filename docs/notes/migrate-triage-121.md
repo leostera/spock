@@ -226,3 +226,53 @@ self-diff identical, WorkerImpl ok, MoveRange ok, sentinel D0 ok.
 
 Remaining 62 failures: 61 type/migration errors across the classes above (RECORD_FIELD_TYPE is
 now 8 rows after MoveRange), plus the one missing Elastic input.
+
+## RaftBinding error accounting after the tagged-carrier fix (2 January 2027)
+
+`MISSING_STRUCT` (4 RaftBinding rows) was already known to have lost its `there's no type
+Rec3` error. The 25 -> 15 error drop is real, but it is **not** a clean subset: the tagged-enum
+candidate that consumes the message shapes also absorbs the TraceKit event shape, so a new
+error class appears.
+
+Measured on the exact landed tree (`73f69260`, also `6d1786d8`; all four cfgs
+`RaftBinding.cfg`, `RaftBinding5.cfg`, `RaftBindingNoPV.cfg`, `RaftBindingNoPV5.cfg` give the
+same breakdown):
+
+| Error | `d4ea67be` (before `80a7f13f`) | `80a7f13f` / `73f69260` |
+|---|---:|---:|
+| `a Msg has no fields` | 0 | **7 (new class)** |
+| `a Int has no fields` | 4 | 4 |
+| `Rec14 has no method keys` | 0 | 2 |
+| `there's no function _unresolved_tla_expression` | 1 | 1 |
+| param-defaulting diagnostics (`PreGrantFact`, `AckFact`, `SnapReq`, `SnapFacts`) | 4 | 4 |
+| `cannot evaluate unbounded CHOOSE` | 1 | 1 |
+| `Rec16 has no field e/kind/to/term/snap_term/index/first_index` | 12 | 0 |
+| `expected Msg, found Rec4` / `found Rec5` | 4 | 0 |
+| `Rec1 has no field key` / `Rec1 has no field e` | 2 | 0 |
+| `Rec11 has no field e` | 1 | 0 |
+| **Total** | **25** | **15** |
+
+Root cause of the new class: once `80a7f13f` promotes `Rec3/4/5/8/10` into
+`TaggedEnum Msg`, the field-access fallback in `infer_expr` (a `Ty::Var` receiver whose field
+matches exactly one candidate owner across structs *and* tagged enums) binds the TraceKit event
+parameter `ev` to `Msg` for `src` / `lastLogIndex` / `lastLogTerm`. `stream_event(i)` and
+`has(ev, field)` then return/take `Msg` instead of the event shape `Rec16`, orphaning `Rec16`
+and moving the event away from the TraceKit reader contract (see 970's reader work).
+
+Repro:
+
+```
+cd /tmp/infer121/rb            # HashicorpRaft.tla, MCRaft.tla, RaftBinding.tla, TraceKit.tla
+spock migrate RaftBinding.tla RaftBinding.cfg -o /tmp/rb.spock
+# typecheck errors (15): 7x "a Msg has no fields", 4x "a Int has no fields",
+# 2x "Rec14 has no method keys", 1x _unresolved_tla_expression,
+# 4x param-defaulting, 1x "cannot evaluate unbounded CHOOSE"
+grep -n 'fn stream_event\|fn has(' /tmp/rb.spock   # -> Msg (was Rec16 at d4ea67be)
+```
+
+Tracked in a GitHub issue on `leostera/spock`. The carrier fix (`73f69260`) intentionally did
+not change this: it only rejects a partial tagged enum when an excluded shape feeds the same
+carrier variable, and an experimental removal of the tagged-enum half of the field-access
+candidate list restores `Rec16` but raises RaftBinding 15 -> 20 with new `expected Rec13,
+found Rec16` errors. A follow-up fix must not block untagged helpers (only reject a candidate
+when an excluded shape is actually stored into / referenced by the same carrier slot).
