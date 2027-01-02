@@ -2495,7 +2495,7 @@
             "kind": "ok",
             "secs": 113.552
           },
-          "summary": "Async termination detection (248M exact states) in 3.18 s — 19.6× faster than warpspec; every other checker times out.",
+          "summary": "Async termination detection (248M exact states) in 3.18 s — 19.6× faster than warpspec and 36× faster than ttla; manyan, everystate and TLC time out.",
           "specPath": "specs/ewd998.spock",
           "reproduceCmd": "spock check specs/ewd998.spock --gpu --no-cache",
           "telemetry": {
@@ -2649,7 +2649,7 @@
             "kind": "err",
             "label": "timeout >2m"
           },
-          "summary": "561.7M exact states checked in 22.5 s — 3.9× faster than warpspec; TLC, manyan, everystate and Quint all time out.",
+          "summary": "561.7M exact states checked in 22.5 s — 3.9× faster than warpspec; TLC, manyan and everystate time out and Quint errors.",
           "specPath": "specs/lamport_mutex.spock",
           "reproduceCmd": "spock check specs/lamport_mutex.spock --gpu --no-cache",
           "telemetry": {

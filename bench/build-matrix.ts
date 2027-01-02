@@ -664,7 +664,7 @@ const MATRIX_DEF: {
         detail: 'N = 4',
         specPath: 'specs/ewd998.spock',
         reproduceCmd: 'spock check specs/ewd998.spock --gpu --no-cache',
-        summary: 'Async termination detection (248M exact states) in 3.18 s — 19.6× faster than warpspec; every other checker times out.',
+        summary: 'Async termination detection (248M exact states) in 3.18 s — 19.6× faster than warpspec and 36× faster than ttla; manyan, everystate and TLC time out.',
       },
       {
         key: 'key_value_store_k2v2t4',
@@ -682,7 +682,7 @@ const MATRIX_DEF: {
         detail: 'N = 4, C = 5',
         specPath: 'specs/lamport_mutex.spock',
         reproduceCmd: 'spock check specs/lamport_mutex.spock --gpu --no-cache',
-        summary: '561.7M exact states checked in 22.5 s — 3.9× faster than warpspec; TLC, manyan, everystate and Quint all time out.',
+        summary: '561.7M exact states checked in 22.5 s — 3.9× faster than warpspec; TLC, manyan and everystate time out and Quint errors.',
       },
     ],
   },
