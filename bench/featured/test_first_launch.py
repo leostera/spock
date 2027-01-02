@@ -476,8 +476,11 @@ class FirstLaunchTest(unittest.TestCase):
         first.write_text(run.stdout)
         launches = run.root / "launches.jsonl"
         launches.write_text("\n".join(
-            [json.dumps({"meta": {"spock_sha256_16": run.sha[:16]}})]
-            + [json.dumps({"case": case, "ok": True, "distinct": CASES[case]["distinct"],
+            [json.dumps({"meta": {**json.loads(run.stdout.splitlines()[0])["meta"],
+                                  "spock_sha256_16": run.sha[:16]}})]
+            + [json.dumps({"case": case, "ok": True, "rc": 0, "distinct": CASES[case]["distinct"],
+                           "generated": CASES[case]["generated"],
+                           "load_before": 0.5, "load_after": 0.5,
                            "wall_s": 1.0}) for case in CASES for _ in range(3)]))
         out = run.root / "snapshot.json"
         argv = ["cold_cache.py", "--cold", f"linux={launches}", "--warm", f"linux={launches}",
