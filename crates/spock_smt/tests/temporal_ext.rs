@@ -51,6 +51,7 @@ fn prove_opts(solver: Solver) -> ProveOptions {
         dump_smt: false,
         no_cache: true,
         cache_dir: None,
+        ..ProveOptions::default()
     }
 }
 

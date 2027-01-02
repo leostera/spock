@@ -117,6 +117,9 @@ match &report.outcome {
             // unknown.label, unknown.reason (e.g. "timeout", "nonlinear arithmetic incomplete")
         }
     }
+    ProveOutcome::Aborted { reason } => {
+        // whole-proof deadline passed or cancel token cancelled; see AbortReason
+    }
     ProveOutcome::Error { message, span } => { /* encoding or solver error */ }
 }
 ```
@@ -132,15 +135,19 @@ match &report.outcome {
 | `dump_smt` | `false` | Record SMT-LIB2 transcripts on failures/unknowns (also disables the EPR fast path). |
 | `no_cache` | `false` | Skip the on-disk per-VC proof cache. |
 | `cache_dir` | `None` | Override the cache base directory (VCs live under `<dir>/smt`). |
+| `deadline` | `None` | Whole-proof wall-clock deadline. Once it passes, queued obligations stop starting, running solver queries are cut short, and the outcome is `ProveOutcome::Aborted { reason: AbortReason::DeadlineExceeded }`. `None` means no whole-proof limit: `timeout` still bounds each obligation on its own. |
+| `cancel` | `None` | Whole-proof `Option<CancelToken>`; calling `CancelToken::cancel()` on any clone interrupts the proof the same way, with `AbortReason::Cancelled`. |
 
-There is no whole-proof budget or cancellation token in `ProveOptions` today: `timeout`
-applies to each obligation, and `workers` bounds parallelism.
+`timeout` applies to each obligation, `workers` bounds parallelism, and `deadline` /
+`cancel` bound the proof as a whole. Both whole-proof controls are process-local and are
+not serialized with the options. On bare wasm there is no host clock, so a deadline never
+fires there; cancellation still does.
 
 `ProveReport` carries the counts (`obligations`, `proved`, `failed`, `unknown`), every
 `unknowns` entry (kept even when the outcome is `Failed`), `proved_total_maps` (map fields
 proved total on their key type and folded into `TypeOK`), `elapsed`, and `outcome`.
 `ProveOutcome::exit_code()` maps an outcome to the CLI's exit code (0 proved, 10 vacuous,
-12 invariant/inductive failure, 13 step property, 15 unknown, 150 error).
+12 invariant/inductive failure, 13 step property, 15 unknown or aborted, 150 error).
 
 ### Reading a counterexample
 

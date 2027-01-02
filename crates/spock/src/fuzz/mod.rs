@@ -1421,6 +1421,7 @@ fn check_program_differentially(
                 dump_smt: false,
                 no_cache: true,
                 cache_dir: None,
+                ..ProveOptions::default()
             };
             match catch_unwind(AssertUnwindSafe(|| spock_smt::prove(program, &prove_opts))) {
                 Ok(rep) => match rep.outcome {
@@ -1453,7 +1454,9 @@ fn check_program_differentially(
                         summary.prove_checks += 1;
                         trace.record_feature(24, 2);
                     }
-                    ProveOutcome::Unknown { .. } | ProveOutcome::Error { .. } => {
+                    ProveOutcome::Unknown { .. }
+                    | ProveOutcome::Aborted { .. }
+                    | ProveOutcome::Error { .. } => {
                         summary.prove_skipped += 1;
                     }
                 },

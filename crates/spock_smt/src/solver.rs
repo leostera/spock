@@ -178,6 +178,7 @@ struct WatchdogEntry {
     #[cfg_attr(not(unix), allow(dead_code))]
     pid: u32,
     timed_out: Arc<AtomicBool>,
+    cancel: Option<crate::abort::CancelToken>,
 }
 
 struct Watchdog {
@@ -202,9 +203,15 @@ impl Watchdog {
                     loop {
                         let now = Instant::now();
                         let mut next_deadline: Option<Instant> = None;
+                        let mut watches_cancel = false;
                         let mut i = 0;
                         while i < entries.len() {
-                            if entries[i].deadline <= now {
+                            let cancelled = entries[i]
+                                .cancel
+                                .as_ref()
+                                .is_some_and(crate::abort::CancelToken::is_cancelled);
+                            watches_cancel |= entries[i].cancel.is_some();
+                            if cancelled || entries[i].deadline <= now {
                                 let expired = entries.swap_remove(i);
                                 expired.timed_out.store(true, Ordering::SeqCst);
                                 #[cfg(unix)]
@@ -217,15 +224,24 @@ impl Watchdog {
                                 i += 1;
                             }
                         }
-                        entries = match next_deadline {
-                            None => bg.cvar.wait(entries).unwrap_or_else(|e| e.into_inner()),
-                            Some(dl) => {
-                                let wait_for = dl.saturating_duration_since(Instant::now());
-                                bg.cvar
-                                    .wait_timeout(entries, wait_for)
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .0
+                        // A cancellation token has no deadline to wait for: poll it.
+                        const CANCEL_POLL: Duration = Duration::from_millis(20);
+                        let wake = match (next_deadline, watches_cancel) {
+                            (None, false) => None,
+                            (Some(dl), false) => Some(dl.saturating_duration_since(Instant::now())),
+                            (Some(dl), true) => {
+                                let until = dl.saturating_duration_since(Instant::now());
+                                Some(until.min(CANCEL_POLL))
                             }
+                            (None, true) => Some(CANCEL_POLL),
+                        };
+                        entries = match wake {
+                            None => bg.cvar.wait(entries).unwrap_or_else(|e| e.into_inner()),
+                            Some(wait_for) => bg
+                                .cvar
+                                .wait_timeout(entries, wait_for)
+                                .unwrap_or_else(|e| e.into_inner())
+                                .0,
                         };
                     }
                 },
@@ -234,11 +250,17 @@ impl Watchdog {
         })
     }
 
-    fn arm(&self, deadline: Instant, pid: u32, timed_out: Arc<AtomicBool>) -> WatchdogGuard {
+    fn arm(
+        &self,
+        deadline: Instant,
+        pid: u32,
+        timed_out: Arc<AtomicBool>,
+        cancel: Option<crate::abort::CancelToken>,
+    ) -> WatchdogGuard {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         {
             let mut entries = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            entries.push(WatchdogEntry { id, deadline, pid, timed_out });
+            entries.push(WatchdogEntry { id, deadline, pid, timed_out, cancel });
         }
         self.cvar.notify_one();
         WatchdogGuard { id }
@@ -303,6 +325,11 @@ struct ExternalSession {
     stderr: Option<ChildStderr>,
     transcript: Option<String>,
     dirty: bool,
+    /// Whole-proof deadline (issue #123): the watchdog fires at whichever of the per-query
+    /// timeout or this deadline comes first.
+    deadline: Option<Instant>,
+    /// Whole-proof cancellation handle (issue #123), polled by the watchdog.
+    cancel: Option<crate::abort::CancelToken>,
 }
 
 impl Session {
@@ -335,6 +362,36 @@ impl Session {
             }
             SessionBackend::External(e) => e.reset(),
         }
+    }
+
+    /// Sets the whole-proof deadline polled during solver queries.
+    pub(crate) fn set_deadline(&mut self, deadline: Option<Instant>) {
+        match &mut self.backend {
+            SessionBackend::Native(n) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                n.set_deadline(deadline);
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let _ = n;
+                    let _ = deadline;
+                }
+            }
+            SessionBackend::External(e) => e.deadline = deadline,
+        }
+    }
+
+    /// Sets the whole-proof cancellation token polled during solver queries.
+    pub(crate) fn set_cancel(&mut self, cancel: Option<crate::abort::CancelToken>) {
+        match &mut self.backend {
+            SessionBackend::Native(n) => n.set_cancel(cancel),
+            SessionBackend::External(e) => e.cancel = cancel,
+        }
+    }
+
+    /// Applies the whole-proof deadline and cancellation token from `abort` to this session.
+    pub(crate) fn set_abort(&mut self, abort: &crate::abort::AbortState) {
+        self.set_deadline(abort.deadline());
+        self.set_cancel(abort.cancel().cloned());
     }
 
     pub fn send(&mut self, commands: &str) -> Result<(), String> {
@@ -386,6 +443,8 @@ impl ExternalSession {
             stderr,
             transcript: record.then(String::new),
             dirty: false,
+            deadline: None,
+            cancel: None,
         };
         session.configure_options()?;
         Ok(session)
@@ -594,12 +653,7 @@ impl ExternalSession {
     /// internal `:timeout` is killed, cleanly respawned, and reported as `Unknown("timeout")`.
     pub fn check_sat(&mut self) -> Result<CheckSat, String> {
         let timed_out = Arc::new(AtomicBool::new(false));
-        let _guard = (!self.timeout.is_zero()).then(|| {
-            Instant::now()
-                .checked_add(self.timeout)
-                .and_then(|t| t.checked_add(HARD_TIMEOUT_GRACE))
-                .map(|dl| Watchdog::global().arm(dl, self.child.id(), Arc::clone(&timed_out)))
-        });
+        let _guard = self.arm_watchdog(&timed_out);
 
         let send_res = self.send("(check-sat)\n");
         let resp = match send_res {
@@ -659,10 +713,41 @@ impl ExternalSession {
         }
     }
 
+    /// Arms the watchdog for one query: whichever comes first of the per-query timeout plus
+    /// grace, the whole-proof deadline, or cancellation of the whole-proof token.
+    fn arm_watchdog(&self, timed_out: &Arc<AtomicBool>) -> Option<WatchdogGuard> {
+        let per_query = (!self.timeout.is_zero())
+            .then(|| {
+                Instant::now()
+                    .checked_add(self.timeout)
+                    .and_then(|t| t.checked_add(HARD_TIMEOUT_GRACE))
+            })
+            .flatten();
+        let deadline = match (per_query, self.deadline) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        // A cancellation token still needs a watchdog entry to poll it, even with no deadline.
+        let deadline = match deadline {
+            Some(dl) => dl,
+            None if self.cancel.is_some() => {
+                Instant::now().checked_add(Duration::from_secs(365 * 24 * 3600))?
+            }
+            None => return None,
+        };
+        Some(Watchdog::global().arm(
+            deadline,
+            self.child.id(),
+            Arc::clone(timed_out),
+            self.cancel.clone(),
+        ))
+    }
+
     fn read_reason_unknown(&mut self) -> String {
         let timed_out = Arc::new(AtomicBool::new(false));
         let deadline = Instant::now() + Duration::from_secs(2);
-        let _guard = Watchdog::global().arm(deadline, self.child.id(), Arc::clone(&timed_out));
+        let _guard =
+            Watchdog::global().arm(deadline, self.child.id(), Arc::clone(&timed_out), None);
         let ok = self.send("(get-info :reason-unknown)\n").is_ok();
         let info = if ok { self.read_sexp().ok() } else { None };
         drop(_guard);
@@ -694,12 +779,7 @@ impl ExternalSession {
         }
         cmd.push_str("))\n");
         let timed_out = Arc::new(AtomicBool::new(false));
-        let _guard = (!self.timeout.is_zero()).then(|| {
-            Instant::now()
-                .checked_add(self.timeout)
-                .and_then(|t| t.checked_add(HARD_TIMEOUT_GRACE))
-                .map(|dl| Watchdog::global().arm(dl, self.child.id(), Arc::clone(&timed_out)))
-        });
+        let _guard = self.arm_watchdog(&timed_out);
         let send_res = self.send(&cmd);
         let resp = match send_res {
             Ok(()) => self.read_sexp(),

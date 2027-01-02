@@ -10,6 +10,7 @@
 //!   typed live progress (phases, the obligation plan, each obligation's outcome, triage depths)
 //!   to a caller's observer.
 
+mod abort;
 mod cache;
 mod cdcl;
 mod clock;
@@ -26,6 +27,7 @@ mod source;
 mod stack;
 mod symbolic;
 
+pub use abort::{AbortReason, CancelToken};
 pub use decode::DecodedState;
 pub use encode::EncodeError;
 pub use evidence::{CtiReachability, ObligationKind};

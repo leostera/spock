@@ -109,6 +109,9 @@ pub fn for_prove(model: &str, outcome: &ProveOutcome) -> Option<String> {
             let label = unknowns.first().map(|u| u.label.as_str()).unwrap_or("");
             Some(pick(UNKNOWN, &format!("{model}:{label}")))
         }
+        ProveOutcome::Aborted { reason } => {
+            Some(pick(UNKNOWN, &format!("{model}:{reason}")))
+        }
         ProveOutcome::Error { message, .. } => Some(pick(ERROR, &format!("{model}:{message}"))),
     }
 }

@@ -11,6 +11,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
+use crate::abort::CancelToken;
 use crate::cdcl::{Lit, Var};
 use crate::native::proof::{IncrementalRupVerifier, ProofTrace, TheoryLemmaKind};
 
@@ -20,6 +21,9 @@ pub struct ResourceBudget {
     #[cfg(not(target_arch = "wasm32"))]
     pub deadline: Option<Instant>,
     pub max_steps: Option<u64>,
+    /// Whole-proof cancellation handle: an exhausted budget reports `Unknown("timeout")`, and
+    /// the prover maps that to its typed abort outcome when the token is cancelled.
+    pub cancel: Option<CancelToken>,
 }
 
 impl ResourceBudget {
@@ -28,6 +32,9 @@ impl ResourceBudget {
         if let Some(limit) = self.max_steps
             && steps >= limit
         {
+            return true;
+        }
+        if self.cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
             return true;
         }
         #[cfg(not(target_arch = "wasm32"))]

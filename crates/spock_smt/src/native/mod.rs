@@ -47,6 +47,11 @@ pub struct NativeSession {
     last_model: Option<Model>,
     timeout: Duration,
     max_steps: Option<u64>,
+    /// Whole-proof deadline (issue #123); the per-query budget ends at whichever comes first.
+    #[cfg(not(target_arch = "wasm32"))]
+    deadline: Option<Instant>,
+    /// Whole-proof cancellation handle (issue #123).
+    cancel: Option<crate::abort::CancelToken>,
     transcript: Option<String>,
 }
 
@@ -60,8 +65,22 @@ impl NativeSession {
             last_model: None,
             timeout,
             max_steps: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            deadline: None,
+            cancel: None,
             transcript: record.then(String::new),
         }
+    }
+
+    /// Sets the whole-proof deadline polled by every `check_sat`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_deadline(&mut self, deadline: Option<Instant>) {
+        self.deadline = deadline;
+    }
+
+    /// Sets the whole-proof cancellation token polled by every `check_sat`.
+    pub fn set_cancel(&mut self, cancel: Option<crate::abort::CancelToken>) {
+        self.cancel = cancel;
     }
 
     pub fn set_max_steps(&mut self, max_steps: Option<u64>) {
@@ -139,10 +158,17 @@ impl NativeSession {
         }
         let budget = ResourceBudget {
             #[cfg(not(target_arch = "wasm32"))]
-            deadline: (!self.timeout.is_zero())
-                .then(|| Instant::now().checked_add(self.timeout))
-                .flatten(),
+            deadline: {
+                let per_query = (!self.timeout.is_zero())
+                    .then(|| Instant::now().checked_add(self.timeout))
+                    .flatten();
+                match (per_query, self.deadline) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
+            },
             max_steps: self.max_steps,
+            cancel: self.cancel.clone(),
         };
         match self.engine.check_sat(&self.assertions, &self.assertion_scopes, budget) {
             NativeSolveResult::Sat(model) => {

@@ -6,13 +6,17 @@
 //! response into a concrete two-state counterexample to induction (CTI).
 
 use crate::source::Source;
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use spock_ir::{ActionId, Program, Span};
 
 use crate::{
+    abort::{AbortReason, AbortState, CancelToken},
     cache::VcCache,
     clock::Started,
     decode::{DecodedState, decode_state_with_card},
@@ -45,6 +49,19 @@ pub struct ProveOptions {
     pub no_cache: bool,
     /// Override the base cache directory (`--cache-dir`; VCs live under `<dir>/smt`).
     pub cache_dir: Option<PathBuf>,
+    /// Whole-proof wall-clock deadline. Once it passes, queued obligations stop starting,
+    /// running solver queries are cut short, and the outcome is [`ProveOutcome::Aborted`] with
+    /// [`AbortReason::DeadlineExceeded`]. `None` means no whole-proof limit: [`Self::timeout`]
+    /// still bounds each obligation on its own.
+    ///
+    /// Not serialized: a deadline is a process-local instant, so a deserialized `ProveOptions`
+    /// has no deadline.
+    #[serde(skip)]
+    pub deadline: Option<Instant>,
+    /// Whole-proof cancellation handle. Cancelling any clone of this token stops the proof the
+    /// same way, with [`AbortReason::Cancelled`]. `None` means the proof cannot be cancelled.
+    #[serde(skip)]
+    pub cancel: Option<CancelToken>,
 }
 
 impl Default for ProveOptions {
@@ -57,6 +74,8 @@ impl Default for ProveOptions {
             dump_smt: false,
             no_cache: false,
             cache_dir: None,
+            deadline: None,
+            cancel: None,
         }
     }
 }
@@ -106,13 +125,17 @@ pub enum ProveOutcome {
     Failed { failures: Vec<Failure> },
     /// No obligation failed, but one or more returned `unknown` or timed out.
     Unknown { unknowns: Vec<UnknownObligation> },
+    /// The proof stopped early because the whole-proof [`ProveOptions::deadline`] passed or the
+    /// [`ProveOptions::cancel`] token was cancelled. The report's counts cover the obligations
+    /// that finished; queued obligations that never started are not counted as unknown.
+    Aborted { reason: AbortReason },
     /// Encoding or solver error.
     Error { message: String, span: Option<Span> },
 }
 
 impl ProveOutcome {
     /// Exit code matching RFD0009 (0 proved, 10 vacuous proof, 12 invariant or
-    /// inductive step failed, 13 step property failed, 15 unknown, 150 error).
+    /// inductive step failed, 13 step property failed, 15 unknown or aborted, 150 error).
     pub fn exit_code(&self) -> i32 {
         match self {
             ProveOutcome::Proved => 0,
@@ -132,7 +155,7 @@ impl ProveOutcome {
                     12
                 }
             }
-            ProveOutcome::Unknown { .. } => 15,
+            ProveOutcome::Unknown { .. } | ProveOutcome::Aborted { .. } => 15,
             ProveOutcome::Error { .. } => 150,
         }
     }
@@ -158,6 +181,7 @@ enum VcResult {
     Proved(ProofSource),
     Failed(Failure),
     Unknown(UnknownObligation),
+    Aborted(AbortReason),
     Error(String),
 }
 
@@ -168,6 +192,7 @@ impl VcResult {
             VcResult::Proved(source) => ObligationOutcome::Proved(*source),
             VcResult::Failed(_) => ObligationOutcome::Failed,
             VcResult::Unknown(u) => ObligationOutcome::Unknown { reason: u.reason.clone() },
+            VcResult::Aborted(reason) => ObligationOutcome::Aborted { reason: *reason },
             VcResult::Error(message) => ObligationOutcome::Error { message: message.clone() },
         }
     }
@@ -211,15 +236,16 @@ pub fn prove_with_progress(
 ) -> ProveReport {
     crate::stack::on_big_stack(|| {
         let progress = ProveProgress::new(observer);
+        let abort = AbortState::new(options.deadline, options.cancel.clone());
         // Contracts are observable even on unused functions. Field projection
         // and EPR only consider what the model reaches, so build the VCs on
         // the original program before either optimization can drop a check.
         if program.has_contracts() {
-            return prove_smt_body(program, options, &progress, Started::now());
+            return prove_smt_body(program, options, &progress, Started::now(), &abort);
         }
         let flat = spock_ir::sroa::flatten_opaque_fields(program);
         let active = flat.as_ref().map_or(program, |f| &f.program);
-        let mut report = prove_here(active, options, &progress);
+        let mut report = prove_here(active, options, &progress, &abort);
         if let Some(f) = &flat
             && let ProveOutcome::Failed { failures } = &mut report.outcome
         {
@@ -237,8 +263,16 @@ pub fn prove_with_progress(
 }
 
 /// [`prove_with_progress`], on this thread's stack.
-fn prove_here(program: &Program, options: &ProveOptions, progress: &ProveProgress) -> ProveReport {
+fn prove_here(
+    program: &Program,
+    options: &ProveOptions,
+    progress: &ProveProgress,
+    abort: &AbortState,
+) -> ProveReport {
     let started = Started::now();
+    if let Some(reason) = abort.reason() {
+        return aborted_report(0, 0, Vec::new(), started, reason);
+    }
 
     // 0. Fast path: pure-Rust in-process EPR + CDCL + RUP prover (microseconds, zero external
     //    solver). Falls back seamlessly to SMT-LIB2 for out-of-fragment specs or CTI decoding.
@@ -255,6 +289,9 @@ fn prove_here(program: &Program, options: &ProveOptions, progress: &ProveProgres
         // before concluding that there is nothing to prove.
         && (obligations > 0 || coi_for_epr.is_none())
     {
+        if let Some(reason) = abort.reason() {
+            return aborted_report(obligations, 0, proved_total_maps, started, reason);
+        }
         progress.epr_proved(obligations);
         return ProveReport {
             obligations,
@@ -274,13 +311,36 @@ fn prove_here(program: &Program, options: &ProveOptions, progress: &ProveProgres
     //       Unknown, fall through to the unprojected program so decoded traces show all fields.
     if let Some(coi) = &coi_for_epr {
         let silent = ProveProgress::new(&Silent);
-        let projected_report = prove_smt_body(&coi.program, options, &silent, started);
+        let projected_report = prove_smt_body(&coi.program, options, &silent, started, abort);
         if projected_report.obligations > 0 && projected_report.outcome == ProveOutcome::Proved {
+            return projected_report;
+        }
+        if matches!(projected_report.outcome, ProveOutcome::Aborted { .. }) {
             return projected_report;
         }
     }
 
-    prove_smt_body(program, options, progress, started)
+    prove_smt_body(program, options, progress, started, abort)
+}
+
+/// The report of a proof stopped by its whole-proof deadline or cancellation token.
+fn aborted_report(
+    obligations: usize,
+    proved: usize,
+    proved_total_maps: Vec<String>,
+    started: Started,
+    reason: AbortReason,
+) -> ProveReport {
+    ProveReport {
+        obligations,
+        proved,
+        failed: 0,
+        unknown: 0,
+        unknowns: Vec::new(),
+        proved_total_maps,
+        elapsed: started.elapsed(),
+        outcome: ProveOutcome::Aborted { reason },
+    }
 }
 
 fn prove_smt_body(
@@ -288,7 +348,11 @@ fn prove_smt_body(
     options: &ProveOptions,
     progress: &ProveProgress,
     started: Started,
+    abort: &AbortState,
 ) -> ProveReport {
+    if let Some(reason) = abort.reason() {
+        return aborted_report(0, 0, Vec::new(), started, reason);
+    }
     progress.phase(ProvePhase::Encoding);
     let enc = match encode_for_mode(program, options.solver, EncodeMode::Prove) {
         Ok(enc) => enc,
@@ -311,9 +375,14 @@ fn prove_smt_body(
     if !enc.const_checks.is_empty() {
         progress.phase(ProvePhase::ConstantChecks);
         match Session::start(options.solver, options.timeout, options.dump_smt) {
-            Ok(mut session) => match check_const_checks(&enc, options.solver, &mut session) {
+            Ok(mut session) => {
+                session.set_abort(abort);
+                match check_const_checks(&enc, options.solver, &mut session) {
                 Ok(ConstCheckResult::AllOk) => {}
                 Ok(ConstCheckResult::Failed { message, span, contract }) => {
+                    if let Some(reason) = abort.reason() {
+                        return aborted_report(0, 0, Vec::new(), started, reason);
+                    }
                     if let Some(contract) = contract {
                         return ProveReport {
                             obligations: 1,
@@ -348,6 +417,9 @@ fn prove_smt_body(
                     };
                 }
                 Ok(ConstCheckResult::Unknown { name, reason }) => {
+                    if let Some(abort_reason) = abort.reason() {
+                        return aborted_report(0, 0, Vec::new(), started, abort_reason);
+                    }
                     let u = UnknownObligation {
                         kind: ObligationKind::WellDefined,
                         label: format!("constant `{name}` check"),
@@ -366,6 +438,9 @@ fn prove_smt_body(
                     };
                 }
                 Err(message) => {
+                    if let Some(reason) = abort.reason() {
+                        return aborted_report(0, 0, Vec::new(), started, reason);
+                    }
                     return ProveReport {
                         obligations: 0,
                         proved: 0,
@@ -377,8 +452,12 @@ fn prove_smt_body(
                         outcome: ProveOutcome::Error { message, span: None },
                     };
                 }
-            },
+                }
+            }
             Err(message) => {
+                if let Some(reason) = abort.reason() {
+                    return aborted_report(0, 0, Vec::new(), started, reason);
+                }
                 return ProveReport {
                     obligations: 0,
                     proved: 0,
@@ -396,8 +475,12 @@ fn prove_smt_body(
     // 1. Optional vacuity check on assumptions.
     if options.check_vacuity && !enc.assumptions.is_empty() {
         progress.phase(ProvePhase::Vacuity);
-        match check_assumptions_sat(&enc, options) {
-            Ok(CheckSat::Sat) => {}
+        match check_assumptions_sat(&enc, options, abort) {
+            Ok(CheckSat::Sat) => {
+                if let Some(reason) = abort.reason() {
+                    return aborted_report(0, 0, Vec::new(), started, reason);
+                }
+            }
             Ok(CheckSat::Unsat) => {
                 return ProveReport {
                     obligations: 1,
@@ -421,6 +504,9 @@ fn prove_smt_body(
                 };
             }
             Ok(CheckSat::Unknown(reason)) => {
+                if let Some(abort_reason) = abort.reason() {
+                    return aborted_report(0, 0, Vec::new(), started, abort_reason);
+                }
                 let u = UnknownObligation {
                     kind: ObligationKind::Vacuity,
                     label: "assumptions satisfiability check".to_owned(),
@@ -439,6 +525,9 @@ fn prove_smt_body(
                 };
             }
             Err(message) => {
+                if let Some(reason) = abort.reason() {
+                    return aborted_report(0, 0, Vec::new(), started, reason);
+                }
                 return ProveReport {
                     obligations: 0,
                     proved: 0,
@@ -474,10 +563,13 @@ fn prove_smt_body(
         progress.phase(ProvePhase::TotalMaps);
     }
     let (proved_dom_fns, proved_total_maps) =
-        match prove_total_maps(&enc, &assumptions, vc_cache.as_ref(), options) {
+        match prove_total_maps(&enc, &assumptions, vc_cache.as_ref(), options, abort) {
             Ok(res) => res,
             Err(message) => {
                 commit_cache(vc_cache.as_ref(), progress);
+                if let Some(reason) = abort.reason() {
+                    return aborted_report(0, 0, Vec::new(), started, reason);
+                }
                 return ProveReport {
                     obligations: 0,
                     proved: 0,
@@ -492,11 +584,15 @@ fn prove_smt_body(
         };
 
     // 2.5. Pre-check environment initial satisfiability for safety `guarantees` properties.
-    let guarantees_statuses = match check_guarantees_env_statuses(&enc, &assumptions, options) {
-        Ok(st) => st,
-        Err(message) => {
-            commit_cache(vc_cache.as_ref(), progress);
-            return ProveReport {
+    let guarantees_statuses =
+        match check_guarantees_env_statuses(&enc, &assumptions, options, abort) {
+            Ok(st) => st,
+            Err(message) => {
+                commit_cache(vc_cache.as_ref(), progress);
+                if let Some(reason) = abort.reason() {
+                    return aborted_report(0, 0, Vec::new(), started, reason);
+                }
+                return ProveReport {
                 obligations: 0,
                 proved: 0,
                 failed: 0,
@@ -508,6 +604,10 @@ fn prove_smt_body(
             };
         }
     };
+    if let Some(reason) = abort.reason() {
+        commit_cache(vc_cache.as_ref(), progress);
+        return aborted_report(0, 0, Vec::new(), started, reason);
+    }
     let mut pre_unknowns = Vec::new();
     for (g, st) in enc.guarantees_props.iter().zip(&guarantees_statuses) {
         if let GuaranteesEnvStatus::Unknown(reason) = st {
@@ -541,68 +641,96 @@ fn prove_smt_body(
     progress.planned(ObligationPlan { statically_proved, queued });
 
     // 4. Execute remaining obligations in parallel.
-    let mut results =
-        match solve_tasks(&enc, &assumptions, vc_cache.as_ref(), &tasks, options, progress) {
-            Ok(results) => results,
-            Err(message) => {
-                return ProveReport {
-                    obligations: total,
-                    proved: statically_proved,
-                    failed: 0,
-                    unknown: pre_unknowns.len(),
-                    unknowns: pre_unknowns,
-                    proved_total_maps,
-                    elapsed: started.elapsed(),
-                    outcome: ProveOutcome::Error { message, span: None },
-                };
-            }
-        };
+    let mut results = match solve_tasks(
+        &enc,
+        &assumptions,
+        vc_cache.as_ref(),
+        &tasks,
+        options,
+        progress,
+        abort,
+    ) {
+        Ok(results) => results,
+        Err(message) => {
+            return ProveReport {
+                obligations: total,
+                proved: statically_proved,
+                failed: 0,
+                unknown: pre_unknowns.len(),
+                unknowns: pre_unknowns,
+                proved_total_maps,
+                elapsed: started.elapsed(),
+                outcome: ProveOutcome::Error { message, span: None },
+            };
+        }
+    };
 
     // Existence is a separate query. The universal postcondition by
-    // itself would be trivially true over an empty argument domain.
-    if !contract_witnesses.is_empty() {
-        // Reuse the process across independent queries (one reset per
-        // function), especially for projects with many refined types.
-        let mut session = Session::start(options.solver, options.timeout, options.dump_smt);
-        for (fid, contract) in contract_witnesses {
-            let mut query = contract_prefix(contract);
-            writeln!(query, "(assert {})", contract.smt);
-            let label = format!("{} admits arguments satisfying its preconditions", contract.name);
+    // itself would be trivially true over an empty argument domain. A proof
+    // aborted while the planned obligations ran never starts these.
+    if abort.reason().is_none() {
+        if !contract_witnesses.is_empty() {
+            // Reuse the process across independent queries (one reset per
+            // function), especially for projects with many refined types.
+            let mut session = Session::start(options.solver, options.timeout, options.dump_smt);
+            if let Ok(s) = session.as_mut() {
+                s.set_abort(abort);
+            }
+            for (fid, contract) in contract_witnesses {
+                if abort.reason().is_some() {
+                    break;
+                }
+                let mut query = contract_prefix(contract);
+                writeln!(query, "(assert {})", contract.smt);
+                let label =
+                    format!("{} admits arguments satisfying its preconditions", contract.name);
+                let scope = progress.start(
+                    ObligationId::new(results.len()),
+                    ObligationKind::Vacuity,
+                    &label,
+                );
+                let sat = session
+                    .as_mut()
+                    .map_err(|e| e.clone())
+                    .and_then(|s| check_witness(s, &enc, &assumptions, &query));
+                let result = abort_if_requested(
+                    abort,
+                    witness_result(
+                        sat,
+                        &label,
+                        Some((&contract.name, enc.program.fns[fid.index()].span)),
+                    ),
+                );
+                scope.finish(result.progress_outcome());
+                results.push(result);
+            }
+        }
+        if witness && abort.reason().is_none() {
+            // Report this separately and after ordinary VCs so a disabled branch
+            // never hides an earlier well-definedness failure.
+            let label = "initial state satisfiability under the model assumptions";
             let scope =
-                progress.start(ObligationId::new(results.len()), ObligationKind::Vacuity, &label);
-            let sat = session
-                .as_mut()
-                .map_err(|e| e.clone())
-                .and_then(|s| check_witness(s, &enc, &assumptions, &query));
-            let result = witness_result(
-                sat,
-                &label,
-                Some((&contract.name, enc.program.fns[fid.index()].span)),
+                progress.start(ObligationId::new(results.len()), ObligationKind::Vacuity, label);
+            let result = abort_if_requested(
+                abort,
+                witness_result(check_init_sat(&enc, &assumptions, options, abort), label, None),
             );
             scope.finish(result.progress_outcome());
             results.push(result);
         }
-    }
-    if witness {
-        // Report this separately and after ordinary VCs so a disabled branch
-        // never hides an earlier well-definedness failure.
-        let label = "initial state satisfiability under the model assumptions";
-        let scope =
-            progress.start(ObligationId::new(results.len()), ObligationKind::Vacuity, label);
-        let result = witness_result(check_init_sat(&enc, &assumptions, options), label, None);
-        scope.finish(result.progress_outcome());
-        results.push(result);
     }
     commit_cache(vc_cache.as_ref(), progress);
 
     let mut proved = statically_proved;
     let mut failures = Vec::new();
     let mut unknowns = pre_unknowns;
+    let mut aborted: Option<AbortReason> = None;
     for res in results {
         match res {
             VcResult::Proved(_) => proved += 1,
             VcResult::Failed(f) => failures.push(f),
             VcResult::Unknown(u) => unknowns.push(u),
+            VcResult::Aborted(reason) => aborted = aborted.or(Some(reason)),
             VcResult::Error(message) => {
                 return ProveReport {
                     obligations: total,
@@ -622,6 +750,8 @@ fn prove_smt_body(
     let unknown = unknowns.len();
     let outcome = if !failures.is_empty() {
         ProveOutcome::Failed { failures }
+    } else if let Some(reason) = aborted {
+        ProveOutcome::Aborted { reason }
     } else if !unknowns.is_empty() {
         ProveOutcome::Unknown { unknowns: unknowns.clone() }
     } else {
@@ -644,6 +774,24 @@ fn prove_smt_body(
 /// (non-incremental `(reset)` per VC) and answering unchanged proved VCs from the BLAKE3 cache
 /// without spawning a solver. Results are in plan order; `Err` means the worker pool could not
 /// start.
+/// Reclassifies a `VcResult` as [`VcResult::Aborted`] when the whole proof was aborted while
+/// this obligation ran: a `Unknown("timeout")` caused by the whole-proof deadline or
+/// cancellation is a typed abort, not an inconclusive obligation.
+fn abort_if_requested(abort: &AbortState, result: VcResult) -> VcResult {
+    let Some(reason) = abort.reason() else {
+        return result;
+    };
+    match &result {
+        // The native solver and the external watchdog both report an interrupted query as a
+        // timeout; a query cut short by the whole-proof budget is a typed abort instead.
+        VcResult::Unknown(u) if u.reason == "timeout" || u.reason == reason.to_string() => {
+            VcResult::Aborted(reason)
+        }
+        VcResult::Error(_) => VcResult::Aborted(reason),
+        _ => result,
+    }
+}
+
 fn solve_tasks(
     enc: &Encoded<'_>,
     assumptions: &str,
@@ -651,13 +799,16 @@ fn solve_tasks(
     tasks: &[VcTask],
     options: &ProveOptions,
     progress: &ProveProgress,
+    abort: &AbortState,
 ) -> Result<Vec<VcResult>, String> {
     let solve = |slot: &mut Option<Session>, (index, task): (usize, &VcTask)| {
         let scope = progress.start(ObligationId::new(index), task.kind, &task.label);
-        let res = if options.dump_smt {
-            run_task_fresh(enc, assumptions, task, options, &scope)
+        let res = if let Some(reason) = abort.reason() {
+            VcResult::Aborted(reason)
+        } else if options.dump_smt {
+            run_task_fresh(enc, assumptions, task, options, &scope, abort)
         } else {
-            run_task_pooled(enc, assumptions, vc_cache, slot, task, options, &scope)
+            run_task_pooled(enc, assumptions, vc_cache, slot, task, options, &scope, abort)
         };
         scope.finish(res.progress_outcome());
         res
@@ -701,8 +852,13 @@ fn assumptions_smt(enc: &Encoded<'_>) -> String {
     out.into_string()
 }
 
-fn check_assumptions_sat(enc: &Encoded<'_>, options: &ProveOptions) -> Result<CheckSat, String> {
+fn check_assumptions_sat(
+    enc: &Encoded<'_>,
+    options: &ProveOptions,
+    abort: &AbortState,
+) -> Result<CheckSat, String> {
     let mut session = Session::start(options.solver, options.timeout, options.dump_smt)?;
+    session.set_abort(abort);
     let res = session
         .send(&enc.preamble)
         .and_then(|()| session.send(&assumptions_smt(enc)))
@@ -770,10 +926,15 @@ fn check_init_sat(
     enc: &Encoded<'_>,
     assumptions: &str,
     options: &ProveOptions,
+    abort: &AbortState,
 ) -> Result<CheckSat, String> {
     let mut session = Session::start(options.solver, options.timeout, options.dump_smt)?;
+    session.set_abort(abort);
     let mut result = CheckSat::Unsat;
     for branch in &enc.init_branches {
+        if let Some(reason) = abort.reason() {
+            return Ok(CheckSat::Unknown(reason.to_string()));
+        }
         if branch.guard == "false" {
             continue;
         }
@@ -792,6 +953,7 @@ fn prove_total_maps(
     assumptions: &str,
     cache: Option<&VcCache>,
     options: &ProveOptions,
+    abort: &AbortState,
 ) -> Result<(Vec<String>, Vec<String>), String> {
     if enc.total_map_candidates.is_empty() {
         return Ok((Vec::new(), Vec::new()));
@@ -823,6 +985,9 @@ fn prove_total_maps(
     let mut session: Option<Session> = None;
 
     let mut check_unsat = |q: &str| -> Result<bool, String> {
+        if abort.reason().is_some() {
+            return Ok(false);
+        }
         let key = cache.map(|c| c.key(q));
         if let (Some(c), Some(k)) = (cache, key)
             && c.is_proved(k)
@@ -830,7 +995,9 @@ fn prove_total_maps(
             return Ok(true);
         }
         if session.is_none() {
-            session = Some(Session::start(options.solver, tot_timeout, options.dump_smt)?);
+            let mut s = Session::start(options.solver, tot_timeout, options.dump_smt)?;
+            s.set_abort(abort);
+            session = Some(s);
         }
         let s = session.as_mut().expect("session initialized");
         s.reset()?;
@@ -854,9 +1021,15 @@ fn prove_total_maps(
     };
 
     loop {
+        if abort.reason().is_some() {
+            break;
+        }
         let mut keep = Vec::with_capacity(active.len());
         let mut dropped = false;
         for (field_idx, fn_name, field_name) in &active {
+            if abort.reason().is_some() {
+                break;
+            }
             // 1. Check `Init => fn_name(s_next)` for every init branch.
             let mut ok = true;
             for b in &enc.init_branches {
@@ -1945,6 +2118,7 @@ fn build_tasks(
     (tasks, statically_proved)
 }
 
+#[derive(Clone)]
 enum GuaranteesEnvStatus {
     Vacuous,
     Satisfiable { env_init_reachable: bool },
@@ -1955,14 +2129,23 @@ fn check_guarantees_env_statuses(
     enc: &Encoded<'_>,
     assumptions: &str,
     options: &ProveOptions,
+    abort: &AbortState,
 ) -> Result<Vec<GuaranteesEnvStatus>, String> {
     if enc.guarantees_props.is_empty() {
         return Ok(Vec::new());
     }
     let state_ty = enc.state_ty.index();
     let mut session = Session::start(options.solver, options.timeout, options.dump_smt)?;
+    session.set_abort(abort);
     let mut out = Vec::with_capacity(enc.guarantees_props.len());
     for g in &enc.guarantees_props {
+        if let Some(reason) = abort.reason() {
+            out.resize(
+                enc.guarantees_props.len(),
+                GuaranteesEnvStatus::Unknown(reason.to_string()),
+            );
+            break;
+        }
         let mut q = Source::default();
         writeln!(q, "(declare-const s_cur {})", enc.state_sort);
         if enc.state_typeok {
@@ -2955,12 +3138,17 @@ fn run_task_fresh(
     task: &VcTask,
     options: &ProveOptions,
     scope: &ObligationScope,
+    abort: &AbortState,
 ) -> VcResult {
     let mut session = match Session::start(options.solver, options.timeout, options.dump_smt) {
         Ok(s) => s,
         Err(e) => return VcResult::Error(e),
     };
+    session.set_abort(abort);
     for fast_body in &task.fast_bodies {
+        if let Some(reason) = abort.reason() {
+            return VcResult::Aborted(reason);
+        }
         let sat = session
             .send(&enc.preamble)
             .and_then(|()| session.send(assumptions))
@@ -2976,7 +3164,11 @@ fn run_task_fresh(
                 Ok(s) => s,
                 Err(e) => return VcResult::Error(e),
             };
+            session.set_abort(abort);
         }
+    }
+    if let Some(reason) = abort.reason() {
+        return VcResult::Aborted(reason);
     }
     let sat = session
         .send(&enc.preamble)
@@ -2991,9 +3183,10 @@ fn run_task_fresh(
         sat,
         task.has_pre || task.has_post,
     );
-    finish_task(enc, &mut session, task, sat, scope)
+    abort_if_requested(abort, finish_task(enc, &mut session, task, sat, scope))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_task_pooled(
     enc: &Encoded<'_>,
     assumptions: &str,
@@ -3002,6 +3195,7 @@ fn run_task_pooled(
     task: &VcTask,
     options: &ProveOptions,
     scope: &ObligationScope,
+    abort: &AbortState,
 ) -> VcResult {
     let fast_keys: Vec<_> =
         cache.map(|c| task.fast_bodies.iter().map(|fb| c.key(fb)).collect()).unwrap_or_default();
@@ -3019,6 +3213,7 @@ fn run_task_pooled(
     if slot.is_none() {
         match Session::start(options.solver, options.timeout, false) {
             Ok(mut s) => {
+                s.set_abort(abort);
                 if use_native_push_pop
                     && let Err(e) = s.send(&enc.preamble).and_then(|()| s.send(assumptions))
                 {
@@ -3031,6 +3226,9 @@ fn run_task_pooled(
     }
     let session = slot.as_mut().expect("session initialized");
     for (i, fast_body) in task.fast_bodies.iter().enumerate() {
+        if let Some(reason) = abort.reason() {
+            return VcResult::Aborted(reason);
+        }
         let fast_query = if use_native_push_pop {
             let res = session
                 .send("(push 1)\n")
@@ -3055,6 +3253,9 @@ fn run_task_pooled(
             return VcResult::Proved(ProofSource::Solver);
         }
     }
+    if let Some(reason) = abort.reason() {
+        return VcResult::Aborted(reason);
+    }
     let query = if use_native_push_pop {
         session
             .send("(push 1)\n")
@@ -3076,7 +3277,7 @@ fn run_task_pooled(
         query,
         task.has_pre || task.has_post,
     );
-    let res = finish_task(enc, session, task, query, scope);
+    let res = abort_if_requested(abort, finish_task(enc, session, task, query, scope));
     if use_native_push_pop && session.send("(pop 1)\n").is_err() {
         *slot = None;
     }
@@ -3086,7 +3287,7 @@ fn run_task_pooled(
         c.record_proved(k);
     }
     // Drop the worker on solver error so the next task on this thread gets a fresh process.
-    if matches!(res, VcResult::Error(_)) {
+    if matches!(res, VcResult::Error(_)) || matches!(res, VcResult::Aborted(_)) {
         *slot = None;
     }
     res
@@ -3511,8 +3712,17 @@ model m { init = State::init; next = State::step; deadlock = false; invariants =
         let events = std::sync::Mutex::new(Vec::new());
         let observer = |event| events.lock().expect("recorder lock").push(event);
         let progress = ProveProgress::new(&observer);
-        let results =
-            solve_tasks(&enc, &assumptions, None, &tasks, &options, &progress).expect("a pool");
+        let abort = AbortState::default();
+        let results = solve_tasks(
+            &enc,
+            &assumptions,
+            None,
+            &tasks,
+            &options,
+            &progress,
+            &abort,
+        )
+        .expect("a pool");
         let events = events.into_inner().expect("recorder lock");
 
         assert!(matches!(&results[0], VcResult::Error(m) if m.contains("undeclared_constant")));

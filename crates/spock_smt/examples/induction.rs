@@ -110,6 +110,7 @@ fn main() {
                 ProveOutcome::Unknown { unknowns } => {
                     format!("Unknown for {} obligation(s)", unknowns.len())
                 }
+                ProveOutcome::Aborted { reason } => format!("Aborted: {reason}"),
                 ProveOutcome::Error { message, .. } => format!("Error: {message}"),
             },
             report.obligations,
@@ -135,6 +136,7 @@ fn main() {
                     println!("  {}: {}", unknown.label, unknown.reason);
                 }
             }
+            ProveOutcome::Aborted { .. } => {}
             ProveOutcome::Error { .. } => {}
         }
     }

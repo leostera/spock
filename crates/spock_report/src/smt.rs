@@ -212,6 +212,9 @@ pub fn prove_with_triage(
             let list = if report.unknowns.is_empty() { unknowns } else { &report.unknowns };
             write_unknowns(&mut out, list);
         }
+        ProveOutcome::Aborted { reason } => {
+            out += &sources.error(format!("proof aborted: {reason}"), None);
+        }
         ProveOutcome::Error { message, span } => {
             out += &sources.error(message.clone(), *span);
         }
@@ -248,6 +251,13 @@ pub fn prove_with_triage(
                 out,
                 "{model}: unknown ({}/{} proved, {} unknown in {elapsed})",
                 report.proved, report.obligations, report.unknown
+            );
+        }
+        ProveOutcome::Aborted { reason } => {
+            let _ = writeln!(
+                out,
+                "{model}: aborted ({reason}; {}/{} proved in {elapsed})",
+                report.proved, report.obligations
             );
         }
         ProveOutcome::Error { .. } => {

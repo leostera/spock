@@ -755,6 +755,7 @@ enum ProveKind<'a> {
     Proved,
     Failed,
     Unknown,
+    Aborted { reason: spock_smt::AbortReason },
     Error { message: &'a str, location: Option<Location> },
 }
 
@@ -946,6 +947,7 @@ pub fn prove_report_assessed(
             }
             ProveKind::Unknown
         }
+        ProveOutcome::Aborted { reason } => ProveKind::Aborted { reason: *reason },
         ProveOutcome::Error { message, .. } => ProveKind::Error { message, location },
     };
     to_string(&ProveJson {

@@ -1130,6 +1130,9 @@ impl EngineState {
                     .unwrap_or_else(|| "unknown".into());
                 ("unknown".to_owned(), false, format!("unknown: {first}"))
             }
+            ProveOutcome::Aborted { reason } => {
+                ("aborted".to_owned(), false, format!("aborted: {reason}"))
+            }
             ProveOutcome::Error { message, .. } => ("error".to_owned(), false, message.clone()),
         };
         if !proved {

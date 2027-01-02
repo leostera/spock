@@ -441,6 +441,7 @@ pub fn prove_report(source: &str, options: &ProveOptions) -> String {
         dump_smt: false,
         no_cache: true,
         cache_dir: None,
+        ..spock_smt::ProveOptions::default()
     };
     let started = clock::Started::now();
     let mut report = spock_smt::prove(&program, &smt);

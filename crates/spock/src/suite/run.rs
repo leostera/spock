@@ -75,6 +75,7 @@ impl ProofSettings {
             dump_smt: self.dump_smt,
             no_cache: !cache.enabled,
             cache_dir: cache.dir.clone(),
+            ..ProveOptions::default()
         }
     }
 }

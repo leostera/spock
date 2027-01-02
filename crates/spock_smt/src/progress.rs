@@ -142,6 +142,9 @@ pub enum ObligationOutcome {
     Failed,
     /// The solver could not decide it; `reason` is the report's, `timeout` for a timeout.
     Unknown { reason: String },
+    /// The whole proof was aborted (deadline passed or cancelled) while this obligation ran or
+    /// before it started.
+    Aborted { reason: crate::abort::AbortReason },
     /// The solver failed; the whole proof ends in an error.
     Error { message: String },
 }

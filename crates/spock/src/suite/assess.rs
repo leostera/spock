@@ -372,7 +372,7 @@ fn proof_verdict(
     }
     match &report.outcome {
         ProveOutcome::Error { .. } => Verdict::Error,
-        ProveOutcome::Unknown { .. } => Verdict::Incomplete,
+        ProveOutcome::Unknown { .. } | ProveOutcome::Aborted { .. } => Verdict::Incomplete,
         ProveOutcome::Proved => proved_verdict(expect, unchecked, checked_vacuity),
         ProveOutcome::Failed { failures } => failed_verdict(expect, failures),
     }
@@ -433,6 +433,9 @@ fn describe_proof(report: &ProveReport, unchecked: &[String], expect: &Expect) -
             "unknown ({}/{} proved, {} unknown)",
             report.proved, report.obligations, report.unknown
         ),
+        ProveOutcome::Aborted { reason } => {
+            format!("aborted ({reason}; {}/{} proved)", report.proved, report.obligations)
+        }
         ProveOutcome::Error { message, .. } => format!("error: {message}"),
     }
 }

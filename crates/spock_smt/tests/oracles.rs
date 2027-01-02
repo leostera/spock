@@ -637,6 +637,7 @@ fn corpus_native_vs_z3_prove_symbolic_and_triage_parity() {
             ProveOutcome::Proved => "Proved",
             ProveOutcome::Failed { .. } => "Failed",
             ProveOutcome::Unknown { .. } => "Unknown",
+            ProveOutcome::Aborted { .. } => "Aborted",
             ProveOutcome::Error { .. } => "Error",
         };
         assert_eq!(
