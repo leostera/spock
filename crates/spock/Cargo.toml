@@ -63,4 +63,6 @@ wasmtime-wasi-http = "29"
 libc = { workspace = true }
 
 [target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
-mimalloc = { version = "0.1.52", default-features = false }
+# no_thp: mimalloc's MADV_HUGEPAGE on its arenas causes kernel compaction stalls on multi-GB
+# checks on Linux hosts with THP=madvise and fragmented memory (#124).
+mimalloc = { version = "0.1.52", default-features = false, features = ["no_thp"] }
