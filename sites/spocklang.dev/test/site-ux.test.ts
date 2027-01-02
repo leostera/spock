@@ -122,4 +122,62 @@ describe('responsive site', () => {
     }
     expect(html).not.toMatch(/ style=|<script/);
   });
+
+  test('the hero card leads with a claim and a vs-Spock ratio column computed from the bars', () => {
+    const tab = { id: 'sample', label: 'Sample', title: 'Sample', states: '100 states' };
+    const bars = [
+      { checker: 'spock', kind: 'spock' as const, secs: 0.1 },
+      { checker: 'rival', kind: 'other' as const, secs: 0.15 },
+      { checker: 'ttla', kind: 'other' as const, secs: 0.2 },
+      { checker: 'slow', kind: 'other' as const, secs: 2 },
+    ];
+    const html = heroBenchChart([{ ...tab, bars }]);
+    // Claim: fastest time, count, margin over the nearest rival and over the slowest tool.
+    expect(html).toContain('Spock fastest of 4 · 1.50× ahead of rival · 20× ahead of slow');
+    // Exactly one row is badged fastest; every other row reports its ratio to Spock.
+    expect(html.match(/data-bar-badge/g)).toHaveLength(1);
+    expect(html).toContain('<span class="hero-bar-ratio is-fastest" data-bar-badge>fastest</span>');
+    for (const ratio of ['1.50×', '2.00×', '20×']) {
+      expect(html).toContain('<span class="hero-bar-ratio">' + ratio + '</span>');
+    }
+    expect(html).toContain('<span class="hero-bar-ratio">vs Spock</span>');
+    // Rows keep the source order, so the fastest tool leads and the scale stays readable.
+    const order = [...html.matchAll(/data-bench-row data-secs="([\d.]+)"/g)].map((m) => m[1]);
+    expect(order).toEqual(['0.1', '0.15', '0.2', '2']);
+    // No inline styles: the strict CSP allows classes and SVG attributes only.
+    expect(html).not.toMatch(/ style=|<script/);
+  });
+
+  test('an added eighth tool updates the claim count and the ratio column without markup changes', () => {
+    const tab = { id: 'sample', label: 'Sample', title: 'Sample', states: '100 states' };
+    const seven = [
+      { checker: 'spock', kind: 'spock' as const, secs: 0.1 },
+      { checker: 'rival', kind: 'other' as const, secs: 0.15 },
+      ...['b', 'c', 'd', 'e', 'f'].map((n, i) => ({ checker: n, kind: 'other' as const, secs: 0.2 * (i + 2) })),
+    ];
+    const eight = [...seven, { checker: 'ttla', kind: 'other' as const, secs: 0.11 }];
+    const before = heroBenchChart([{ ...tab, bars: seven }]);
+    const after = heroBenchChart([{ ...tab, bars: eight }]);
+    expect(before).toContain('Spock fastest of 7 · 1.50× ahead of rival');
+    // ttla becomes the nearest rival and its ratio row appears; the slowest tool is unchanged.
+    expect(after).toContain('Spock fastest of 8 · 1.10× ahead of ttla');
+    expect(after).toContain('<span class="hero-bar-ratio">1.10×</span>');
+    expect(after.match(/data-bar-badge/g)).toHaveLength(1);
+    expect(after.match(/data-bench-row /g)).toHaveLength(8);
+  });
+
+  test('when Spock is not the fastest tool the claim says so and the winner takes the badge', () => {
+    const tab = { id: 'sample', label: 'Sample', title: 'Sample', states: '100 states' };
+    const html = heroBenchChart([{ ...tab, bars: [
+      { checker: 'rival', kind: 'other' as const, secs: 0.2 },
+      { checker: 'spock', kind: 'spock' as const, secs: 0.5 },
+    ] }]);
+    expect(html).toContain('rival fastest of 2 · Spock 500 ms (2.50× behind)');
+    // One badge, on the winner — and never the teal "ours" styling, since Spock lost.
+    expect(html.match(/data-bar-badge/g)).toHaveLength(1);
+    expect(html).toContain('<span class="hero-bar-ratio" data-bar-badge>fastest</span>');
+    expect(html).not.toContain('is-fastest');
+    // Spock's own row reads 1.00× against itself, because the column is "vs Spock".
+    expect(html).toContain('<span class="hero-bar-ratio">1.00×</span>');
+  });
 });

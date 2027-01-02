@@ -707,10 +707,17 @@ for (const stage of document.querySelectorAll('[data-code-stage]')) {
   for (const tab of tabs) {
     tab.addEventListener('click', () => activateTab(tab.dataset.benchTab || 'all'));
     tab.addEventListener('keydown', (e) => {
-      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-      e.preventDefault();
+      // Same key map as every other tablist on the site: arrows wrap, Home/End jump.
       const idx = tabs.indexOf(tab);
-      const next = tabs[(idx + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+      const to = {
+        ArrowLeft: idx - 1,
+        ArrowRight: idx + 1,
+        Home: 0,
+        End: tabs.length - 1,
+      }[e.key];
+      if (to === undefined) return;
+      e.preventDefault();
+      const next = tabs[(to + tabs.length) % tabs.length];
       if (next) {
         next.focus();
         activateTab(next.dataset.benchTab || 'all');

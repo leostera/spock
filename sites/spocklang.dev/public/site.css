@@ -320,7 +320,7 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
   .marks img[src$='claude.svg'], .marks img[src$='codex.svg'], .marks img[src$='opencode.svg'] { filter: invert(1); }
 }
 
-/* ── Hero Chart Card (AlloyKit-style shared-scale animated benchmark) ──── */
+/* ── Hero Chart Card (editorial benchmark card, shared log scale) ──────── */
 
 .hero-chart-col {
   display: flex;
@@ -329,57 +329,83 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
 
 .hero-chart {
   background: var(--surface);
-  border: 1.5px solid var(--ink);
-  border-radius: 10px;
+  border: 1px solid var(--hair-strong);
+  border-radius: 16px;
   overflow: hidden;
-  box-shadow: 0 18px 44px -26px #0f1a1d30;
+  box-shadow: 0 24px 60px -36px #0f1a1d59;
+}
+
+/* Beat 1 — quiet meta bar: what this is, and which host. */
+.hero-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 12px 6px 20px;
+  border-bottom: 1px solid var(--hair);
+  background: color-mix(in srgb, var(--surface-tint) 55%, var(--surface));
+}
+.hero-eyebrow {
+  min-width: 0;
+  text-wrap: balance;
+  font: 700 10.5px/1.35 var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
 }
 .hero-platform-switch {
-  display: flex;
-  gap: 6px;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--hair-strong);
-  background: color-mix(in srgb, var(--surface-tint) 50%, var(--surface));
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--hair);
+  border-radius: 999px;
+  background: var(--surface);
 }
-.hero-platform-btn, .hero-chart-tab, .hero-replay-btn { min-height: 44px; }
 .hero-platform-btn {
-  padding: 4px 10px;
-  border: 1px solid var(--hair-strong);
+  min-height: 44px;
+  padding: 0 13px;
+  border: 0;
   border-radius: 999px;
   background: transparent;
-  color: var(--ink);
-  font: 700 11.5px/1.2 var(--font-mono);
+  color: var(--ink-2);
+  font: 700 11.5px/1 var(--font-mono);
   cursor: pointer;
+  transition: background 0.12s, color 0.12s;
 }
-.hero-platform-btn:hover { background: var(--surface-tint); }
+.hero-platform-btn:hover { color: var(--ink); background: var(--surface-tint); }
 .hero-platform-btn[aria-selected='true'] {
   background: var(--ink);
-  border-color: var(--ink);
   color: var(--surface);
 }
 .hero-platform-panel[hidden] { display: none; }
+
+/* Beat 2 — protocol tabs: one underline row, no boxed grid. */
 .hero-chart-tabs {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  border-bottom: 1.5px solid var(--ink);
+  display: flex;
+  gap: 2px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--hair);
   background: var(--surface);
 }
 .hero-chart-tab {
-  padding: 10px 8px;
+  flex: 1 0 auto;
+  min-height: 44px;
+  padding: 0 10px;
+  margin-bottom: -1px;
   border: 0;
-  background: transparent;
-  color: var(--ink);
-  font: 700 13px/1.2 var(--font-sans);
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--ink-2);
+  font: 700 13px/1 var(--font-sans);
   cursor: pointer;
-  transition: background 0.12s, color 0.12s;
   white-space: nowrap;
+  transition: color 0.12s, border-color 0.12s;
 }
-.hero-chart-tab + .hero-chart-tab { border-left: 1px solid var(--ink); }
-.hero-chart-tab:hover { background: var(--surface-tint); }
+.hero-chart-tab:hover { color: var(--ink); }
 .hero-chart-tab[aria-selected='true'] {
-  background: var(--ink);
-  color: var(--surface);
-  box-shadow: inset 0 0 0 2px var(--teal);
+  color: var(--ink);
+  border-bottom-color: var(--teal);
 }
 .hero-chart-panels { display: grid; }
 .hero-chart-body {
@@ -396,18 +422,24 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 28px; /* Reserve the warp indicator without moving the measured rows. */
+  margin-bottom: 22px; /* Reserve the warp indicator without moving the measured rows. */
 }
 .hero-chart-head h2 {
   text-wrap: balance;
   font-family: var(--font-display);
-  font-size: 18px;
+  font-size: clamp(19px, 3.4vw, 23px);
   font-weight: 800;
   letter-spacing: -0.025em;
-  margin: 0 0 2px;
+  line-height: 1.1;
+  margin: 0 0 4px;
   color: var(--ink);
 }
-.hero-chart-head p { margin: 0; font-size: 12px; color: var(--ink-3); }
+.hero-chart-head p {
+  margin: 0;
+  font: 600 12px/1.3 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
 .hero-chart-controls {
   position: relative;
   display: inline-flex;
@@ -417,21 +449,22 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
 }
 .hero-warp-pill {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 2px);
   right: 0;
   padding: 4px 8px;
   border-radius: 999px;
   background: var(--teal-soft);
-  color: var(--teal);
+  color: var(--teal-deep);
   font: 700 11px/1 var(--font-mono);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .hero-replay-btn {
   flex: none;
-  padding: 5px 10px;
-  border: 1px solid var(--hair-strong);
-  border-radius: 7px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--hair);
+  border-radius: 9px;
   background: var(--surface);
   color: var(--ink-2);
   font: 600 12px/1 var(--font-mono);
@@ -439,69 +472,112 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
   transition: border-color 0.14s, color 0.14s, background 0.14s;
 }
 .hero-replay-btn:hover {
-  border-color: var(--ink);
+  border-color: var(--hair-strong);
   color: var(--ink);
   background: var(--surface-tint);
 }
-.hero-bar-list { display: flex; flex-direction: column; gap: 10px; }
-.hero-bar-row {
-  display: grid;
-  grid-template-columns: 108px minmax(0, 1fr) 92px;
-  align-items: center;
-  gap: 10px;
+.hero-replay-btn:disabled { opacity: 0.55; cursor: default; }
+
+/* Beat 3 — the claim: fastest time, and the margins that make it mean something. */
+.hero-claim {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0 0 16px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--teal-soft);
+  border: 1px solid color-mix(in srgb, var(--teal) 22%, transparent);
 }
+.hero-claim strong {
+  font: 800 clamp(26px, 5vw, 32px)/1 var(--font-mono);
+  letter-spacing: -0.04em;
+  color: var(--teal-deep);
+  font-variant-numeric: tabular-nums;
+}
+.hero-claim span {
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+/* The plot: one dot per tool on the shared log axis, plus its ratio to the fastest. */
+.hero-bar-list { display: flex; flex-direction: column; }
+.hero-bar-row,
+.hero-axis-row {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) 62px 56px;
+  align-items: center;
+  column-gap: 10px;
+}
+.hero-bar-row {
+  min-height: 34px;
+  padding: 3px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--hair) 60%, transparent);
+}
+.hero-bar-row:last-child { border-bottom: 0; }
+.hero-bar-row.is-ours {
+  margin-inline: -10px;
+  padding-inline: 10px;
+  border-radius: 8px;
+  border-bottom-color: transparent;
+  background: color-mix(in srgb, var(--teal-soft) 55%, transparent);
+}
+.hero-bar-head {
+  min-height: 0;
+  padding: 0 0 6px;
+  border-bottom: 1px solid var(--hair);
+  font: 700 10px/1 var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.hero-bar-head .hero-bar-val,
+.hero-bar-head .hero-bar-ratio { font: inherit; letter-spacing: inherit; color: inherit; }
+.hero-bar-head > span:nth-child(3),
+.hero-bar-head > span:nth-child(4) { justify-content: flex-end; }
 .hero-bar-label {
   display: flex;
-  flex-direction: row;
   align-items: center;
-  gap: 6px;
   min-width: 0;
   line-height: 1.15;
 }
 .hero-bar-label strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 12.5px;
   font-weight: 700;
   color: var(--ink-2);
-  white-space: nowrap;
 }
 .hero-bar-row.is-ours .hero-bar-label strong { color: var(--ink); }
-.hero-bar-label .hero-bar-done {
-  flex: none;
-  width: 12px;
-  margin-top: 0;
-  font-size: 11px;
-  font-weight: 800;
-  line-height: 1;
-  color: var(--ink-3);
-  opacity: 0;
-  transform: scale(0.75);
-  transition: opacity 160ms ease, transform 160ms ease;
-}
-.hero-bar-row.is-done .hero-bar-done {
-  opacity: 0.85;
-  transform: scale(1);
-}
-.hero-bar-row.is-ours.is-done .hero-bar-done {
-  color: var(--teal);
-  opacity: 1;
-}
 .hero-bar-track {
   position: relative;
   height: 22px;
 }
+.hero-bar-track::before {
+  content: '';
+  position: absolute;
+  inset: 50% 0 auto 0;
+  height: 1px;
+  background: var(--hair);
+}
 .hero-dot-plot, .hero-axis { display: block; overflow: visible; }
-.hero-grid-line { stroke: var(--hair-strong); }
+.hero-grid-line { stroke: var(--hair-strong); opacity: 0.55; }
 .hero-dot { fill: currentColor; }
 .hero-run { stroke: currentColor; stroke-width: 3; opacity: 0.55; }
 .hero-dot-plot .is-spock { color: var(--teal); }
 .hero-dot-plot .is-gpu { color: var(--accent-fill); }
 .hero-dot-plot .is-other { color: var(--ink-3); }
+.hero-bar-row.is-ours .hero-dot { filter: drop-shadow(0 0 0 var(--teal)); }
 .hero-bar-val {
   display: inline-flex;
   align-items: baseline;
   justify-content: flex-end;
-  gap: 5px;
+  text-align: right;
   font-family: var(--font-mono);
   font-size: 12.5px;
   font-weight: 600;
@@ -513,47 +589,59 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
   color: var(--ink);
   font-weight: 800;
 }
-.hero-speedup {
-  font-style: normal;
+.hero-bar-ratio {
+  display: inline-flex;
+  justify-content: flex-end;
+  text-align: right;
+  font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.hero-bar-ratio.is-fastest {
   color: var(--teal);
-  transition: opacity 0.16s ease;
+  font-weight: 700;
 }
 .hero-axis-row {
-  container-type: inline-size;
-  display: grid;
-  grid-template-columns: 108px minmax(0, 1fr) 92px;
   align-items: start;
-  gap: 10px;
-  margin-top: 10px;
+  margin-top: 4px;
+}
+.hero-axis-track {
+  container-type: inline-size;
+  min-width: 0;
 }
 .hero-axis {
   border-top: 1px solid var(--hair-strong);
-  font: 11px var(--font-mono);
-  fill: var(--ink-2);
+  font: 600 10.5px var(--font-mono);
+  fill: var(--ink-3);
 }
 /* Short tracks keep every gridline but only label alternate decades. */
-@container (max-width: 460px) {
+@container (max-width: 200px) {
   .hero-axis text:nth-child(even):not(:last-child) { display: none; }
   .hero-axis { font-size: 10px; }
 }
 .hero-axis-caption {
-  margin: 2px 0 0;
-  color: var(--ink-2);
-  font-size: 12px;
+  margin: 8px 0 0;
+  color: var(--ink-3);
+  font: 500 11px/1.4 var(--font-mono);
   text-align: center;
 }
+
+/* Beat 4 — provenance footer. */
 .hero-chart-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding: 11px 20px;
-  border-top: 1px solid var(--hair-strong);
-  background: color-mix(in srgb, var(--surface-tint) 50%, var(--surface));
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  padding: 10px 20px;
+  border-top: 1px solid var(--hair);
+  background: color-mix(in srgb, var(--surface-tint) 45%, var(--surface));
 }
-.hero-chart-meta { text-wrap: pretty; font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-3); }
+.hero-chart-meta { text-wrap: pretty; font-family: var(--font-mono); font-size: 11px; color: var(--ink-3); }
+.hero-nobreak { white-space: nowrap; }
 .hero-repro-link {
   flex: none;
   font-size: 12px;
@@ -1582,13 +1670,15 @@ body:not(.play) > main {
 .benchmarks-page-band {
   padding: 36px 0 64px;
 }
+/* The benchmarks masthead is a left-aligned page head like every other subpage, not a
+   centered billboard: the reader is here to read a table, so the type leads into it. */
 .benchmarks-page-head {
-  text-align: center;
-  max-width: 680px;
-  margin: 0 auto 22px;
+  text-align: left;
+  max-width: none;
+  margin: 0 0 18px;
 }
 .benchmarks-page-head h1 {
-  margin: 0 0 8px;
+  margin: 0 0 10px;
   font-family: var(--font-display);
   font-size: clamp(2rem, 3.6vw, 2.75rem);
   font-weight: 800;
@@ -1598,9 +1688,11 @@ body:not(.play) > main {
 }
 .benchmarks-page-head p {
   margin: 0;
+  max-width: 72ch;
+  text-wrap: pretty;
   font-size: 15.5px;
   line-height: 1.5;
-  color: var(--ink-muted);
+  color: var(--ink-soft);
 }
 .subpage-band {
   padding: 36px 0;
@@ -2381,7 +2473,7 @@ body:not(.play) > main {
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   .works-with-track { animation: none; }
-  .onboard-btn, .hero-bar-label .hero-bar-done { transition: none; }
+  .onboard-btn { transition: none; }
 }
 
 @media (max-width: 1020px) {
@@ -2437,22 +2529,33 @@ body:not(.play) > main {
   .preview-examples, .bar-groups { grid-template-columns: minmax(0, 1fr); }
   .works-with-inner { flex-direction: column; align-items: flex-start; gap: 10px; }
   .works-with-viewport { width: 100%; }
-  .hero-bar-row, .hero-axis-row { grid-template-columns: 94px minmax(0, 1fr) 82px; gap: 8px; }
-  .hero-chart-tab { padding-inline: 2px; font-size: clamp(11px, 3.3vw, 13px); }
   .hero-chart-body { padding-inline: 14px; }
   .hero-chart-foot { flex-direction: column; align-items: flex-start; gap: 8px; }
-  .hero-chart-meta { font-size: 11px; }
+  .hero-meta { padding: 4px 8px 4px 14px; }
+  .hero-chart-tabs { padding-inline: 6px; }
+  .hero-chart-tab { padding-inline: 8px; font-size: 12px; }
+  .hero-chart-head h2 { font-size: 18px; }
+}
+
+@media (max-width: 460px) {
+  .hero-bar-row, .hero-axis-row { grid-template-columns: 76px minmax(0, 1fr) 50px 50px; column-gap: 5px; }
+  .hero-bar-head { font-size: 9px; letter-spacing: 0.04em; }
+  .hero-bar-row.is-ours { margin-inline: -6px; padding-inline: 6px; }
+  .hero-bar-label strong, .hero-bar-val { font-size: 11px; }
+  .hero-bar-ratio { font-size: 9.5px; }
+  .hero-chart-head h2 { font-size: 17px; }
+  .hero-claim { padding: 10px 12px; }
+  .hero-claim strong { font-size: 28px; }
+  .hero-claim span { font-size: 12px; }
+  .hero-chart-meta { font-size: 10.5px; }
+  .onboard-btn { gap: 6px; padding-inline: 10px; font-size: 14px; }
 }
 
 @media (max-width: 374px) {
-  .hero-bar-row, .hero-axis-row { grid-template-columns: 84px minmax(0, 1fr) 74px; gap: 5px; }
-  .hero-bar-label strong, .hero-bar-val { font-size: 11px; }
-  .hero-chart-head h2 { font-size: 16px; }
-  .hero-chart-tab { font-size: 10.5px; }
-  .hero-chart-meta { font-size: 10.5px; }
-  .hero-speedup { font-size: 10px; }
-  .onboard-btn { gap: 6px; padding-inline: 10px; font-size: 14px; }
-  .hero-bar-label { gap: 2px; }
+  .hero-bar-row, .hero-axis-row { grid-template-columns: 72px minmax(0, 1fr) 46px 46px; column-gap: 4px; }
+  .hero-bar-head { font-size: 8.5px; }
+  .hero-chart-tab { font-size: 11px; padding-inline: 6px; }
+  .hero-chart-body { padding-inline: 12px; }
 }
 
 /* ── AlloyKit-style Unified Benchmark Matrix (/benchmarks) ──────────────── */
@@ -2461,24 +2564,29 @@ body:not(.play) > main {
   padding-bottom: 56px;
 }
 
+/* Section tabs read as an index under the masthead: one left-aligned row that scrolls
+   sideways on phones instead of a centered pill box wrapping into three stacked rows. */
 .umatrix-toolbar {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  margin: 4px 0 22px;
+  display: block;
+  margin: 0 0 26px;
+  border-bottom: 1px solid var(--border);
 }
+/* The first section starts right under the rail, so it needs less air than the ones below. */
+.umatrix-toolbar + .umatrix-section { margin-top: 26px; }
 
+/* Tabs wrap onto a second line rather than hiding behind a scroll edge: with six sections
+   an invisible overflow is worse than one more row. */
 .umatrix-seg {
-  display: inline-flex;
-  align-items: center;
+  display: flex;
   flex-wrap: wrap;
-  justify-content: center;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.05);
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 0 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
 }
 
 .umatrix-seg-btn {
@@ -2486,16 +2594,20 @@ body:not(.play) > main {
   align-items: center;
   justify-content: center;
   gap: 6px;
+  flex: none;
   min-height: 36px;
+  padding: 10px 14px;
   border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  border-radius: 0;
   background: transparent;
-  color: var(--ink-soft);
-  font: 700 13px/1 var(--font-sans);
-  padding: 8px 16px;
-  border-radius: 999px;
+  color: var(--ink-3);
+  font: 600 13.5px/1 var(--font-sans);
+  white-space: nowrap;
   text-decoration: none;
   cursor: pointer;
-  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+  transition: color 140ms ease, border-color 140ms ease;
 }
 
 .umatrix-seg-btn:hover {
@@ -2504,13 +2616,14 @@ body:not(.play) > main {
 
 .umatrix-seg-btn[aria-selected="true"],
 .umatrix-seg-btn.is-active {
-  background: var(--ink);
-  color: var(--surface);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+  background: none;
+  color: var(--ink);
+  box-shadow: none;
+  border-bottom-color: var(--teal);
 }
 
 .umatrix-section {
-  margin-top: 28px;
+  margin-top: 40px;
 }
 
 .umatrix-section-head {
@@ -2519,18 +2632,26 @@ body:not(.play) > main {
 }
 
 .umatrix-section-head h2 {
-  margin: 0 0 4px;
+  margin: 0 0 6px;
   font-family: var(--font-display);
-  font-size: clamp(18px, 2vw, 22px);
-  font-weight: 750;
-  letter-spacing: -0.02em;
+  font-size: clamp(20px, 2.2vw, 25px);
+  font-weight: 800;
+  letter-spacing: -0.025em;
   color: var(--ink);
 }
 
+/* Method prose is reference text, not body copy: cap the measure so a 1086px column does
+   not turn a five-sentence note into a 155-character line. */
 .umatrix-section-head p {
   margin: 0;
-  font-size: 14px;
+  max-width: 76ch;
+  text-wrap: pretty;
+  font-size: 14.5px;
+  line-height: 1.55;
   color: var(--ink-muted);
+}
+.umatrix-section-head p + p {
+  margin-top: 8px;
 }
 
 .umatrix-section-head h3 {
@@ -3256,9 +3377,10 @@ body:not(.play) > main {
     padding-inline: 10px;
   }
   .umatrix-disclosure { position: relative; flex-wrap: wrap; gap: 4px; min-height: 44px; }
-  .umatrix-seg { border-radius: 18px; max-width: 100%; }
-  .umatrix-seg-btn { min-height: 44px; min-width: 44px; padding: 0 12px; }
-  .umatrix-toolbar { margin-bottom: 16px; }
+  .umatrix-seg { border-radius: 0; }
+  .umatrix-seg-btn { min-height: 44px; min-width: 44px; padding: 0 10px; font-size: 13px; }
+  .umatrix-toolbar { margin-bottom: 22px; }
+  .umatrix-section { margin-top: 32px; }
   .umatrix-disclosure .umatrix-name-stack { min-width: 0; }
   .umatrix-disclosure .umatrix-name { padding-right: 10px; }
   .umatrix-disclosure .umatrix-caret { position: absolute; right: 0; top: 6px; }

@@ -18,7 +18,7 @@ export const LATEST_CHANGELOG_PATH = `/changelog/v${EXAMPLES_VERSION.replace(/\.
 /** Default social card: the latest release's Open Graph image. */
 export const DEFAULT_OG_IMAGE = `https://spocklang.dev/og/${LATEST_CHANGELOG_PATH.split('/').pop()}.png`;
 /** Cache-busting revision for /site.css, /site.js, and /changelog-viz.js. */
-export const ASSET_REV = '20270101e';
+export const ASSET_REV = '20270102a';
 
 export type NavSection =
   | 'home'
