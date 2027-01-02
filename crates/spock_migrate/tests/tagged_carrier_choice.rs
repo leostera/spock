@@ -182,7 +182,10 @@ Good == \A m \in msgs : m.type \in {"delta", "other"}
 ===="#;
     let cfg =
         "INIT Init\nNEXT Next\nCONSTANTS Nodes = {n1, n2}\nINVARIANT Good\nCHECK_DEADLOCK FALSE\n";
-    let out = migrate_check(source, cfg, true);
-    assert!(!out.code.contains("type Msg"), "{}", out.code);
-    assert!(out.typecheck_errors.is_empty(), "{:?}\n{}", out.typecheck_errors, out.code);
+    for optimize in [true, false] {
+        let out = migrate_check(source, cfg, optimize);
+        assert!(!out.code.contains("type Msg"), "{}", out.code);
+        assert!(out.typecheck_errors.is_empty(), "{:?}\n{}", out.typecheck_errors, out.code);
+        check_states(&out.code, Some(64));
+    }
 }
